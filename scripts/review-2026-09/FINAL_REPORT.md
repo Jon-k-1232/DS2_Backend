@@ -549,6 +549,7 @@ Jon's second round of requests came on 2026-09-25/26, after the industry-standar
    3. The recurring plan conversion. The first automated period is on or after the rollout date, with no back-billing.
    4. The cost estimate sidecars.
    Sections 14–22 give each run's exact steps.
+   5. *(Added 2026-11-28.)* Only then apply migration 051 (tracker upload minutes). Applied earlier, its backfill audit events make the cutover amendment refuse. See `migrations/README.md`.
 4. Deploy the backend, then the frontend. The production task definition must **not** set `SEND_REAL_EMAIL=false` or `RUN_SCHEDULED_AUTOMATIONS=false`. Run the tracker-owner backfill (section 6).
 5. Use a restricted runtime database role. Give the `audit-records/` storage prefix create-only retention.
 6. Verify:

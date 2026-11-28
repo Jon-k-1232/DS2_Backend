@@ -418,6 +418,10 @@ The pair changes schema/view definitions only: **zero business rows, zero audit 
 
 H10 accepted local validation: unit1,238; ordinary integration1,163 /42 files; scenarios2,334 /59 files; clean-room18 (all integration3,515 /102 files); Lambda17; Jest527 /84 suites; CI build passed; full remote Playwright278. All accepted checks have zero failures, skips, pending or flaky tests. Drift0 /1,014, twelve protected source/audit hashes unchanged, seven retained reference counts matched,207,272-event audit chain verified. Loaded-workspace Create invoices854ms first rows/860ms ready; AR443ms; Audit list127ms; all analytics816–967ms. Cold Create invoices5,103→1,314ms. Full Audit read phase40.29s and largest-client selected balance2.41s remain measured costs, outside the listed readiness budgets. See the linked H10 results for exact before/after tables and retained failures.
 
+## Migration 051 — tracker upload minutes (2026-11-27)
+
+Apply `051.timesheet_uploaded_duration.sql` with `psql -X -1 -v ON_ERROR_STOP=1 -f` **after** the H2 cutover amendment and legacy obligation derivation, not with 020–049. Its backfill writes one audit event per existing tracker row, and the amendment refuses to plan once post-cutover `timesheet_entries` audit events exist. A full rehearsal on a 2026-11-28 local production copy (019 → 020–049 → amendment → derivation → 051) finished with drift 0 across 1,017 client/business comparisons; the backfill took 77–173 s.
+
 ## H8 rollout step — page help and browser fixes
 
 H8 adds no migration, table, backfill or financial write path. The migration inventory remains 48 files, 002–049; 050 is next free. Deploy the matching backend read-response name fields and receipt invoice references before the frontend presentation update. Regenerate/check `docs/platform/page-help.md` from the frontend content file, then complete the existing writer-pause/migration/cutover rollout for earlier H runs; H8 does not replace it. Keep local `SEND_REAL_EMAIL=false` and `RUN_SCHEDULED_AUTOMATIONS=false`. No production deployment or real email was performed by H8.

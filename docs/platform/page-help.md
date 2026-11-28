@@ -18,9 +18,9 @@ Route: `/work/entries`
 
 - What: Record time and charges for a client and the business doing the work.
 - Use: Choose the client, our business and job before entering work. Use Receive payment for money received.
-- Business effect: Billable work adds to unbilled work, not billed revenue until finalized. Time rounds up once to six-minute units; actual effort and captured staff cost support reports.
-- Who: Managers, admins, super admins and the legacy owner role can use this page.
-- Correcting mistakes: Edit or delete unissued work. Finalized work is locked; an admin uses a credit memo or Void and rebill. Generated recurring fees are changed through their period controls.
+- Business effect: Billable work adds to unbilled work, not billed revenue until finalized. A billing rule can save a line as not billable; the form then says why. Time rounds up once to six-minute units; actual effort and captured staff cost support reports.
+- Who: Managers, admins, super admins and the legacy owner role can use this page. Only admins and super admins may use Bill anyway, with a reason.
+- Correcting mistakes: Edit or delete unissued work. Bill anyway re-saves the same line as billable; save or undo other edits first. Finalized work is locked; an admin uses a credit memo or Void and rebill. Generated recurring fees are changed through their period controls.
 
 ## Client jobs
 
@@ -37,10 +37,10 @@ Route: `/work/jobs`
 Route: `/work/review`
 
 - What: Review imported time, client and job matches, rates and held entries before billing.
-- Use: Resolve missing or incorrect information here; use Business assignments for unresolved tracker business names.
-- Business effect: Only accepted billable work reaches billing. Covered recurring time remains separate from excess billable work; saved corrections retain their actor and reason.
-- Who: Managers, admins, super admins and the legacy owner role can use this page.
-- Correcting mistakes: Fix unissued work with a reason and recheck the client and business. Issued work requires an admin correction document.
+- Use: Resolve missing or incorrect information here; use Business assignments for unresolved tracker business names. A “No matching job” hold lists up to three suggested job types, each with a “Post to …” button that posts the entry to an open job of that type, created only if none exists.
+- Business effect: Only accepted billable work reaches billing. A suggestion counts as posted only when the entry is actually posted; otherwise it stays held. Covered recurring time remains separate from excess billable work; saved corrections retain their actor and reason.
+- Who: Managers, admins, super admins and the legacy owner role can use this page. Managers and admins may use the “Post to …” buttons. In Grouped, managers and admins can post up to 200 lines with the same suggested action and a reason. Check the result for each line. Open entries that need a client match one by one in Needs Review.
+- Correcting mistakes: Fix unissued work with a reason and recheck the client and business. If a post cannot be confirmed, retry it: the retry cannot post twice. Issued work requires an admin correction document.
 
 ## Business assignments
 
@@ -66,11 +66,11 @@ Route: `/work/duplicates`
 
 Route: `/billing/create`
 
-- What: Prepare and finalize each client’s statement for one of our businesses.
-- Use: Review ready recurring charges, unbilled work, balance forward and proposed credit use. Preview a draft before finalizing.
-- Business effect: Finalize means sent and locked. New charges count as billed revenue; old debt carries forward without becoming new revenue or getting a younger age. Held credit is applied once.
-- Who: Managers, admins, super admins and the legacy owner role can use this page.
-- Correcting mistakes: Drafts stay editable. Finalized invoices and their records cannot be edited; admins use a credit memo, Void and rebill or the specific bounced-check process. Credit statements require individual selection.
+- What: Prepare and finalize each client’s statement for one of our businesses, for work through a date you choose.
+- Use: Pick the Work through date (default: the last day of last month, never after today); only unbilled work dated on or before it is billed and later work waits for the next statement, so a gap never strands work. Review recurring charges, balances and credit, then preview, create a CSV, finalize, or choose Prepare for approval to freeze the selected statements (one client works for a one-off bill). Changing the date or business reloads the balances, and billing waits until the balances for that date and business have loaded; only the selected business’s balances and checks are shown. Open drafts for the business are listed with their frozen totals, work-through date and status, even when the client is no longer in the balance list; the list is read again when the page opens, the business changes, after prepare, approve, discard or send, and when preparing is refused because of a conflict. Clients with an open draft in that list are marked Waiting for approval. An inactive business can be chosen to review or discard its open drafts; new billing, approval and sending are off for it. A Late work chip means lines dated before the last statement, included by default; a Checks chip lists problems found before billing, and finalize, CSV and send ask you to confirm when a selected client has checks. Before sending, checks are read again for each draft’s own business and work-through date; a draft whose checks cannot be read is not sent. A waiting statement is itself a check, so Send asks you to confirm when it is reported.
+- Business effect: Finalize means sent and locked. New charges count as billed revenue; old debt carries forward without becoming new revenue or getting a younger age. Held credit is applied once. A draft prepared for approval freezes its lines and totals and writes no statement; while it is open, ordinary finalize and CSV for that client are refused. Sending a draft finalizes exactly the frozen lines; work entered later stays unbilled.
+- Who: Managers, admins, super admins and the legacy owner role can use this page. Only admins and super admins can approve a draft; approval is optional and managers can send prepared or approved drafts.
+- Correcting mistakes: Drafts stay editable. If anything in a draft changed before sending, the server refuses that draft and lists what changed: discard it with a reason and prepare it again. If preparing, approving or discarding cannot be confirmed (no answer or a server error), it may still have been saved: the drafts are re-read, so check them before trying again. If a send cannot be confirmed (no answer, a server error, an answer that does not cover every draft, or the page closed first), choose Retry send: it repeats exactly that request, so nothing is issued twice, and other drafts of that business wait until the server answers for every draft in it. The request is kept in this browser for your login and that business, even after reloading the page; it does not follow you to another browser or computer. If a retry keeps failing, discard the draft concerned and retry again. Finalized invoices and their records cannot be edited; admins use a credit memo, Void and rebill or the specific bounced-check process, and can write off late work. Credit statements require individual selection.
 
 ## Invoices
 
@@ -297,10 +297,10 @@ Route: `/reports/account-audit`
 Route: `/time-tracking/upload`
 
 - What: Submit a completed spreadsheet of staff work for validation and processing.
-- Use: Use the current template and confirm its owner and dates. Correct rejected rows before uploading again; use Your trackers to follow progress.
-- Business effect: Accepted rows can become work for billing after matching and business review. Time is billed in six-minute units and retains actual effort and initial cost evidence. Duplicate review prevents accidental reposting.
+- Use: Use the current template and confirm its owner and dates. When a file is refused, every row to fix is listed at once, grouped by problem, so you can correct the whole file in one pass; use Your trackers to follow progress.
+- Business effect: Accepted rows can become work for billing after matching and business review. Personal or non-work time (for example a haircut or lunch) is rejected: remove it from your tracker. A description that is too vague is rejected or noted with a suggested wording. Time is billed in six-minute units and retains actual effort and initial cost evidence. Duplicate review prevents accidental reposting.
 - Who: Signed-in staff can upload within their permitted ownership scope; managers and admins have the supported staff-management options.
-- Correcting mistakes: Validation failures do not authorize guessing a client or business. Correct the source or held entry; sent work stays locked and needs an admin correction.
+- Correcting mistakes: Validation failures do not authorize guessing a client or business. Rewrite vague rows with what was done and for which return or engagement, delete personal time, then upload again. When the upload succeeds with notes, nothing was blocked; tidy those rows for next time. Sent work stays locked and needs an admin correction.
 
 ## Your trackers
 
@@ -326,11 +326,11 @@ Route: `/time-tracking/trackingAdministration`
 
 Route: `/settings/entities`
 
-- What: Manage our billing businesses, legal names, invoice details and tracker aliases.
-- Use: Add a real firm business or maintain an existing one. Client companies belong in Clients, not in this list.
-- Business effect: Each business keeps its own balances, credit and invoice numbering. Old issued letterheads stay frozen. Changing a tracker alias does not automatically move old money.
-- Who: Admins and super admins manage businesses. Any admin may act alone; financial transfers and reassignments require a reason.
-- Correcting mistakes: Keep at least one active default business. Deactivate a referenced business instead of erasing its history; use explicit unissued-work moves or correction documents for mistaken financial assignments.
+- What: Manage our billing businesses, legal names, invoice details, tracker aliases, whether work types without a Billable rule are billed, and the default job type for tracker work.
+- Use: Add a real firm business or maintain an existing one. Client companies belong in Clients, not in this list. Turn off “Bill work types that aren’t checked” for a business that bills only the work types checked Billable on Work descriptions. Set a Default job type so tracker work for a client with no job of this business creates that job instead of waiting in Work review.
+- Business effect: Each business keeps its own balances, credit and invoice numbering. Old issued letterheads stay frozen. Changing a tracker alias does not automatically move old money. The billable setting affects new work only; explicit not-billable rules always apply. The default job type is used only when the client has no job of this business at all; existing jobs are used first, and only active job types not owned by another business can be chosen.
+- Who: Admins and super admins manage businesses. Any admin may act alone; financial transfers, reassignments, the billable setting and the default job type require a reason.
+- Correcting mistakes: Keep at least one active default business. Deactivate a referenced business instead of erasing its history; use explicit unissued-work moves or correction documents for mistaken financial assignments. Switch the billable setting back with a new reason; existing lines are not changed.
 
 ## Opening balances
 
@@ -372,35 +372,45 @@ Route: `/settings/automations`
 - Who: Admins and super admins manage these account preferences.
 - Correcting mistakes: Review recipient choices before saving. Turning a preference off does not undo previously recorded work or an already sent message; changes are audited.
 
+## AI accuracy
+
+Route: `/settings/ai-monitoring`
+
+- What: See how accurately tracker rows are matched and posted automatically, and how the judge model and Bedrock are performing.
+- Use: Choose a date range (up to 92 days, default 30) and optionally one business. Read the auto-post rate, the correction rate among auto-posted rows, the judge disagreement rate, Bedrock errors and cost; select a number in the daily table to list the row IDs and reason codes behind it, then look those rows up in Work review (it cannot open a specific row yet). While a new date range or business loads, the previous numbers are hidden so a count and its rows always describe the same filter.
+- Business effect: Read-only: viewing changes no work, balance or setting. Cost shows unknown when Bedrock did not report a price. A row corrected in more than one field counts once. Daily latency figures cannot be combined, so p50/p95 show only for a single day or when the server reports them for the whole period. A rising correction or disagreement rate means more rows should be held for review.
+- Who: Admins and super admins can view AI accuracy.
+- Correcting mistakes: Correct individual rows in Work review. If the page says monitoring is not available yet, the server has not been updated; nothing is wrong with your data.
+
 ## Job categories
 
 Route: `/settings/job-categories`
 
-- What: Maintain the categories that group your service types.
-- Use: Choose clear names that staff can recognize. Use Job types for individual services and Client jobs to assign them.
-- Business effect: A category is a reference label, not debt, revenue or cash. Changes are audited and referenced financial records keep their protected history.
-- Who: Managers, admins, super admins and the legacy owner role can use this page.
-- Correcting mistakes: Edit eligible labels here. Deletion is guarded when dependent jobs or work still use the category; sent evidence cannot be removed.
+- What: Maintain the categories that group your service types, whether each is billable for a business, and which business may use its jobs.
+- Use: Choose clear names that staff can recognize. Pick a business above the list to see and change its Billable boxes. Use the Business column to limit a category’s jobs to one business, or allow any business.
+- Business effect: A category is a reference label, not debt, revenue or cash. A not-billable category makes new work on all its job types come in unbilled for that business. Rules never make other non-billable work billable. Changes are audited.
+- Who: Managers, admins, super admins and the legacy owner role can use this page. Only admins and super admins change Billable boxes and the Business column, with a reason; managers can view them.
+- Correcting mistakes: Edit eligible labels here. Clear rule returns a category to the inherited value. Rule changes affect new work only. Deletion is guarded when dependent jobs or work still use the category; sent evidence cannot be removed.
 
 ## Job types
 
 Route: `/settings/job-types`
 
-- What: Maintain reusable service types and their pricing defaults.
-- Use: Use these when setting up client jobs. Record performed services through Work entries.
-- Business effect: Defaults guide new jobs and work; changing a type does not rewrite finalized charges or automatically create revenue. Changes are audited.
-- Who: Managers, admins, super admins and the legacy owner role can use this page.
-- Correcting mistakes: Correct eligible defaults and inspect dependent records before deletion. Sent records stay locked and financial corrections are admin-only.
+- What: Maintain reusable service types, their pricing defaults and whether each is billable for a business.
+- Use: Use these when setting up client jobs. Record performed services through Work entries. Pick a business above the list to see and change its Billable boxes; a job type in a not-billable category shows which category blocks it.
+- Business effect: Defaults guide new jobs and work; changing a type does not rewrite finalized charges or automatically create revenue. A not-billable job type makes new work on it come in unbilled for that business. Changes are audited.
+- Who: Managers, admins, super admins and the legacy owner role can use this page. Only admins and super admins change Billable boxes, with a reason; managers can view them.
+- Correcting mistakes: Correct eligible defaults and inspect dependent records before deletion. Clear rule returns a job type to the inherited value. Sent records stay locked and financial corrections are admin-only.
 
 ## Work descriptions
 
 Route: `/settings/work-descriptions`
 
-- What: Maintain reusable wording for work entries.
-- Use: Use clear service descriptions so staff and clients can understand the work. Use Work entries to record actual services.
-- Business effect: A description alone changes no balance or report total. Using it on work can support billing; updates are kept in audit history.
-- Who: Managers, admins, super admins and the legacy owner role can use this page.
-- Correcting mistakes: Correct eligible wording here. Removing a referenced item is guarded and does not authorize rewriting sent invoice evidence.
+- What: Maintain reusable wording for work entries and whether each work type is billable for a business.
+- Use: Use clear service descriptions so staff and clients can understand the work. Pick a business above the list to see and change its Billable boxes. Use Work entries to record actual services.
+- Business effect: A description alone changes no balance or report total. A not-billable work type makes new work of that type come in unbilled for that business; an admin can still bill one line anyway with a reason. Updates are kept in audit history.
+- Who: Managers, admins, super admins and the legacy owner role can use this page. Only admins and super admins change Billable boxes, with a reason; managers can view them.
+- Correcting mistakes: Correct eligible wording here. Clear rule returns a work type to the inherited value; rule changes affect new work only. Removing a referenced item is guarded and does not authorize rewriting sent invoice evidence. To apply current rules to existing unbilled work, admins can choose Re-check unbilled work, preview the lines and enter a reason to mark eligible lines not billable. Jobs belonging to another business are listed for manual fixing.
 
 ## Tracker template
 
