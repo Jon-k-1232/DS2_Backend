@@ -61,7 +61,11 @@ const requireAuth = async (req, res, next) => {
    }
 };
 
-const checkRole = allowedRoles => async (req, res, next) => {
+const hasRole = (user, roles) => roles.includes((user?.access_level || '').toLowerCase());
+
+// Each guard carries its roles (an enumerable property survives express-async-errors'
+// handler wrapping), so route tests can assert which guard protects a route.
+const checkRole = allowedRoles => Object.assign(async (req, res, next) => {
    const token = extractToken(req);
    if (!token) {
       return res.status(401).json({ message: 'Missing authentication token', status: 401 });
@@ -75,9 +79,7 @@ const checkRole = allowedRoles => async (req, res, next) => {
    }
 
    const user = await authService.getUserRoleByEmail(req.app.get('db'), payload.sub);
-   const role = user && user.access_level ? user.access_level.toLowerCase() : '';
-
-   if (user && allowedRoles.includes(role)) {
+   if (hasRole(user, allowedRoles)) {
       next();
    } else {
       return res.status(403).json({
@@ -85,12 +87,14 @@ const checkRole = allowedRoles => async (req, res, next) => {
          status: 403
       });
    }
-};
+}, { allowedRoles });
 
 // Role hierarchy: super admin > admin > manager > user. Higher roles satisfy lower checks.
 const requireSuperAdmin = checkRole(['super admin']);
-const requireAdmin = checkRole(['admin', 'super admin']);
+const adminRoles = ['admin', 'super admin'];
+const requireAdmin = checkRole(adminRoles);
+const isAdmin = user => hasRole(user, adminRoles);
 const requireManager = checkRole(['manager']);
 const requireManagerOrAdmin = checkRole(['manager', 'admin', 'super admin', 'owner']);
 
-module.exports = { requireAuth, requireSuperAdmin, requireAdmin, requireManager, requireManagerOrAdmin };
+module.exports = { isAdmin, requireAuth, requireSuperAdmin, requireAdmin, requireManager, requireManagerOrAdmin };

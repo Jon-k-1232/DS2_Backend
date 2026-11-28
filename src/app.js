@@ -71,6 +71,8 @@ app.use(helmet());
 // rejected with a 413 mid-billing-run.
 app.use(express.json({ limit: '1mb' }));
 app.use(auditContext.middleware);
+// Domino guard: after a successful write response, queue the integrity check (debounced, off the request).
+app.use(require('./utils/integrityHook').afterResponse);
 const corsOrigins = (CORS_ORIGIN || '').split(',').map(s => s.trim()).filter(Boolean);
 app.use(
    cors({
@@ -125,6 +127,7 @@ app.use(require('./endpoints/invoice/sentInvoiceLocks').lockResponseMiddleware);
 app.use('/auth', authLimiter, authentication);
 const entityContext = require('./endpoints/billingEntities/entity-context');
 app.use('/billing-entities', requireAuth, require('./endpoints/billingEntities/entities-router'));
+app.use('/billing-rules', requireAuth, require('./endpoints/billingRules/billingRules-router'));
 app.use('/customer', requireAuth, entityContext.middleware, customerRouter);
 // The frontend wraps /transactions/*, /jobs/*, /customers/*, /invoices/* in
 // ManagerAndAdminProtectedAccessRoute — plain 'User' staff only use
@@ -161,6 +164,7 @@ app.use('/time-tracking', requireAuth, timeTrackingRouter);
 app.use('/time-tracker-staff', requireAuth, requireManagerOrAdmin, timeTrackerStaffRouter);
 app.use('/api/health', healthRouter);
 app.use('/healthz', healthRouter); // AWS health check endpoint (no auth)
+app.use('/ai-monitoring', requireAuth, require('./endpoints/aiIntegration/ai-monitoring-router'));
 app.use('/ai-integration', requireAuth, expensiveLimiter, aiIntegrationRouter);
 app.use('/pending-payments', requireAuth, requireManagerOrAdmin, entityContext.middleware, pendingPaymentsRouter);
 // Bedrock-backed mutations stay behind the expensive limiter; the GET list and
@@ -173,6 +177,8 @@ app.use('/notifications', requireAuth, notificationsRouter);
 // internally (checked while reviewing this mount) — matches the frontend's
 // AuditorProtectedAccessRoute (super-admin only), so no change needed here.
 app.use('/accountAudit', requireAuth, entityContext.middleware, limitMutationsOnly, accountAuditRouter);
+// The design spec names these routes /account-audit/...; same router, same guards.
+app.use('/account-audit', requireAuth, entityContext.middleware, limitMutationsOnly, accountAuditRouter);
 // Deterministic hard record: Admin and Super Admin only. Separate from AI Audit.
 app.use('/auditRecord', requireAuth, entityContext.middleware, require('./endpoints/auditRecord/audit-record-router'));
 // Accounts Receivable lives under /invoices/accountsReceivable in the frontend,

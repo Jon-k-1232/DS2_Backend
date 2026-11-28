@@ -14,9 +14,14 @@ const FALLBACK_MODEL =
 // Trim the audit payload before sending — full ledgers can be hundreds of
 // rows. The narrative only needs totals, breakdown summaries, and the
 // detected discrepancies.
+// No names or free text reach the model: the client is described only by
+// kind/status, and retainers only by their amounts (their display names and
+// event notes can hold client names). Owner rule: PII is redacted before any
+// model call, even on Bedrock.
+const RETAINER_NUMBERS = ['retainer_id', 'type_of_hold', 'starting_amount', 'current_amount', 'drawn_to_date', 'refunded_to_date', 'adjustments_to_date', 'transferred_in', 'transferred_out', 'is_active', 'is_cancelled'];
 const buildPrompt = result => {
    const compact = {
-      customer: result.customer,
+      customer: { is_commercial: result.customer?.is_commercial ?? null, is_active: result.customer?.is_active ?? null },
       totals: result.totals,
       methodology: result.methodology,
       invoice_breakdown: (result.invoice_breakdown || []).map(b => ({
@@ -37,7 +42,7 @@ const buildPrompt = result => {
               retainer_drawn: result.retainers.retainer_drawn,
               transferred_in_noncash: result.retainers.transferred_in,
               transferred_out_noncash: result.retainers.transferred_out,
-              breakdown: result.retainers.breakdown
+              breakdown: (result.retainers.breakdown || []).map(r => Object.fromEntries(RETAINER_NUMBERS.map(k => [k, r[k] ?? null])))
            }
          : null,
       discrepancies: result.discrepancies
@@ -116,4 +121,4 @@ const shapeResponse = (bedrockOut, modelId) => {
    };
 };
 
-module.exports = { generateAuditNarrative };
+module.exports = { generateAuditNarrative, buildPrompt };

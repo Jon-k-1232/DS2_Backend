@@ -9,6 +9,9 @@ const { smokeTest: bedrockSmokeTest } = require('./ai_integrations/bedrock');
 config.validateSecurityConfig();
 
 app.set('db', db);
+// Domino guard: the after-commit integrity queue needs the application database from the start,
+// not only after the first HTTP write has handed it one.
+require('./endpoints/accountAudit/integrity/integrity-checks').useDb(db);
 
 // IAM fail-fast: when the time-tracker AI feature is on (or in test mode),
 // invoke a tiny Bedrock call at boot to verify InvokeModel + Comprehend

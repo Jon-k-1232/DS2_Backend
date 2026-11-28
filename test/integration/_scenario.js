@@ -148,12 +148,19 @@ class Scenario {
       return ok(await this.get(`/accountAudit/audit/${result.results[0].audit_id}/1/1`)).audit;
    }
    async check(c, e) {
-      const p = await this.preview(c);
-      expect(money(p.invoiceTotal), `${c.name} next bill`).to.equal(e.n);
-      expect(money(p.outstandingInvoices.outstandingInvoiceTotal), `${c.name} billed`).to.equal(e.b);
-      expect(money(p.retainers.retainerTotal), `${c.name} retainer`).to.equal(e.r || 0);
-      for (const [key, [group, field]] of Object.entries({ charges: ['transactions', 'transactionsTotal'], payments: ['payments', 'paymentTotal'], writeoffs: ['writeOffs', 'writeOffTotal'] })) {
-         if (e[key] !== undefined) expect(money(p[group][field]), key).to.equal(e[key]);
+      const body = ok(await this.post('/invoices/createInvoice/1/1', this.configuration([c])));
+      const p = body.invoicesWithDetail[0];
+      if (!p) {
+         // The firm's own (internal) clients are never billed or previewed (invoice-router.js).
+         expect((body.skippedCustomers || []).map(x => x.code), `${c.name} skipped as internal`).to.deep.equal(['INTERNAL_CLIENT']);
+         expect(e.n, `${c.name} next bill`).to.equal(0);
+      } else {
+         expect(money(p.invoiceTotal), `${c.name} next bill`).to.equal(e.n);
+         expect(money(p.outstandingInvoices.outstandingInvoiceTotal), `${c.name} billed`).to.equal(e.b);
+         expect(money(p.retainers.retainerTotal), `${c.name} retainer`).to.equal(e.r || 0);
+         for (const [key, [group, field]] of Object.entries({ charges: ['transactions', 'transactionsTotal'], payments: ['payments', 'paymentTotal'], writeoffs: ['writeOffs', 'writeOffTotal'] })) {
+            if (e[key] !== undefined) expect(money(p[group][field]), key).to.equal(e[key]);
+         }
       }
       const a = await this.audit(c);
       expect(money(a.audit_balance), `${c.name} saved audit`).to.equal(e.n);

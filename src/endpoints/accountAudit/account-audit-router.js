@@ -42,6 +42,10 @@ const computeAppBalance = async (db, accountId, customerId) => {
    };
 };
 
+// Explain this account (Manager and up) and the integrity-flag endpoints (acknowledge: Admin)
+// carry their own role checks, so they are registered BEFORE the super-admin gate below.
+accountAuditRouter.use(requireAuth, require('./explain/explain-router'));
+
 accountAuditRouter.use(requireAuth, requireSuperAdmin);
 
 // GET /accountAudit/whoami — lets the frontend confirm access

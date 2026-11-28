@@ -703,12 +703,14 @@ const summarizeRetainers = (retainers, retainerEvents = []) => {
    };
 };
 
-const auditCustomerLedger = ({ customer, invoices, payments, writeoffs, transactions, retainers = [], retainerEvents = [], corrections = [], billingDate = billingDateToday() }) => {
+// `workThroughDate` (default: the billing date) is the selected period's cutoff for unbilled work, as Create
+// invoices prices it (invoice/workPeriod): a recurring fee still bills through the billing date.
+const auditCustomerLedger = ({ customer, invoices, payments, writeoffs, transactions, retainers = [], retainerEvents = [], corrections = [], billingDate = billingDateToday(), workThroughDate = billingDate }) => {
    const sources={invoices,payments,writeoffs,transactions,retainers,retainerEvents,corrections};
    const entityIds=[...new Set(Object.values(sources).flat().map(r=>r.billing_entity_id).filter(v=>v!=null))];
    if(entityIds.length>1 || transactions.some(t=>t.billing_entity_id===null)) {
-      const by_entity=entityIds.map(e=>({billing_entity_id:e,...auditCustomerLedger({customer,billingDate,...Object.fromEntries(Object.entries(sources).map(([k,rows])=>[k,rows.filter(r=>r.billing_entity_id===e)]))})}));
-      const base=by_entity[0] || auditCustomerLedger({customer,billingDate,invoices:[],payments:[],writeoffs:[],transactions:[],retainers:[],retainerEvents:[]});
+      const by_entity=entityIds.map(e=>({billing_entity_id:e,...auditCustomerLedger({customer,billingDate,workThroughDate,...Object.fromEntries(Object.entries(sources).map(([k,rows])=>[k,rows.filter(r=>r.billing_entity_id===e)]))})}));
+      const base=by_entity[0] || auditCustomerLedger({customer,billingDate,workThroughDate,invoices:[],payments:[],writeoffs:[],transactions:[],retainers:[],retainerEvents:[]});
       const totals={...base.totals};
       for(const [k,v]of Object.entries(totals))if(typeof v==='number')totals[k]=round2(by_entity.reduce((n,r)=>n+r.totals[k],0));
       totals.counts=Object.fromEntries(Object.keys(totals.counts).map(k=>[k,by_entity.reduce((n,r)=>n+r.totals.counts[k],0)]));
@@ -883,7 +885,8 @@ const auditCustomerLedger = ({ customer, invoices, payments, writeoffs, transact
    const unbilledByJob = {};
    let unbilled_billable_on_jobs = 0;
    transactions
-      .filter(t => !t.customer_invoice_id && (t.customer_job_id || t.recurring_occurrence_id) && (!t.transaction_date || fmtDate(t.transaction_date) <= billingDate))
+      .filter(t => !t.customer_invoice_id && (t.customer_job_id || t.recurring_occurrence_id) && (!t.transaction_date ||
+         (t.transaction_day || fmtDate(t.transaction_date)) <= (t.recurring_occurrence_id ? billingDate : (workThroughDate < billingDate ? workThroughDate : billingDate))))
       .forEach(t => {
          if (!(t.customer_job_id in unbilledByJob)) unbilledByJob[t.customer_job_id] = 0;
          if (t.is_transaction_billable) {

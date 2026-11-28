@@ -39,7 +39,7 @@ async function setContext(client, connection, ctx, sql = '') {
       connection.__ds2AuditAccountLocked=Number(accountId);
    }
 }
-PgClient.prototype.query = async function auditQuery(connection, query) {
+const auditQuery = async function auditQuery(connection, query) {
    const ctx = storage.getStore();
    const sql = typeof query === 'string' ? query : query.sql;
    if (!ctx) return originalQuery.call(this, connection, query);
@@ -57,6 +57,8 @@ PgClient.prototype.query = async function auditQuery(connection, query) {
       return result;
    }
    if (this.transacting) {
+      // Remembered for the domino guard: the connection this context's transaction is using.
+      ctx.integrityConnection = connection;
       await setContext(this, connection, ctx, sql);
       return originalQuery.call(this, connection, query);
    }
@@ -77,13 +79,52 @@ PgClient.prototype.query = async function auditQuery(connection, query) {
       connection.__ds2AuditAccountLocked=null;connection.__ds2AuditReadOnly=false;
    }
 };
+// Domino guard: report each SUCCESSFUL transaction control statement (BEGIN, SAVEPOINT, RELEASE,
+// ROLLBACK TO, COMMIT, ROLLBACK) to the per-connection tracker, so a check is queued once, after the
+// OUTER commit only, and never for work a rollback or a rolled-back savepoint discarded.
+const integrityTracker = require('./integrityTracker');
+PgClient.prototype.query = async function trackedQuery(connection, query) {
+   const control = integrityTracker.classify(typeof query === 'string' ? query : query && query.sql);
+   const result = await auditQuery.call(this, connection, query);
+   if (control) integrityTracker.observe(connection, control);
+   return result;
+};
 function middleware(req, res, next) {
    const correlationId = randomUUID();
    res.setHeader('X-Correlation-ID', correlationId);
    storage.run({ request: req, correlationId }, next);
 }
-function asSystem(source, fn) {
+// `options.accountId` names the account for a system job that has no request (the nightly integrity
+// check): setContext then takes the account audit lock first, the same order every financial writer uses.
+function asSystem(source, fn, options = {}) {
    const parent=storage.getStore();
-   return storage.run({ billingScope:parent?.billingScope, billingEntityId:parent?.billingEntityId, source, accountId:parent?.request?.user?.account_id || parent?.accountId, correlationId: parent?.correlationId || randomUUID() }, fn);
+   return storage.run({ billingScope:parent?.billingScope, billingEntityId:parent?.billingEntityId, source, accountId:options.accountId || parent?.request?.user?.account_id || parent?.accountId, correlationId: parent?.correlationId || randomUUID() }, fn);
 }
-module.exports = { middleware, asSystem, storage };
+// ds2_capture_audit prefers ds2.reason over app.audit_reason. Restore both when
+// a single save joins a larger transaction that may continue writing other rows.
+async function isolate(trx, fn) {
+   const parent = storage.getStore();
+   const ctx = { ...parent, correlationId: parent?.correlationId || randomUUID(), previousReasons: null };
+   return storage.run(ctx, async () => {
+      const result = await fn();
+      if (ctx.previousReasons) {
+         const { app_reason, ledger_reason } = ctx.previousReasons;
+         ctx.reason = parent?.reason;
+         await trx.raw("SELECT set_config('app.audit_reason', ?, true), set_config('ds2.reason', ?, true)",
+            [app_reason || '', ledger_reason || '']);
+      }
+      return result;
+   });
+}
+
+async function setReason(trx, reason) {
+   const ctx = storage.getStore();
+   if (ctx) {
+      const prior = await trx.raw("SELECT current_setting('app.audit_reason', true) AS app_reason, current_setting('ds2.reason', true) AS ledger_reason");
+      ctx.previousReasons = prior.rows?.[0];
+      ctx.reason = reason;
+   }
+   await trx.raw("SELECT set_config('app.audit_reason', ?, true), set_config('ds2.reason', ?, true)", [reason, reason]);
+}
+
+module.exports = { middleware, asSystem, storage, isolate, setReason };
