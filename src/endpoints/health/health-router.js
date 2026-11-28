@@ -13,7 +13,7 @@ healthRouter.get('/check', async (req, res) => {
       res.status(200).json({ status: 'ok', db: 'ok', timestamp: new Date().toISOString() });
    } catch (error) {
       console.error('Health check DB probe failed:', error.message);
-      res.status(503).json({ status: 'error', db: 'error', message: error.message, timestamp: new Date().toISOString() });
+      res.status(503).json({ status: 'error', db: 'error', message: 'Database unavailable.', timestamp: new Date().toISOString() });
    }
 });
 

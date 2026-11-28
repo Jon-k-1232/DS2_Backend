@@ -44,7 +44,9 @@ describe('fix 8: /api/health/check runs a real DB probe; /healthz stays cheap', 
       expect(res.status).to.equal(503);
       expect(res.body.status).to.equal('error');
       expect(res.body.db).to.equal('error');
-      expect(res.body.message).to.equal('connection refused');
+      // The public probe never echoes the driver's error text (Trello: raw DB error in health check).
+      expect(res.body.message).to.equal('Database unavailable.');
+      expect(JSON.stringify(res.body)).to.not.include('connection refused');
    });
 
    it('GET /healthz stays cheap: 200 with no DB call at all, even when the DB is broken', async () => {
