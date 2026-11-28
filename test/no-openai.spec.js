@@ -1,6 +1,12 @@
 /**
- * Phase 1 cutover guard: no OpenAI references may live in src/.
+ * Phase 1 cutover guard: no direct OpenAI integration may live in src/.
  * Fails the test suite (and therefore CI) if any banned string reappears.
+ *
+ * 2026-11-28 (Jon): OpenAI models HOSTED ON AMAZON BEDROCK are allowed (for example
+ * the independent judge `us.openai.gpt-6.2-astra`); data stays inside AWS. What stays
+ * banned is talking to OpenAI itself: its SDK, its API host, its keys and the legacy
+ * pipeline names below. The bare word "openai" (Bedrock model ids, rate-limit bucket
+ * names) is not itself an integration and is allowed.
  *
  * Allowed locations: this file (the guard itself) and tests / fixtures that
  * intentionally mention the legacy name in narrative comments.
@@ -10,7 +16,8 @@ const path = require('path');
 
 const SRC_DIR = path.join(__dirname, '..', 'src');
 const BANNED_PATTERNS = [
-   /\bopenai\b/i,
+   /require\(\s*['"]openai['"]\s*\)|from\s+['"]openai['"]/,
+   /api\.openai\.com/i,
    /\bOPENAI_API_KEY\b/,
    /\bOPENAI_API_BASE_URL\b/,
    /\bOPENAI_VECTOR_STORE_ID\b/,

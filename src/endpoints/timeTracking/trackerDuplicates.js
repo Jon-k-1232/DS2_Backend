@@ -9,7 +9,11 @@
  *    duration, normalized notes)
  *
  * Strings are NFKC-normalized, whitespace-collapsed, trimmed and lowercased;
- * dates are YYYY-MM-DD; duration is minutes. Category is deliberately NOT part
+ * dates are YYYY-MM-DD; duration is minutes AS ORIGINALLY UPLOADED: a stored
+ * row contributes uploaded_duration (migration 051; set once at insert, never
+ * rewritten) and falls back to duration only when that is NULL, so a reviewer
+ * correction of duration (review-work-provenance.js) cannot make a re-upload of
+ * the original tracker look like new work. Category is deliberately NOT part
  * of the fingerprint: re-uploading the same work with a corrected category is
  * still the same work.
  *
@@ -37,7 +41,7 @@ const crypto = require('crypto');
 const dayjs = require('dayjs');
 
 const UPLOAD_LOCK_NAMESPACE = 'ds2.timesheet_upload';
-const FINGERPRINT_COLUMNS = Object.freeze(['account_id', 'user_id', 'employee_name', 'date', 'entity', 'company_name', 'first_name', 'last_name', 'duration', 'notes']);
+const FINGERPRINT_COLUMNS = Object.freeze(['account_id', 'user_id', 'employee_name', 'date', 'entity', 'company_name', 'first_name', 'last_name', 'duration', 'uploaded_duration', 'notes']);
 
 const _text = value =>
    String(value == null ? '' : value)
@@ -57,6 +61,11 @@ const _isoDate = value => {
    return parsed.isValid() ? parsed.format('YYYY-MM-DD') : text;
 };
 
+// Minutes AS UPLOADED. Stored rows carry uploaded_duration (set once at insert
+// by the migration-051 trigger); a reviewer correction rewrites only duration.
+// Upload entries (and legacy rows without the column value) use duration.
+const _uploadedMinutes = entry => Number(entry.uploaded_duration != null ? entry.uploaded_duration : entry.duration);
+
 /**
  * @param {object} entry timesheet_entries-shaped row
  * @returns {string} sha256 hex
@@ -74,7 +83,7 @@ const computeEntryFingerprint = entry =>
             _text(entry.company_name),
             _text(entry.first_name),
             _text(entry.last_name),
-            Number(entry.duration),
+            _uploadedMinutes(entry),
             _text(entry.notes)
          ])
       )

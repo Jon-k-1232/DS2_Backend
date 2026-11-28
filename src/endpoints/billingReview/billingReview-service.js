@@ -244,7 +244,8 @@ const HELD_FIELD_LABELS = Object.freeze({
    logged_for_user_id: 'Employee'
 });
 
-const applyHeldEntry = async (db, accountId, entryId, edits, editingUserId) => {
+const applyHeldEntry = async (db, accountId, entryId, edits, editingUserId,
+   reason = 'Apply reviewed tracker duration using six-minute billing increments.') => {
    const { addNewTransaction } = require('../transactions/sharedTransactionFunctions');
    // Same hours / rate / total arithmetic as the AI auto-insert path, so an entry
    // costs the same whether the AI or a reviewer applies it.
@@ -316,7 +317,7 @@ const applyHeldEntry = async (db, accountId, entryId, edits, editingUserId) => {
 
    let createdTxn = null;
    await db.transaction(async trx => {
-      await require('../../utils/ledgerAction').actionContext(trx, editingUserId, 'Apply reviewed tracker duration using six-minute billing increments.');
+      await require('../../utils/ledgerAction').actionContext(trx, editingUserId, reason);
       // Claim the entry FIRST, inside the same transaction as the insert (the
       // auto-ingest orchestrator's pattern): UPDATE … WHERE is_processed = false
       // RETURNING. The row lock + predicate mean a double submit, a concurrent
@@ -355,6 +356,7 @@ const applyHeldEntry = async (db, accountId, entryId, edits, editingUserId) => {
          unitCost,
          totalTransaction,
          isTransactionBillable,
+         billableOverrideReason: edits.billableOverrideReason,
          isInAdditionToMonthlyCharge: false,
          loggedByUserID: editingUserId,
          note: edits.note || '',
@@ -473,6 +475,58 @@ const findAppliedTransactionId = async (db, accountId, entryId) => {
 
 // Orchestrator result for an entry another run / reviewer processed first
 // (auto-ingest-orchestrator _skipped).
+// The router's Manager+ and account guards run before this command.
+async function createJobAndPost(db, accountId, entryId, jobTypeId, userId, key, reviewReason) {
+   const { createHash, randomUUID } = require('crypto');
+   const { ruleError } = require('../payments/ledger-helpers');
+   const scope = require('../billingEntities/entity-context');
+   const { trackerEntity, jobForPosting } = require('../job/tracker-jobs');
+   if (!Number.isSafeInteger(entryId) || entryId < 1 || !Number.isSafeInteger(jobTypeId) || jobTypeId < 1 ||
+       entryId > 2147483647 || jobTypeId > 2147483647) throw ruleError('Choose a valid entry and job type.', 400);
+   if (key != null && !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(key)) {
+      throw ruleError('Idempotency-Key must be a UUID.', 400);
+   }
+   return db.transaction(async trx => {
+      const entry = await trx('public.timesheet_entries').where({ account_id: accountId, timesheet_entry_id: entryId })
+         .forUpdate().first();
+      if (!entry || entry.is_deleted) throw ruleError('Time entry not found.', 404);
+      const { entityId } = await trackerEntity(trx, accountId, entry);
+      if (!entityId) throw ruleError('Resolve the business before posting.', 409);
+      if (scope.current() != null && Number(scope.current()) !== Number(entityId)) {
+         throw ruleError('Time entry belongs to another business.', 403);
+      }
+      const identity = { account_id: accountId, operation: `tracker_create_and_post/${entryId}`, idempotency_key: key };
+      const hash = createHash('sha256').update(String(jobTypeId)).digest('hex');
+      if (key) {
+         const prior = await trx('financial_requests').where(identity).first();
+         if (prior) {
+            if (prior.input_hash !== hash) throw ruleError('This key was used for a different job type.', 409);
+            return prior.response;
+         }
+      }
+      if (entry.is_processed || !entry.hold_reason) throw ruleError('Time entry is no longer held.', 409);
+      await scope.requireEntity(trx, accountId, entityId);
+      const customerId = entry.suggested_customer_id;
+      const suggestion = await trx('ai_time_tracker_transaction_suggestions')
+         .where({ account_id: accountId, timesheet_entry_id: entryId }).first();
+      const workId = suggestion?.suggested_general_work_description_id;
+      if (!customerId || !workId) throw ruleError('Resolve the client and work description before posting.', 409);
+      const jobId = await jobForPosting(trx, {
+         accountId, customerId, userId, jobTypeId, entry: { ...entry, billing_entity_id: entityId }
+      });
+      const result = await reprocessHeldEntryWithOverrides(trx, accountId, entryId, {
+         customer_id: customerId, customer_job_id: jobId, general_work_description_id: workId,
+         logged_for_user_id: entry.matched_user_id
+      }, userId, reviewReason);
+      if (result.decision !== 'auto_insert') throw ruleError(`Time entry could not post (${result.reason || result.decision}).`, 409);
+      const response = { ...result, customer_job_id: jobId };
+      if (key) await trx('financial_requests').insert({
+         ...identity, request_id: randomUUID(), customer_id: customerId, input_hash: hash, response
+      });
+      return response;
+   });
+}
+
 const SKIPPED_ALREADY_PROCESSED = Object.freeze({ decision: 'skip', reason: 'already_processed' });
 
 const _alreadyAppliedError = transactionId =>
@@ -482,7 +536,29 @@ const _alreadyAppliedError = transactionId =>
       { transactionId }
    );
 
-const reprocessHeldEntryWithOverrides = async (db, accountId, entryId, overrides, editingUserId) => {
+const reprocessHeldEntryWithOverrides = async (db, accountId, entryId, overrides, editingUserId, reviewReason) => {
+   // Bulk has confirmed concrete IDs under the entry lock. Keep the confirmed
+   // billability decision and the reviewer's reason through the ledger write.
+   if (reviewReason) {
+      const { trackerEntity, jobForPosting } = require('../job/tracker-jobs');
+      const { _decideBillable, staffFirstNames } = require('../timesheets/auto-ingest-orchestrator');
+      const { loadWorkDescToBillableMap } = require('../../ai_integrations/customerHistoricalPatterns');
+      const entry = await db('public.timesheet_entries').where({ account_id: accountId, timesheet_entry_id: entryId }).forUpdate().first();
+      const prior = await findAppliedTransactionId(db, accountId, entryId);
+      if (prior) throw _alreadyAppliedError(prior);
+      const { entityId } = await trackerEntity(db, accountId, entry);
+      const customerId = overrides.customer_id;
+      const jobId = await jobForPosting(db, { accountId, customerId, userId: editingUserId,
+         entry: { ...entry, billing_entity_id: entityId }, overrideId: overrides.customer_job_id });
+      const billable = overrides.is_transaction_billable ?? _decideBillable({ entry,
+         suggestion: { suggested_general_work_description_id: overrides.general_work_description_id },
+         customerPatterns: { workDescToBillableMap: await loadWorkDescToBillableMap(db, accountId, customerId) },
+         staffNames: staffFirstNames(await db('users').where({ account_id: accountId, is_user_active: true }).select('display_name')) });
+      const posted = await applyHeldEntry(db, accountId, entryId, { ...overrides, customer_job_id: jobId,
+         is_transaction_billable: billable, transaction_date: entry.date instanceof Date ? _localISODate(entry.date) : entry.date,
+         detailed_work_description: entry.notes }, editingUserId, reviewReason);
+      return { decision: 'auto_insert', transactionId: posted.transaction_id };
+   }
    const { processEntries } = require('../timesheets/auto-ingest-orchestrator');
 
    // Check-and-reset atomically under the entry's row lock. Resetting an entry
@@ -583,6 +659,7 @@ module.exports = {
    invoiceAnomalyCheck,
    listEntriesForReprocess,
    reprocessHeldEntryWithOverrides,
+   createJobAndPost,
    findAppliedTransactionId,
    listDistinctEntities,
    earliestUnbilledMonth

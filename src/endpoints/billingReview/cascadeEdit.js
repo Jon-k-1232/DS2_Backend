@@ -660,12 +660,20 @@ const _applyLockedEdit = async (trx, ctx) => {
    let plan = _planEdit(original, requested, confirmCustomerChange);
    if (!plan) return { updatedTransaction: original, sideEffects: [], diff: {} };
    await _validateReferences(trx, { accountId, original, requested: plan.requested, diff: plan.diff, customerChanged: plan.customerChanged });
+   let policy = {};
+   const effective = { ...original, ...requested, account_id: accountId };
    if (plan.customerChanged || 'is_transaction_billable' in plan.diff) {
-      const effective = { ...original, ...requested, account_id: accountId };
-      await applyBillabilityPolicy(trx, effective);
+      policy = await applyBillabilityPolicy(trx, effective, ctx.billableOverrideReason);
+      plan = _planEdit(original, { ...requested, is_transaction_billable: effective.is_transaction_billable }, confirmCustomerChange);
+   } else if ((plan.jobChanged || 'general_work_description_id' in plan.diff) && original.is_transaction_billable && original.customer_invoice_id == null) {
+      // A job or work-type move on UNBILLED work checks only the billable rules
+      // (the target may be a non-billable type). It never re-runs the client
+      // checks and never touches invoiced rows, so with no rules defined such an
+      // edit behaves exactly as before.
+      policy = await applyBillabilityPolicy(trx, effective, ctx.billableOverrideReason, { rulesOnly: true });
       plan = _planEdit(original, { ...requested, is_transaction_billable: effective.is_transaction_billable }, confirmCustomerChange);
    }
-   if (!plan) return { updatedTransaction: original, sideEffects: [], diff: {} };
+   if (!plan) return { updatedTransaction: original, sideEffects: [], diff: {}, ...policy };
    const { diff, changes, customerChanged, jobChanged, linkedInvoiceId, delta, dateCheckNeeded } = plan;
 
    // 3. Chain state, read FOR UPDATE only when the edit needs it (a period
@@ -725,7 +733,7 @@ const _applyLockedEdit = async (trx, ctx) => {
          await aiReviewerCorrectionsService.insert(sp, {
             accountId,
             transactionId,
-            timesheetEntryId: null,
+            timesheetEntryId: original.source_timesheet_entry_id || null,
             reviewerUserId: editingUserId || null,
             fieldName,
             originalValue: FIELD_KINDS[fieldName] === 'date' ? _toISODate(original[fieldName]) : original[fieldName],
@@ -772,7 +780,7 @@ const _applyLockedEdit = async (trx, ctx) => {
       if (trainingWritten) sideEffects.push({ type: 'training_example_written', transactionId });
    }
 
-   return { updatedTransaction: updated, sideEffects, diff };
+   return { updatedTransaction: updated, sideEffects, diff, ...policy };
 };
 
 /**
@@ -801,7 +809,7 @@ const _applyLockedEdit = async (trx, ctx) => {
  * @param {number} args.editingUserId      - user_id of the reviewer making the edit
  * @returns {Promise<{updatedTransaction, sideEffects, diff}>} or throws an Error with .code
  */
-const applyTransactionEdit = async ({ db, accountId, transactionId, updates = {}, confirmCustomerChange = false, editingUserId }) => {
+const applyTransactionEdit = async ({ db, accountId, transactionId, updates = {}, billableOverrideReason, confirmCustomerChange = false, editingUserId }) => {
    if (!Number.isSafeInteger(Number(transactionId)) || Number(transactionId) <= 0) {
       throw _err(ERRORS.NOT_FOUND, MESSAGES.NOT_FOUND);
    }
@@ -824,9 +832,13 @@ const applyTransactionEdit = async ({ db, accountId, transactionId, updates = {}
    let lockIds = _ledgerCustomers(preview, requested);
    for (let attempt = 1; ; attempt += 1) {
       try {
-         return await db.transaction(trx =>
-            _applyLockedEdit(trx, { accountId, transactionId, requested, confirmCustomerChange, editingUserId, lockIds, previewNotes, sanitizedPreviewNotes })
+         const result = await db.transaction(trx =>
+            require('../../utils/auditContext').isolate(trx, () =>
+               _applyLockedEdit(trx, { accountId, transactionId, requested, confirmCustomerChange, editingUserId, lockIds, previewNotes, sanitizedPreviewNotes, billableOverrideReason }))
          );
+         const written = result.sideEffects.find(effect => effect.type === 'reviewer_corrections_written');
+         if (written) await aiReviewerCorrectionsService.emitMetrics(db, accountId, transactionId, written.fields);
+         return result;
       } catch (e) {
          if (!(e && e[RELOCK])) throw e;
          if (attempt >= MAX_LOCK_ATTEMPTS) throw _err(ERRORS.CONCURRENT_EDIT, MESSAGES.CONCURRENT_EDIT);

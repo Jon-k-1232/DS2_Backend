@@ -45,7 +45,7 @@ const buildEmployeeLookup = employeeList =>
  *   `today` bounds entry dates (defaults to now; injectable for tests).
  * @returns {Promise<{ errors: string[], metadata: object|null, entries: object[] }>}
  */
-const validateUploadedTracker = async ({ db, accountID, userID, fileBuffer, originalFileName, today = new Date() }) => {
+const validateUploadedTracker = async ({ db, accountID, userID, fileBuffer, originalFileName, allowBlankNotes = false, today = new Date() }) => {
    if (!fileBuffer || !Buffer.isBuffer(fileBuffer) || !fileBuffer.length) {
       return {
          errors: ['The uploaded file is empty or unreadable.'],
@@ -98,6 +98,7 @@ const validateUploadedTracker = async ({ db, accountID, userID, fileBuffer, orig
    const employeeLookup = buildEmployeeLookup((employeeList || []).filter(employee => Number(employee.user_id) === Number(userID)));
 
    const validationErrors = [];
+   const lineFeedback = [];
    let metadata = null;
 
    try {
@@ -114,27 +115,27 @@ const validateUploadedTracker = async ({ db, accountID, userID, fileBuffer, orig
    const originalHeaders = timeBlockRows[0] || [];
    const timeEntryRows = timeBlockRows.slice(1);
 
-   if (!validationErrors.length && (!originalHeaders.length || originalHeaders.every(header => !header))) {
-      validationErrors.push('Time tracker is missing the time entry header row.');
-   }
-
-   // A misspelled / missing required header used to silently drop the whole
-   // column (e.g. every row's Notes or Category vanished). Fail loudly instead.
-   if (!validationErrors.length) {
-      validationErrors.push(...describeHeaderProblems(originalHeaders));
-   }
+   const headerErrors = originalHeaders.some(Boolean)
+      ? describeHeaderProblems(originalHeaders) : ['Time tracker is missing the time entry header row.'];
+   validationErrors.push(...headerErrors);
 
    let entries = [];
-   if (!validationErrors.length) {
+   if (!headerErrors.length) {
       const nonBlankRows = timeEntryRows.filter(row => !isRowBlank(row));
 
       if (!nonBlankRows.length) {
          validationErrors.push('Time tracker does not contain any time entry rows.');
       } else {
-         const { entries: timeEntries, errors } = gatherTimeBlockValidation(timeEntryRows, originalHeaders, metadata, { today });
+         const { entries: timeEntries, errors } = gatherTimeBlockValidation(timeEntryRows, originalHeaders, metadata, {
+            today, allowBlankNotes,
+            onNonWork(feedback) {
+               lineFeedback.push(feedback);
+               validationErrors.push(`Spreadsheet row ${feedback.row}: ${feedback.message}`);
+            }
+         });
          if (errors.length) {
             validationErrors.push(...errors);
-         } else {
+         } else if (!validationErrors.length) {
             entries = timeEntries.map(entry => ({
                ...entry,
                time_tracker_start_date: metadata.startDate,
@@ -148,6 +149,7 @@ const validateUploadedTracker = async ({ db, accountID, userID, fileBuffer, orig
 
    return {
       errors: [...new Set(validationErrors)],
+      lineFeedback,
       metadata,
       entries
    };

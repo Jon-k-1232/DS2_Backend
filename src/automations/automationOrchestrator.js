@@ -11,6 +11,15 @@ const { scheduledAutomationsEnabled } = require('../utils/environmentSwitches');
 const scheduledAutomations = (getDb = () => null) => {
    // Guard direct callers as well as app startup. Off means no registered jobs.
    if (!scheduledAutomationsEnabled()) return;
+   if (require('../utils/metrics').enabled()) {
+      schedule.scheduleJob({ rule: '10 0 * * *', tz: 'Etc/UTC' }, async () => {
+         try {
+            await require('./automationScripts/aiMonitoring').publishDaily(getDb());
+         } catch {
+            console.error('[ai-monitoring] Daily cohort metrics query failed.');
+         }
+      });
+   }
    // Thursday 9 AM AZ
    schedule.scheduleJob({ rule: '0 9 * * 4', tz: 'America/Phoenix' }, async () => {
       await timeTrackerReminders.sendThursdayReminderEmails();
@@ -24,6 +33,12 @@ const scheduledAutomations = (getDb = () => null) => {
       await timeTrackerReminders.sendMissingTrackerReminderEmails();
       const db = getDb();
       if (db) await require('./automationScripts/recurringBilling').prepareRecurring(db);
+      // Domino guard: the daily whole-account integrity check (flags + one admin notification).
+      // It shares this job so the registered schedule is unchanged; it never throws.
+      if (db) {
+         try { await require('../endpoints/accountAudit/integrity/integrity-checks').runNightly(db); }
+         catch (error) { console.error('[integrity] daily check failed:', error.message); }
+      }
    });
 };
 

@@ -1,5 +1,6 @@
+const metrics = require('../../utils/metrics');
 const crypto = require('crypto');
-const { BedrockRuntimeClient, InvokeModelCommand } = require('@aws-sdk/client-bedrock-runtime');
+const { BedrockRuntimeClient, InvokeModelCommand, ConverseCommand } = require('@aws-sdk/client-bedrock-runtime');
 const { S3Client } = require('@aws-sdk/client-s3');
 const { estimateCost } = require('./cost');
 const { writeS3Log, writeDbLog } = require('./audit');
@@ -37,6 +38,26 @@ const _setClientsForTest = ({ bedrockClient, s3Client } = {}) => {
    cachedS3Client = s3Client || null;
 };
 
+// The major version follows the Claude tier. The 5 in haiku-4-5 is a minor version.
+const omitsTemperature = id => /openai\.|fable|claude-(?:[a-z]+-)?5(?:[.:-]|$)/i.test(id);
+
+function firstObject(text) {
+   for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
+      let depth = 0, quoted = false;
+      for (let i = start; i < text.length; i++) {
+         const c = text[i];
+         if (quoted && c === '\\') { i++; continue; }
+         if (c === '"') quoted = !quoted;
+         if (quoted) continue;
+         if (c === '{') depth++;
+         if (c === '}' && --depth === 0) {
+            try { return JSON.parse(text.slice(start, i + 1)); } catch { break; }
+         }
+      }
+   }
+   return null;
+}
+
 const _parseAnthropicJson = raw => {
    try {
       const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
@@ -49,18 +70,7 @@ const _parseAnthropicJson = raw => {
          .trim();
       const inputTokens = (parsed.usage && parsed.usage.input_tokens) || 0;
       const outputTokens = (parsed.usage && parsed.usage.output_tokens) || 0;
-      let json = null;
-      if (text) {
-         const start = text.indexOf('{');
-         const end = text.lastIndexOf('}');
-         if (start !== -1 && end !== -1 && end > start) {
-            try {
-               json = JSON.parse(text.slice(start, end + 1));
-            } catch (e) {
-               json = null;
-            }
-         }
-      }
+      const json = firstObject(text);
       return { text, json, inputTokens, outputTokens };
    } catch (e) {
       return null;
@@ -87,9 +97,27 @@ const _invokeOnce = async ({ client, modelId, system, messages, maxTokens, tempe
    return raw;
 };
 
+// Normalize the Converse envelope to the text-only shape used by our audit/parser.
+async function converseOnce({ client, modelId, system, messages, maxTokens, temperature }) {
+   const response = await client.send(new ConverseCommand({
+      modelId,
+      system: typeof system === 'string' ? [{ text: system }] : system,
+      messages: messages.map(({ role, content }) => ({
+         role, content: typeof content === 'string' ? [{ text: content }] :
+            content.map(block => block.type === 'text' ? { text: block.text } : block)
+      })),
+      inferenceConfig: { maxTokens, ...(temperature == null ? {} : { temperature }) }
+   }), { abortSignal: AbortSignal.timeout(30000) });
+   return JSON.stringify({
+      content: (response.output?.message?.content || []).filter(b => typeof b.text === 'string')
+         .map(({ text }) => ({ type: 'text', text })),
+      usage: { input_tokens: response.usage?.inputTokens, output_tokens: response.usage?.outputTokens }
+   });
+}
+
 const _sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-const invokeBedrockClaude = async ({
+const invoke = async (send, {
    modelId,
    system,
    messages,
@@ -100,7 +128,11 @@ const invokeBedrockClaude = async ({
    feature,
    timesheetEntryId = null,
    db = null
-}) => {
+}, requireJson = false) => {
+   if (omitsTemperature(modelId)) {
+      maxTokens = Math.max(1500, maxTokens);
+      temperature = undefined;
+   }
    const client = getBedrockClient();
    const requestId = crypto.randomUUID();
    const startedAt = Date.now();
@@ -114,14 +146,14 @@ const invokeBedrockClaude = async ({
    await acquireSlot(modelId);
 
    try {
-      raw = await _invokeOnce({ client, modelId, system, messages, maxTokens, temperature });
+      raw = await send({ client, modelId, system, messages, maxTokens, temperature });
    } catch (err) {
       const transient = err && (err.name === 'ThrottlingException' || err.$metadata?.httpStatusCode >= 500);
       if (transient) {
          await _sleep(500 + Math.floor(Math.random() * 250));
          await acquireSlot(modelId);  // re-spend a token on the retry
          try {
-            raw = await _invokeOnce({ client, modelId, system, messages, maxTokens, temperature });
+            raw = await send({ client, modelId, system, messages, maxTokens, temperature });
          } catch (err2) {
             status = 'error';
             errorMessage = err2.message || String(err2);
@@ -138,6 +170,12 @@ const invokeBedrockClaude = async ({
    const outputTokens = parsed ? parsed.outputTokens : 0;
    const costUsd = estimateCost(modelId, inputTokens, outputTokens);
 
+   const auditStatus = status === 'ok' && requireJson && !parsed?.json ? 'malformed' : status;
+   const dimensions = { model: modelId };
+   metrics.emit('bedrock.latencyMs', latencyMs, dimensions, 'Milliseconds');
+   metrics.emit('bedrock.costUsd', costUsd, dimensions, 'None');
+   if (auditStatus !== 'ok') metrics.emit('bedrock.error', 1, dimensions);
+
    const promptText = JSON.stringify({ system, messages });
    const auditRecord = {
       request_id: requestId,
@@ -151,7 +189,7 @@ const invokeBedrockClaude = async ({
       output_tokens: outputTokens,
       cost_usd: costUsd,
       latency_ms: latencyMs,
-      status,
+      status: auditStatus,
       error_message: errorMessage,
       created_at: new Date().toISOString(),
       // Content hash + sizes let us correlate/debug without persisting PII.
@@ -190,18 +228,11 @@ const invokeBedrockClaude = async ({
       }
    }
 
-   if (status !== 'ok' || !parsed || !parsed.json) {
-      const reason = status !== 'ok' ? errorMessage : !parsed ? 'response_unparseable' : 'no_json_object_in_response';
-      const errorObj = new Error(reason || 'Bedrock invocation failed or returned malformed response');
-      errorObj.requestId = requestId;
-      errorObj.status = status === 'ok' ? 'malformed' : status;
-      errorObj.latencyMs = latencyMs;
-      throw errorObj;
-   }
-
    return {
-      json: parsed.json,
-      text: parsed.text,
+      json: parsed?.json || null,
+      text: parsed?.text || '',
+      status,
+      error: errorMessage,
       raw,
       latencyMs,
       inputTokens,
@@ -211,6 +242,19 @@ const invokeBedrockClaude = async ({
       s3LogKey
    };
 };
+
+const invokeBedrockModel = options => invoke(converseOnce, options);
+
+async function invokeBedrockClaude(options) {
+   const result = await invoke(omitsTemperature(options.modelId) ? converseOnce : _invokeOnce, options, true);
+   if (result.status !== 'ok' || !result.json) {
+      throw Object.assign(new Error(result.error || 'no_json_object_in_response'), {
+         requestId: result.requestId, latencyMs: result.latencyMs,
+         status: result.status === 'ok' ? 'malformed' : result.status
+      });
+   }
+   return result;
+}
 
 const smokeTest = async ({ modelId, accountId = null, db = null } = {}) => {
    const target = modelId || process.env.BEDROCK_MODEL_TIMETRACKER_FAST || 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
@@ -229,6 +273,9 @@ const smokeTest = async ({ modelId, accountId = null, db = null } = {}) => {
 
 module.exports = {
    invokeBedrockClaude,
+   invokeBedrockModel,
+   omitsTemperature,
+   firstObject,
    smokeTest,
    _setClientsForTest,
    _parseAnthropicJson

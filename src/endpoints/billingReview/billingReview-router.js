@@ -134,7 +134,8 @@ billingReviewRouter.route('/:entryID/:accountID/:userID').put(
 
       try {
          const created = await billingReviewService.applyHeldEntry(db, accountId, entryId, req.body || {}, userId);
-         res.status(200).json({ message: 'ok', transaction: created });
+         const { billableBlockedBy, ...transaction } = created;
+         res.status(200).json({ message: 'ok', transaction, billableBlockedBy });
       } catch (err) {
          const status = err.statusCode || SERVICE_ERROR_STATUS[err.code] || 500;
          if (status >= 500) _logUnexpected('applyHeldEntry', err);
@@ -275,6 +276,22 @@ billingReviewRouter.route('/reprocess/:accountID/:userID').post(
    })
 );
 
+billingReviewRouter.post('/create-job-and-post/:timesheetEntryID/:accountID/:userID', jsonParser, asyncHandler(async (req, res) => {
+   const accountId = Number(req.params.accountID);
+   if (!_isAutoIngestAllowed(accountId)) {
+      return res.status(503).json({ status: 503, message: 'AI pipeline is not enabled for this account.' });
+   }
+   try {
+      const result = await billingReviewService.createJobAndPost(req.app.get('db'), accountId,
+         Number(req.params.timesheetEntryID), req.body?.jobTypeId, Number(req.user.user_id), req.get('Idempotency-Key'));
+      res.status(200).json({ status: 200, message: 'ok', ...result });
+   } catch (err) {
+      const status = err.statusCode || SERVICE_ERROR_STATUS[err.code] || 500;
+      if (status >= 500) _logUnexpected('createJobAndPost', err);
+      res.status(status).json({ status, message: _errorBody(err, status, 'Unable to create job and post.').message });
+   }
+}));
+
 // POST /billing-review/reprocess-with-overrides/:entryID/:accountID/:userID
 // Body: { overrides: { customer_id?, customer_job_id?, general_work_description_id?,
 //                      transaction_date?, logged_for_user_id?, duration_minutes? } }
@@ -327,12 +344,13 @@ billingReviewRouter.route('/transaction/:transactionID/:accountID/:userID').put(
             accountId,
             transactionId,
             updates,
+            billableOverrideReason: req.body?.billableOverrideReason ?? updates?.billableOverrideReason,
             confirmCustomerChange: confirmCustomerChange === true || confirmCustomerChange === 'true',
             editingUserId: userId
          });
          res.status(200).json({ message: 'ok', ...result });
       } catch (err) {
-         const status = _statusCodeForCascadeError(err.code);
+         const status = err.statusCode || _statusCodeForCascadeError(err.code);
          if (status >= 500) _logUnexpected('cascade transaction edit', err);
          res.status(status).json({
             ..._errorBody(err, status, 'The transaction could not be updated.'),
@@ -343,5 +361,21 @@ billingReviewRouter.route('/transaction/:transactionID/:accountID/:userID').put(
       }
    })
 );
+
+billingReviewRouter.get('/held-groups/:accountID/:userID', asyncHandler(async (req, res) => {
+   res.json(await require('./held-groups').list(req.app.get('db'), Number(req.params.accountID),
+      req.billingEntity?.billing_entity_id ?? null));
+}));
+billingReviewRouter.post('/bulk/:accountID/:userID', jsonParser, asyncHandler(async (req, res) => {
+   const accountId = Number(req.params.accountID);
+   if (!_isAutoIngestAllowed(accountId)) return res.status(503).json({ message: 'Auto-ingest is disabled for this account.' });
+   try {
+      res.json(await require('./bulk-review')(req.app.get('db'), accountId, req.user.user_id,
+         req.billingEntity?.billing_entity_id ?? null, req.get('Idempotency-Key'), req.body || {}));
+   } catch (err) {
+      const status = err.statusCode || 500;
+      res.status(status).json(_errorBody(err, status, 'Could not complete bulk review.'));
+   }
+}));
 
 module.exports = billingReviewRouter;

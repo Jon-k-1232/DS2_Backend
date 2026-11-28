@@ -1,4 +1,4 @@
-const { scoreCandidates, normalize, canonicalNameKey, sharedNameTokenCount, conflictingLegalForms } = require('../utils/fuzzyMatch');
+const { scoreCandidates, normalize, canonicalNameKey, sharedNameTokenCount, conflictingLegalForms, hasBusinessIndicator } = require('../utils/fuzzyMatch');
 const { invokeBedrockClaude } = require('./bedrock');
 
 const MATCH_THRESHOLD = Number(process.env.CUSTOMER_MATCH_THRESHOLD || 0.62);
@@ -19,6 +19,34 @@ const SONNET_MODEL = process.env.BEDROCK_MODEL_TIMETRACKER || 'us.anthropic.clau
 const NEEDS_REVIEW_TIER = 'needs_review';
 
 const _normalizedDisplay = value => normalize(value || '').toLowerCase();
+
+const _lastFirst = name => {
+   const parts = normalize(name).split(',');
+   return parts.length === 2 && parts.every(part => part.trim());
+};
+
+const _catalogKind = customer => {
+   if (customer.is_commercial_customer === true) return 'business';
+   if (customer.is_commercial_customer === false) return 'individual';
+   if (normalize(customer.business_name) || hasBusinessIndicator(customer.display_name)) return 'business';
+   if (_lastFirst(customer.display_name)) return 'individual';
+};
+
+// A bare multi-word name and its suffixed spelling can share a canonical key
+// even when one belongs to a person. Apply this fallback only to untyped names.
+const _eligibleForSearch = (name, searchKind) => {
+   const kind = searchKind || (hasBusinessIndicator(name) ? 'business' : _lastFirst(name) ? 'individual' : undefined);
+   const key = canonicalNameKey(name);
+   return customer => {
+      const catalogKind = _catalogKind(customer);
+      if (kind && catalogKind) return kind === catalogKind;
+      if (searchKind || !key.includes(' ')) return true;
+      if (!kind && catalogKind === 'business') {
+         return ![customer.display_name, customer.business_name].some(label => hasBusinessIndicator(label) && canonicalNameKey(label) === key);
+      }
+      return !(kind === 'business' && !catalogKind && canonicalNameKey(customer.display_name) === key);
+   };
+};
 
 const _exactMatches = (target, customers) => {
    const normalized = _normalizedDisplay(target);
@@ -110,10 +138,12 @@ const _buildLlmPrompt = ({ searchName, candidates }) => {
  * NOT returned: it routinely echoes customer names and the match result is
  * persisted into ai_payload, which must stay PII-free.
  *
+ * @param {'business'|'individual'} [searchKind] kind of the source tracker field
  * @param {Map<string, number>} [confirmedAliases] canonicalNameKey(searchName) -> customer_id
  */
 const matchCustomer = async ({
    searchName,
+   searchKind,
    customerCatalog,
    accountId,
    userId = null,
@@ -129,7 +159,22 @@ const matchCustomer = async ({
    if (!trimmed) {
       return { customerId: null, displayName: null, score: 0, tier: 'none', candidates: [], reason: 'empty_search' };
    }
-   const catalog = Array.isArray(customerCatalog) ? customerCatalog : [];
+   const eligible = _eligibleForSearch(trimmed, searchKind);
+   const catalog = [];
+   const reviewOnly = [];
+   for (const customer of Array.isArray(customerCatalog) ? customerCatalog : []) {
+      if (!customer) continue;
+      if (eligible(customer)) catalog.push(customer);
+      else reviewOnly.push(customer);
+   }
+
+   const scoreRows = (rows, limit) => scoreCandidates(trimmed, rows.map(c => ({ id: c.customer_id, label: c.display_name })), {
+      limit, scoreCutoff: Math.round(matchThreshold * 100)
+   });
+   const review = (reason, candidates) => {
+      const ranked = candidates.concat(scoreRows(reviewOnly, 5)).sort((a, b) => b.score - a.score);
+      return _needsReview({ reason, candidates: ranked.slice(0, Math.max(5, candidates.length)), score: ranked[0]?.score || 0 });
+   };
 
    const exactMatches = _exactMatches(trimmed, catalog);
    if (exactMatches.length === 1) {
@@ -144,7 +189,7 @@ const matchCustomer = async ({
       };
    }
    if (exactMatches.length > 1) {
-      return _needsReview({ reason: 'duplicate_display_name', candidates: exactMatches.map(c => _asCandidate(c, 1.0)), score: 1.0 });
+      return review('duplicate_display_name', exactMatches.map(c => _asCandidate(c, 1.0)));
    }
 
    const canonicalMatches = _canonicalMatches(trimmed, catalog);
@@ -160,16 +205,14 @@ const matchCustomer = async ({
       };
    }
    if (canonicalMatches.length > 1) {
-      return _needsReview({ reason: 'duplicate_canonical_name', candidates: canonicalMatches.map(c => _asCandidate(c, 1.0)), score: 1.0 });
+      return review('duplicate_canonical_name', canonicalMatches.map(c => _asCandidate(c, 1.0)));
    }
 
-   const fuzzyCandidates = scoreCandidates(
-      trimmed,
-      catalog.map(c => ({ id: c.customer_id, label: c.display_name })),
-      { limit: 5, scoreCutoff: Math.round(matchThreshold * 100) }
-   );
-
+   const allQualifyingCandidates = scoreRows(catalog, 0);
+   const fuzzyCandidates = allQualifyingCandidates.slice(0, 5);
    if (!fuzzyCandidates.length) {
+      const held = review('customer_kind_conflict', []);
+      if (held.candidates.length) return held;
       return { customerId: null, displayName: null, score: 0, tier: 'none', candidates: [], reason: 'no_candidates' };
    }
 
@@ -191,11 +234,6 @@ const matchCustomer = async ({
       // sort/catalog order, and truncating before this lookup used to make
       // the match decision (confirmed_alias vs needs_review) depend on that
       // order. Only the REPORTED candidate list stays capped at 5.
-      const allQualifyingCandidates = scoreCandidates(
-         trimmed,
-         catalog.map(c => ({ id: c.customer_id, label: c.display_name })),
-         { limit: 0, scoreCutoff: Math.round(matchThreshold * 100) }
-      );
       const aliasCandidate = allQualifyingCandidates.find(c => c.id === aliasCustomerId && top.score - c.score < minMargin);
       if (aliasCandidate && _hasNameAgreement(trimmed, aliasCandidate.label)) {
          return {
@@ -221,11 +259,7 @@ const matchCustomer = async ({
             reason: 'high_confidence_fuzzy'
          };
       }
-      return _needsReview({
-         reason: topAgrees ? 'ambiguous_fuzzy_margin' : 'insufficient_name_token_agreement',
-         candidates: fuzzyCandidates,
-         score: top.score
-      });
+      return review(topAgrees ? 'ambiguous_fuzzy_margin' : 'insufficient_name_token_agreement', fuzzyCandidates);
    }
 
    const { system, user } = _buildLlmPrompt({ searchName: trimmed, candidates: fuzzyCandidates });
@@ -252,6 +286,7 @@ const matchCustomer = async ({
             reason: 'llm_returned_null'
          };
       }
+      if (reviewOnly.some(c => c.customer_id === json.match_id)) return review('customer_kind_conflict', fuzzyCandidates);
       const picked = catalog.find(c => c.customer_id === json.match_id) ||
          fuzzyCandidates.find(c => c.id === json.match_id);
       if (!picked) {
@@ -267,7 +302,7 @@ const matchCustomer = async ({
       const pickedId = picked.customer_id || picked.id;
       const pickedLabel = picked.display_name || picked.label;
       if (!_hasNameAgreement(trimmed, pickedLabel)) {
-         return _needsReview({ reason: 'llm_pick_insufficient_name_token_agreement', candidates: fuzzyCandidates, score: top.score });
+         return review('llm_pick_insufficient_name_token_agreement', fuzzyCandidates);
       }
       return {
          customerId: pickedId,

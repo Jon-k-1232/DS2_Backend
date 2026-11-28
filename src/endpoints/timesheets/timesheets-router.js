@@ -330,7 +330,7 @@ timesheetsRouter.route('/moveToTransactions/:accountID/:userID').post(
             category: sanitizedEntry?.category || null
          };
 
-         await db.transaction(async trx => {
+         const billableBlockedBy = await db.transaction(async trx => {
             const claimed = await trx('timesheet_entries')
                .where({ timesheet_entry_id: timesheetEntryID, account_id: accountIdNumber, is_processed: false, is_deleted: false })
                .update({ is_processed: true, hold_reason: null })
@@ -389,17 +389,19 @@ timesheetsRouter.route('/moveToTransactions/:accountID/:userID').post(
             await require('./review-work-provenance')(trx, accountIdNumber, timesheetEntryID, { employeeId: newTransaction.logged_for_user_id, minutes: mergedForCreate.minutes, costChangeReason: sanitizedEntry.costChangeReason });
             mergedForCreate.entityId=await require('../billingEntities/tracker-entity').resolve(trx,accountIdNumber,claimed[0]);
             if(sanitizedEntry.entityId && Number(sanitizedEntry.entityId)!==mergedForCreate.entityId)throw Object.assign(new Error('This tracker entry belongs to another business. Resolve its assignment first.'),{status:409});
-            await addNewTransaction(trx, mergedForCreate);
+            const row = await addNewTransaction(trx, mergedForCreate);
             await timesheetSuggestionsService.updateSuggestion(trx, timesheetEntryID, { status: 'applied' });
+            return row.billableBlockedBy;
          });
 
          res.status(200).json({
             status: 200,
+            billableBlockedBy,
             message: 'Successfully moved timesheet entry to transactions.'
          });
       } catch (err) {
          if(err.statusCode)err.status=err.statusCode;
-         if (err.status === 409 || err.status === 400) {
+         if ([400, 403, 409].includes(err.status)) {
             return res.status(err.status).json({ status: err.status, message: err.message });
          }
          console.error(`[${new Date().toISOString()}] Error moving timesheet entry to transactions: ${err.message}`);

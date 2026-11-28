@@ -37,7 +37,7 @@ const LABEL_RE = /^(?:paid )?(paid time off|pto|vacation|holiday|sick|lunch|out 
 // apostrophe into a space by the time this regex runs, so "Doctor's
 // Appointment" arrives as "doctor s appointment" — the optional " s" below
 // accounts for that.
-const NOTES_LEAD_RE = /^(paid time off|pto|vacation|holiday|sick(?: day| leave| time)?|lunch(?: break)?|out of (?:the )?office|ooo|personal (?:appointment|appt|day|time|leave|errand)|doctor(?: s)? (?:appointment|appt|visit))(?: (.*))?$/;
+const NOTES_LEAD_RE = /^(paid time off|pto|vacation|holiday|sick(?: day| leave| time)?|lunch(?: break)?|out of (?:the )?office|ooo|personal (?:appointment|appt|day|time|leave|errand)|doctor(?:s| s)? (?:appointment|appt|visit))(?: (.*))?$/;
 
 // Words that, right after the lead phrase, mean the note is ABOUT the topic
 // (client payroll, notices, scheduling) rather than the employee being off.
@@ -45,7 +45,11 @@ const WORK_OBJECT_WORDS = new Set([
    'pay', 'payroll', 'paycheck', 'paychecks', 'bonus', 'bonuses', 'accrual', 'accruals', 'accrued', 'balance', 'balances',
    'policy', 'policies', 'schedule', 'schedules', 'notice', 'notices', 'calendar', 'calendars', 'report', 'reports',
    'form', 'forms', 'calculation', 'calculations', 'calc', 'letter', 'letters', 'sign', 'signs', 'card', 'cards',
-   'party', 'observance', 'request', 'requests', 'tracking', 'reconciliation', 'email', 'emails', 'share', 'project', 'projects', 'plan', 'planning'
+   'party', 'observance', 'request', 'requests', 'tracking', 'reconciliation', 'email', 'emails', 'share', 'project', 'projects', 'plan', 'planning',
+   // Client work named after the topic: "Vacation rental depreciation", "Holiday Inn payroll".
+   'rental', 'rentals', 'property', 'properties', 'home', 'homes', 'house', 'inn', 'resort', 'club', 'condo', 'cabin',
+   'depreciation', 'income', 'expense', 'expenses', 'deduction', 'deductions', 'gift', 'gifts', 'return', 'returns',
+   'trust', 'estate', 'fund', 'account', 'accounts', 'statement', 'statements', 'invoice', 'invoices', 'fee', 'fees'
 ]);
 const LUNCH_WORK_WORDS = new Set(['with', 'meeting', 'and', 'n', 'presentation', 'seminar']);
 
@@ -82,4 +86,31 @@ const isNonWorkEntry = entry => detectNonWorkReason(entry) !== null;
 // handled by detectNonWorkReason (kept, non-billable).
 const isLunchBreakCategory = category => /^lunch(?: break)?$/.test(_norm(category));
 
-module.exports = { detectNonWorkReason, isNonWorkEntry, isLunchBreakCategory };
+// Match the entire activity. An arbitrary suffix can be a client's name or
+// a work product ("salon Bella payroll", "break-even analysis").
+const activity = new RegExp([
+   /^(?:(?:i )?(?:went to|out for|out to|took|taking|ran|running) (?:the |a |an |my )?)?/.source,
+   '(?:haircut|hair (?:appointment|appt)|barber|salon|dentist|dental|doctor(?:s| s)?|medical (?:appointment|appt)|' +
+      '(?:personal )?errands?|personal (?:affairs|business|matters?|banking)|gym|breaks?|nap|school (?:pick ?up|drop ?off)|family matters?|personal)',
+   /(?: (?:appointment|appt|visit|break))?/.source,
+   /(?: for (?:my |our )?(?:son|daughter|child|kids|children|self))?/.source,
+   /(?: (?:this (?:morning|afternoon)|today|(?:at |for )?\d+(?: \d{2})?\s*(?:am|pm|minutes?|mins?|hours?|hrs?|h|m)))?$/.source
+].join(''));
+const schoolTrip = /^(?:i )?(?:picked up (?:my |the |our )?(?:kids|children|son|daughter) from school|dropped (?:my |the |our )?(?:kids|children|son|daughter) off at school)$/;
+const businessContext = /^(?:practice|office|shop|clinic|even|client|llc|inc|company|corp|partners|sales|tax|accounting|bookkeeping)\b/;
+
+const uploadNonWorkPhrase = ({ category, entity, notes }) => {
+   const note = _norm(notes);
+   const label = _norm(category);
+   const lunchWork = /^lunch(?: break)? (?:meeting|presentation|seminar|and learn|with (?:a |the )?client)\b/.test(note);
+   if (LABEL_RE.test(label) && !(isLunchBreakCategory(label) && lunchWork)) return label;
+   if (activity.test(label)) return label;
+   const entityLabel = _norm(entity);
+   if (LABEL_RE.test(entityLabel) && !(isLunchBreakCategory(entityLabel) && lunchWork)) return entityLabel;
+   if (activity.test(note) || schoolTrip.test(note)) return note;
+   const lead = note.match(NOTES_LEAD_RE);
+   if (lead && !businessContext.test(lead[2] || '') && _notesReason(note)) return lead[1];
+   return null;
+};
+
+module.exports = { detectNonWorkReason, isNonWorkEntry, isLunchBreakCategory, uploadNonWorkPhrase };

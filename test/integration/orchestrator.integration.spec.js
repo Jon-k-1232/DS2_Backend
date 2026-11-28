@@ -16,8 +16,8 @@ const ExcelJS = require('exceljs');
 const { requireDb, closeDb, cleanupTestData, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('./_setup');
 const orchestrator = require('../../src/endpoints/timesheets/auto-ingest-orchestrator');
 const { processEntries, processEntry, HOLD_REASONS } = orchestrator;
-const { buildSheet, toSerial, MIXED_MESSY } = require('../fixtures/buildTrackerFixtures');
-const { uploadTrackerBuffer, installStubbedAws, installFailClosedAws, SEED_GWD_ID } = require('../fixtures/integrationHelpers');
+const { buildSheet, toSerial, MIXED_MESSY, LEGACY_NON_WORK } = require('../fixtures/buildTrackerFixtures');
+const { uploadTrackerBuffer, installStubbedAws, installFailClosedAws, ensureMonthlyClientJob, SEED_GWD_ID } = require('../fixtures/integrationHelpers');
 const { _knownNamesFromCatalogs } = require('../../src/utils/piiRedactor');
 
 const FIXTURE_DIR = path.join(__dirname, '..', 'fixtures', 'timetrackers');
@@ -61,15 +61,21 @@ describe('integration: auto-ingest orchestrator (prod-layout trackers, stubbed B
    let aws;
    let cleanUpload;
 
+   // Globex gets its Monthly Bookkeeping job (owner rule: monthly work never bills a tax
+   // return). Acme Corp and John Smith have only a 1040, so their bookkeeping rows are held.
+   let removeMonthlyJob = async () => {};
+
    before(async function () {
       db = await requireDb.call(this);
       await cleanupTestData(db);
       aws = installStubbedAws();
+      removeMonthlyJob = await ensureMonthlyClientJob(db, { accountId: TEST_ACCOUNT_ID, userId: TEST_ADMIN_USER_ID });
    });
 
    after(async () => {
       installFailClosedAws();
       if (db) await cleanupTestData(db);
+      if (db) await removeMonthlyJob();
       await closeDb();
    });
 
@@ -220,22 +226,29 @@ describe('integration: auto-ingest orchestrator (prod-layout trackers, stubbed B
       }
    });
 
-   it('mixed tracker: ambiguous customers, missing jobs, vague notes and non-work rows are handled per row', async () => {
+   it('mixed tracker: ambiguous customers, missing jobs and vague notes are handled per row', async () => {
       const upload = await uploadTrackerBuffer(db, { accountId: TEST_ACCOUNT_ID, ownerUserId: BOB, fileBuffer: readFixture('mixed.xlsx'), timesheetName: uniqueName('mixed') });
       const { entryIds } = upload;
-      expect(entryIds).to.have.lengthOf(32);
+      expect(entryIds).to.have.lengthOf(31);
 
       const result = await processEntries({ db, accountId: TEST_ACCOUNT_ID, userId: TEST_ADMIN_USER_ID, entryIds });
-      const expectedHolds = MIXED_MESSY.filter(m => !m.expect.startsWith('auto_insert')).length;
-      expect(result.held).to.equal(expectedHolds);
-      expect(result.autoInserted).to.equal(32 - expectedHolds);
-
       const entries = await db('timesheet_entries').whereIn('timesheet_entry_id', entryIds).select('*');
+      // Bookkeeping work for a client whose only job is a tax return is held (owner rule).
+      const TAX_ONLY = new Set(['Acme Corp', 'John Smith']);
+      const expectedFor = entry => {
+         const messy = MIXED_MESSY.find(m => m.notes === entry.notes);
+         if (messy) return messy.expect;
+         return /^Bookkeeping reconciliation/.test(entry.notes) && TAX_ONLY.has(searchNameOf(entry)) ? HOLD_REASONS.MISSING_REQUIRED_FIELD : 'auto_insert';
+      };
+      const expectedHolds = entries.filter(e => !expectedFor(e).startsWith('auto_insert')).length;
+      expect(expectedHolds).to.be.above(MIXED_MESSY.filter(m => !m.expect.startsWith('auto_insert')).length);
+      expect(result.held).to.equal(expectedHolds);
+      expect(result.autoInserted).to.equal(31 - expectedHolds);
+
       const txns = await transactionsByEntry(db, entryIds);
       const allowed = new Set(Object.values(HOLD_REASONS));
       for (const entry of entries) {
-         const messy = MIXED_MESSY.find(m => m.notes === entry.notes);
-         const expected = messy ? messy.expect : 'auto_insert';
+         const expected = expectedFor(entry);
          const linked = txns.get(entry.timesheet_entry_id);
          if (expected.startsWith('auto_insert')) {
             expect(entry.is_processed, entry.notes).to.equal(true);
@@ -256,5 +269,23 @@ describe('integration: auto-ingest orchestrator (prod-layout trackers, stubbed B
             }
          }
       }
+   });
+
+   // Upload refuses personal time now (Trello #49). A Vacation row stored before
+   // that change must still post, never billable.
+   it('a personal-time row stored before upload refusal posts non-billable', async () => {
+      const workbook = buildSheet({ employee: 'Bob Jones', startDate: '2026-04-27', endDate: '2026-05-01', rows: [
+         { date: '2026-04-28', entity: 'James F. Kimmel & Associates', category: 'Tax Return Preparation', customer: LEGACY_NON_WORK.customer,
+            duration: LEGACY_NON_WORK.duration, notes: `Prepared return draft ${uniqueName('legacy')}` }] });
+      const upload = await uploadTrackerBuffer(db, { accountId: TEST_ACCOUNT_ID, ownerUserId: BOB,
+         fileBuffer: Buffer.from(await workbook.xlsx.writeBuffer()), timesheetName: uniqueName('legacy_non_work') });
+      expect(upload.entryIds).to.have.lengthOf(1);
+      await db('timesheet_entries').where({ timesheet_entry_id: upload.entryIds[0] })
+         .update({ category: LEGACY_NON_WORK.category, notes: LEGACY_NON_WORK.notes });
+      const result = await processEntries({ db, accountId: TEST_ACCOUNT_ID, userId: TEST_ADMIN_USER_ID, entryIds: upload.entryIds });
+      expect(result.autoInserted).to.equal(1);
+      const linked = (await transactionsByEntry(db, upload.entryIds)).get(upload.entryIds[0]);
+      expect(linked).to.have.lengthOf(1);
+      expect(linked[0].is_transaction_billable).to.equal(false);
    });
 });

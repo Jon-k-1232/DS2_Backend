@@ -23,7 +23,7 @@ const { requireDb, closeDb, cleanupTestData, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID
 const { processEntries, HOLD_REASONS } = require('../../src/endpoints/timesheets/auto-ingest-orchestrator');
 const { containsAnyName, _knownNamesFromCatalogs } = require('../../src/utils/piiRedactor');
 const { buildSheet } = require('../fixtures/buildTrackerFixtures');
-const { uploadTrackerBuffer, installStubbedAws, installFailClosedAws } = require('../fixtures/integrationHelpers');
+const { uploadTrackerBuffer, installStubbedAws, installFailClosedAws, ensureMonthlyClientJob } = require('../fixtures/integrationHelpers');
 
 const ELIZA = 90011;
 const RAW_PII = [
@@ -42,10 +42,12 @@ describe('integration: PII-leak invariant', function () {
    let db;
    let knownNames;
    let leakIn;
+   let removeMonthlyJob = async () => {};
 
    before(async function () {
       db = await requireDb.call(this);
       await cleanupTestData(db);
+      removeMonthlyJob = await ensureMonthlyClientJob(db, { accountId: TEST_ACCOUNT_ID, userId: TEST_ADMIN_USER_ID });
       const customers = await db('customers').where({ account_id: TEST_ACCOUNT_ID }).select('display_name', 'business_name', 'customer_name');
       const employees = await db('users').where({ account_id: TEST_ACCOUNT_ID }).select('display_name');
       knownNames = _knownNamesFromCatalogs(customers, employees);
@@ -60,6 +62,7 @@ describe('integration: PII-leak invariant', function () {
    after(async () => {
       installFailClosedAws();
       if (db) await cleanupTestData(db);
+      if (db) await removeMonthlyJob();
       await closeDb();
    });
 
@@ -123,7 +126,7 @@ describe('integration: PII-leak invariant', function () {
 
       const held = await db('timesheet_entries').whereIn('timesheet_entry_id', upload.entryIds).select('hold_reason', 'ai_payload');
       expect(held.map(h => h.hold_reason).sort()).to.deep.equal(
-         [HOLD_REASONS.AMBIGUOUS_CUSTOMER_MATCH, HOLD_REASONS.AMBIGUOUS_CUSTOMER_MATCH, HOLD_REASONS.MISSING_REQUIRED_FIELD, HOLD_REASONS.NO_MATCHING_CUSTOMER].sort()
+         [HOLD_REASONS.AMBIGUOUS_CUSTOMER_MATCH, HOLD_REASONS.AMBIGUOUS_CUSTOMER_MATCH, HOLD_REASONS.NO_MATCHING_JOB, HOLD_REASONS.NO_MATCHING_CUSTOMER].sort()
       );
       for (const row of held) {
          const serialized = JSON.stringify(row.ai_payload || {});

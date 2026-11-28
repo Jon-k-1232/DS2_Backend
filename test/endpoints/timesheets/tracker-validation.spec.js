@@ -146,34 +146,51 @@ describe('tracker upload validation (prod layout)', () => {
    });
 
    describe('non-work rows', () => {
-      // This checks only the non_work_reason ANNOTATION validateUploadedTracker
-      // produces — it says nothing about billing, since this function never
-      // creates a transaction. The actual "never billable" enforcement (C4:
-      // held apply AND legacy manual apply must force non-billable from the
-      // STORED entry, including a Doctor Appointment attached to an EXTERNAL
-      // customer) is covered end-to-end in
-      // test/endpoints/billingReview/billingReview-service.spec.js and
-      // test/integration/coverage-timetracking-timesheets.integration.spec.js.
-      it('flags vacation / sick / holiday / personal rows as non-work (annotated via non_work_reason; kept, not dropped)', async () => {
-         const result = await validate({
-            rows: [
-               row({ category: 'Vacation', notes: 'vacation at Arroyo Roble', duration: 480 }),
-               row({ category: 'Administrative', notes: 'Sick day (approved by Jim)', duration: 480 }),
-               row({ category: 'Holiday', notes: 'Memorial Day', duration: 480 }),
-               row({ category: 'Personal Appointment', notes: 'Barber shop', duration: 55 }),
-               row({ category: 'Monthly Services', notes: 'reviewed and calculated baseline sick pay for client payroll' }),
-               row({ category: '2025 Personal Tax Return', notes: 'Prepared return' })
-            ]
-         });
-         expect(result.errors).to.deep.equal([]);
-         expect(result.entries.map(e => e.non_work_reason)).to.deep.equal(['category:vacation', 'notes:sick day', 'category:holiday', 'category:personal', null, null]);
+      it('rejects the workbook and identifies every personal row, including lunch and rows with missing fields', async () => {
+         const phrases = ['Vacation', 'Sick day', 'Holiday', 'Personal Appointment', ' LUNCH ', 'lunch break', 'PTO',
+            'out of office', 'haircut 2pm', 'hair appointment', 'barber', 'salon', 'dentist appointment for son',
+            'dental', 'doctor appointment', 'medical appointment', 'errand', 'errands', 'personal affairs', 'personal business',
+            'personal matters', 'gym 1 hour', 'breaks', 'nap', 'school pickup', 'school drop-off', 'family matter',
+            'personal banking', 'went to the dentist', 'out for a haircut', 'picked up kids from school', 'doctors appointment'];
+         const rows = phrases.map((phrase, i) => row(i < 7 ? { category: phrase, duration: '' } : { notes: phrase }));
+         const result = await validate({ rows: [row(), [], ...rows, row({ duration: -1 })] });
+         expect(result.entries).to.deep.equal([]);
+         expect(result.errors).to.have.length(phrases.length + 1);
+         expect(result.lineFeedback.map(f => f.row)).to.deep.equal(phrases.map((_, i) => i + 8));
+         for (const [i, f] of result.lineFeedback.entries()) {
+            expect(f).to.deep.equal({ row: 8 + i, date: '04/28/2026', problem: 'non_work',
+               phrase: phrases[i].trim().toLowerCase().replace('-', ' '),
+               message: 'Remove personal time (PTO, lunch, appointments, errands) from your tracker; it is not work.' });
+         }
       });
 
-      it('drops Lunch rows regardless of case / padding', async () => {
-         const result = await validate({ rows: [row({ category: ' LUNCH ' }), row({ category: 'lunch break' }), row()] });
+      it('a note that starts with a non-work word reports that word ("Holiday - Thanksgiving", "Vacation day in Sedona")', async () => {
+         const result = await validate({ rows: [row({ notes: 'Holiday - Thanksgiving' }), row({ notes: 'Vacation day in Sedona' })] });
+         expect(result.lineFeedback.map(f => [f.row, f.phrase])).to.deep.equal([[6, 'holiday'], [7, 'vacation']]);
+      });
+
+      it('accepts firm admin and client work, including clients named for personal activities', async () => {
+         const notes = ['made deposit', 'scanned and filed', 'staff meeting', 'training', "reviewed client’s personal return",
+            'lunch meeting with client', 'Dental office payroll', 'Dental practice bookkeeping', 'Break-even analysis',
+            'Barber shop sales tax', 'Salon Bella payroll', 'went to the dentist office to audit payroll',
+            'out for a haircut salon inventory audit', 'picked up records from school', 'gym membership sales tax',
+            'reviewed and calculated baseline sick pay for client payroll', 'sick pay for client payroll',
+            'Vacation rental depreciation', 'Holiday Inn payroll', 'holiday schedule for client staff'];
+         const rows = notes.map((text, i) => row({ entity: ['Barber', 'Salon', 'Gym'][i % 3], notes: text }));
+         rows.push(row({ category: 'Lunch', notes: 'lunch meeting with client' }));
+         rows.push(row({ category: '2025 Personal Tax Return', notes: 'Prepared return' }));
+         const result = await validate({ rows });
          expect(result.errors).to.deep.equal([]);
-         expect(result.entries).to.have.lengthOf(1);
-         expect(result.entries[0].source_row).to.equal(8);
+         expect(result.entries).to.have.length(rows.length);
+      });
+
+      it('defers empty notes to the enabled description check and keeps the existing off-mode rule', async () => {
+         const opts = { rows: [row({ notes: '' })] };
+         expect((await validate(opts)).errors.join(' ')).to.include('Notes');
+         const result = await validateUploadedTracker({ db: null, accountID: 1, userID: 16, today: TODAY,
+            fileBuffer: buildTracker(opts), allowBlankNotes: true });
+         expect(result.errors).to.deep.equal([]);
+         expect(result.entries[0].notes).to.equal('');
       });
    });
 

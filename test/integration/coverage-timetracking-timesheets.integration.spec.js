@@ -1618,9 +1618,21 @@ describe('time-tracking + timesheets routes: HTTP coverage (account 9001)', func
       // held Doctor Appointment row (non-work) applied with no explicit
       // billable field (or even billable=true) used to bill it. Now forced
       // non-billable from the STORED entry via isNonWorkEntry.
+      // Personal time is refused at upload now (Trello #49), whole tracker, row listed.
+      it('a Doctor Appointment line refuses the upload (400) and lists the row; nothing is saved', async () => {
+         while (Math.floor(Date.now() / 1000) <= lastUploadSecond) await sleep(50);
+         const buffer = buildTracker({ employeeName: 'Eliza Smith', start: CUR_START, end: CUR_END, rows: [{ date: CUR_END, category: 'Doctor Appointment', duration: 60, notes: `annual physical ${RUN}` }] });
+         const res = await rawPost(h.as('admin'), `/time-tracking/upload/${A}/${ADMIN}`, buffer, { fileName: `T7refused_${RUN}.xlsx`, query: { ownerUserID: ELIZA } });
+         expect(res.status, JSON.stringify(res.body).slice(0, 300)).to.equal(400);
+         expect(res.body.lineFeedback.map(f => [f.row, f.problem])).to.deep.equal([[6, 'non_work']]);
+         expect(await db('timesheet_entries').where({ account_id: A }).whereILike('notes', `%annual physical ${RUN}%`)).to.have.lengthOf(0);
+      });
+
+      // A personal row stored BEFORE upload refusal existed must still never bill.
       it('a Doctor Appointment (non-work) row is applied non-billable ($0 billable) even though the reviewer sends billable=true', async () => {
-         await uploadTracker('T7', ELIZA, { employeeName: 'Eliza Smith', start: CUR_START, end: CUR_END, rows: [{ date: CUR_END, category: 'Doctor Appointment', duration: 60, notes: `annual physical ${RUN}` }] });
-         const entry = T.T7.entries[0];
+         await uploadTracker('T7', ELIZA, { employeeName: 'Eliza Smith', start: CUR_START, end: CUR_END, rows: [{ date: CUR_END, category: 'Phone Call', duration: 60, notes: `client call ${RUN}` }] });
+         await db('timesheet_entries').where({ timesheet_entry_id: T.T7.entries[0].timesheet_entry_id }).update({ category: 'Doctor Appointment', notes: `annual physical ${RUN}` });
+         const entry = await db('timesheet_entries').where({ timesheet_entry_id: T.T7.entries[0].timesheet_entry_id }).first();
          const res = await h.as('admin').post(`/timesheets/moveToTransactions/${A}/${ADMIN}`).send(movePayload(entry, { quantity: 1, unitCost: 75, totalTransaction: 75, isTransactionBillable: true }));
          expect(res.status, JSON.stringify(res.body)).to.equal(200);
          const txns = await linkedTransactions(entry.timesheet_entry_id);

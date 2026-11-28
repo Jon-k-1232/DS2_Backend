@@ -1,6 +1,16 @@
-const { scoreCandidates, normalize, nameTokens, canonicalNameKey, sharedNameTokenCount, conflictingLegalForms } = require('../../src/utils/fuzzyMatch');
+const { scoreCandidates, normalize, nameTokens, canonicalNameKey, sharedNameTokenCount, conflictingLegalForms, hasBusinessIndicator } = require('../../src/utils/fuzzyMatch');
 
 describe('fuzzyMatch', () => {
+   it('recognizes whole entity words and canonical legal forms', () => {
+      for (const word of ['Company', 'LIMITED', 'Co.', 'LLC', 'Enterprises', 'Services', 'Service', 'Electrical', 'Landscaping',
+         'Windows', 'Doors', 'Framing', 'Pool', 'Trust', 'Estate']) {
+         expect(hasBusinessIndicator('Example ' + word), word).to.equal(true);
+      }
+      for (const name of ['Trustworthy', 'Estateson', 'Poole', 'Lincoln', null]) {
+         expect(hasBusinessIndicator(name)).to.equal(false);
+      }
+   });
+
    describe('normalize', () => {
       it('collapses whitespace and trims', () => {
          expect(normalize('  Foo   Bar  ')).to.equal('Foo Bar');

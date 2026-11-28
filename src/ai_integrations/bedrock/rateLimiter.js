@@ -16,7 +16,9 @@
 
 const _DEFAULT_RPM = {
    haiku: Number(process.env.BEDROCK_RPM_HAIKU || 600),    // safety margin under 1000
-   sonnet: Number(process.env.BEDROCK_RPM_SONNET || 120)   // safety margin under 200
+   sonnet: Number(process.env.BEDROCK_RPM_SONNET || 120),
+   opus: Number(process.env.BEDROCK_RPM_OPUS || 60),
+   openai: Number(process.env.BEDROCK_RPM_OPENAI || 60)
 };
 
 class TokenBucket {
@@ -45,17 +47,15 @@ class TokenBucket {
    }
 }
 
-const _buckets = {
-   haiku: new TokenBucket({ ratePerSecond: _DEFAULT_RPM.haiku / 60, burst: Math.max(5, Math.floor(_DEFAULT_RPM.haiku / 60)) }),
-   sonnet: new TokenBucket({ ratePerSecond: _DEFAULT_RPM.sonnet / 60, burst: Math.max(2, Math.floor(_DEFAULT_RPM.sonnet / 60)) })
-};
+const makeBuckets = () => Object.fromEntries(Object.entries(_DEFAULT_RPM).map(([tier, rpm]) => [
+   tier, new TokenBucket({ ratePerSecond: rpm / 60, burst: Math.max(tier === 'haiku' ? 5 : 2, Math.floor(rpm / 60)) })
+]));
+let _buckets = makeBuckets();
 
 const _bucketForModel = modelId => {
    if (!modelId) return null;
    const id = String(modelId).toLowerCase();
-   if (id.includes('haiku')) return _buckets.haiku;
-   if (id.includes('sonnet')) return _buckets.sonnet;
-   return null;
+   return _buckets[Object.keys(_buckets).find(tier => id.includes(tier))] || null;
 };
 
 const acquireSlot = async modelId => {
@@ -65,8 +65,7 @@ const acquireSlot = async modelId => {
 };
 
 const _resetForTest = () => {
-   _buckets.haiku = new TokenBucket({ ratePerSecond: _DEFAULT_RPM.haiku / 60, burst: Math.max(5, Math.floor(_DEFAULT_RPM.haiku / 60)) });
-   _buckets.sonnet = new TokenBucket({ ratePerSecond: _DEFAULT_RPM.sonnet / 60, burst: Math.max(2, Math.floor(_DEFAULT_RPM.sonnet / 60)) });
+   _buckets = makeBuckets();
 };
 
 module.exports = { acquireSlot, _resetForTest, TokenBucket };

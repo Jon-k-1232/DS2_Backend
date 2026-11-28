@@ -154,4 +154,25 @@ const installFailClosedAws = () => {
    });
 };
 
-module.exports = { uploadTrackerBuffer, installStubbedAws, installFailClosedAws, CATEGORY_SYSTEM_PREFIX, CUSTOMER_MATCH_SYSTEM_PREFIX, SEED_GWD_ID };
+// The prod-layout trackers log "Bookkeeping reconciliation" work for Globex Industries
+// (fixture client 900102). Owner rule: monthly work bills to a monthly job, never to a tax
+// return, so Globex needs an open Monthly Bookkeeping job (seed job type 900203). Returns a
+// cleanup function that removes the job, and the version rows posting adds, if it was created here.
+const MONTHLY_CLIENT_ID = 900102;
+const MONTHLY_JOB_TYPE_ID = 900203;
+const ensureMonthlyClientJob = async (db, { accountId = 9001, userId = 90013 } = {}) => {
+   const open = await db('customer_jobs').where({ account_id: accountId, customer_id: MONTHLY_CLIENT_ID, job_type_id: MONTHLY_JOB_TYPE_ID, is_job_complete: false }).whereNull('parent_job_id').first();
+   if (open) return async () => {};
+   const template = await db('customer_jobs').where({ account_id: accountId, customer_id: MONTHLY_CLIENT_ID }).whereNull('parent_job_id').first();
+   const [row] = await db('customer_jobs').insert({
+      account_id: accountId, customer_id: MONTHLY_CLIENT_ID, job_type_id: MONTHLY_JOB_TYPE_ID,
+      billing_entity_id: template.billing_entity_id, current_job_total: 0, is_job_complete: false, is_quote: false,
+      created_by_user_id: userId, notes: 'integration fixture: monthly client job'
+   }).returning('customer_job_id');
+   const id = row.customer_job_id ?? row;
+   return async () => {
+      await db('customer_jobs').where({ account_id: accountId }).andWhere(q => q.where('customer_job_id', id).orWhere('parent_job_id', id)).del();
+   };
+};
+
+module.exports = { uploadTrackerBuffer, installStubbedAws, installFailClosedAws, ensureMonthlyClientJob, CATEGORY_SYSTEM_PREFIX, CUSTOMER_MATCH_SYSTEM_PREFIX, SEED_GWD_ID };

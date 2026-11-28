@@ -24,7 +24,7 @@ const SYSTEM_PROMPT = [
    '- Two rows whose notes describe semantically equivalent work should receive the same suggested_general_work_description_id,',
    '  even if their category_freetext differs.',
    '- ADMIN/BACK-OFFICE WORK: when notes describe internal admin work — processing payments, depositing checks, verifying invoices,',
-   '  scanning + filing, emailing internal billing staff (Kati, Kasi, Jim, Marsha, Kennedy, Eliza), posting bank transactions —',
+   '  scanning + filing, emailing or notifying internal billing or admin staff (their names arrive redacted), posting bank transactions —',
    '  pick a generic "Administrative" or "Filing" or similar back-office work description. These are typically NOT client-facing',
    '  deliverables; do NOT pick "Tax Return Preparation", "Phone Call", or "Client Meeting" for them.',
    '- If no acceptable match exists, return null IDs and category_confidence <= 0.4 with a reason that names the missing concept.',

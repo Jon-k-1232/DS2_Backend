@@ -10,6 +10,7 @@
 // IMPORTANT: detailed_work_description is the real notes column on
 // customer_transactions. The `note` column is empty legacy.
 
+const { parentJobs } = require('../endpoints/job/tracker-job-patterns');
 const { detectAndRedact } = require('../utils/comprehend');
 
 const FEW_SHOT_LIMIT = Number(process.env.CUSTOMER_FEWSHOT_LIMIT || 8);
@@ -18,18 +19,7 @@ const MIN_DETERMINISTIC_COUNT = Number(process.env.MIN_DETERMINISTIC_JOB_COUNT |
 
 const _isRealText = s => typeof s === 'string' && s.trim().length > 0 && s.trim().toLowerCase() !== 'undefined';
 
-const _loadParentJobs = async (db, accountId, customerId) => {
-   const rows = await db('customer_jobs as cj')
-      .leftJoin('customer_job_types as cjt', 'cjt.job_type_id', 'cj.job_type_id')
-      .where({ 'cj.account_id': accountId, 'cj.customer_id': customerId, 'cj.is_job_complete': false })
-      .whereNull('cj.parent_job_id')
-      .select('cj.customer_job_id', 'cj.job_type_id', 'cjt.job_description');
-   return rows.map(r => ({
-      customer_job_id: r.customer_job_id,
-      job_type_id: r.job_type_id,
-      job_description: r.job_description || null
-   }));
-};
+const _loadParentJobs = (db, accountId, customerId) => parentJobs(db, accountId, customerId).where('j.is_job_complete', false);
 
 // For each (work_desc_id), find the customer_job_id that's been paired with
 // it most often historically. Returns a map keyed by work_desc_id with the
@@ -173,8 +163,29 @@ const pickBillableFromHistory = (patterns, workDescId, { minSample = MIN_BILLABL
    return null; // mixed
 };
 
+// Aggregate by job TYPE across job versions, including closed jobs.
+async function judgeHistory(db, accountId, customerId, workId, beforeId = null) {
+   const history = () => {
+      const q = db('customer_transactions as t').where({ 't.account_id': accountId, 't.customer_id': customerId });
+      return beforeId == null ? q : q.where('t.transaction_id', '<', beforeId);
+   };
+   const rate = () => db.raw('avg(t.is_transaction_billable::int)::float as billable_rate');
+   const [top, work] = await Promise.all([
+      history().join('customer_jobs as j', 'j.customer_job_id', 't.customer_job_id')
+         .join('customer_job_types as jt', 'jt.job_type_id', 'j.job_type_id')
+         .join('customer_general_work_descriptions as w', 'w.general_work_description_id', 't.general_work_description_id')
+         .groupBy('w.general_work_description_id', 'jt.job_type_id', 'w.general_work_description', 'jt.job_description')
+         .select('w.general_work_description as work_type', 'jt.job_description as job_type', rate())
+         .count({ count: '*' }).orderBy('count', 'desc').orderBy('w.general_work_description_id').orderBy('jt.job_type_id').limit(5),
+      history().where('t.general_work_description_id', workId).first(rate())
+   ]);
+   return { history: top, billable_rate: work?.billable_rate ?? null };
+}
+
 module.exports = {
+   judgeHistory,
    loadCustomerHistoricalPatterns,
+   loadWorkDescToBillableMap: _loadWorkDescToBillableMap,
    pickJobFromHistory,
    pickBillableFromHistory,
    FEW_SHOT_LIMIT,

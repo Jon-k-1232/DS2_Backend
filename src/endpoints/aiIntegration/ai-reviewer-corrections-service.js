@@ -3,6 +3,22 @@
 // The older ai_category_training_examples table only covers work-description changes;
 // this table is broader and is the source for richer few-shot examples.
 
+const metrics = require('../../utils/metrics');
+const { editedAutoPost } = require('./ai-monitoring-queries');
+
+async function emitMetrics(db, accountId, transactionId, fields) {
+   if (!metrics.enabled()) return;
+   try {
+      const read = q => q.raw(editedAutoPost, { accountId, transactionId });
+      const { rows } = db.isTransaction ? await db.transaction(read) : await read(db);
+      if (rows.length) metrics.afterCommit(db, () => {
+         for (const field of fields) metrics.emit('ai.corrected', 1, { field });
+      });
+   } catch {
+      // A metrics lookup is best effort, even inside an enclosing ledger transaction.
+   }
+}
+
 const TABLE = 'ai_reviewer_corrections';
 
 const _stringify = v => {
@@ -47,5 +63,6 @@ const recentByField = (db, accountId, fieldName, limit = 10) =>
 
 module.exports = {
    insert,
-   recentByField
+   recentByField,
+   emitMetrics
 };

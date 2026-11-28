@@ -68,6 +68,8 @@ const LEGAL_SUFFIX_CANON = Object.freeze({
    limited: 'ltd'
 });
 const LEGAL_SUFFIXES = new Set(['llc', 'inc', 'corp', 'co', 'ltd', 'pllc', 'pc', 'pa', 'lp', 'llp', 'plc']);
+// Entity and trade words also recognized by Process_Payment_Images/customer_matching.py.
+const BUSINESS_WORDS = new Set(['enterprises', 'services', 'service', 'electrical', 'landscaping', 'windows', 'doors', 'framing', 'pool', 'trust', 'estate']);
 const CONNECTOR_WORDS = new Set(['and', 'the', 'of']);
 
 const _canonicalTokens = value =>
@@ -80,6 +82,8 @@ const _canonicalTokens = value =>
       .split(/\s+/)
       .filter(Boolean)
       .map(token => LEGAL_SUFFIX_CANON[token] || token);
+
+const hasBusinessIndicator = value => _canonicalTokens(value).some(token => LEGAL_SUFFIXES.has(token) || BUSINESS_WORDS.has(token));
 
 /**
  * Identifying name tokens of a customer / search name (legal suffixes and
@@ -140,4 +144,4 @@ const conflictingLegalForms = (a, b) => {
    return left.length > 0 && right.length > 0 && (left.some(form => !right.includes(form)) || right.some(form => !left.includes(form)));
 };
 
-module.exports = { scoreCandidates, normalize, nameTokens, canonicalNameKey, sharedNameTokenCount, LEGAL_SUFFIXES, conflictingLegalForms };
+module.exports = { scoreCandidates, normalize, nameTokens, canonicalNameKey, sharedNameTokenCount, LEGAL_SUFFIXES, conflictingLegalForms, hasBusinessIndicator };

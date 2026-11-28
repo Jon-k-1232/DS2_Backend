@@ -83,6 +83,13 @@ describe('trackerDuplicates planTrackerDedupe', () => {
       const plan = planTrackerDedupe({ entries: [e({}), e({ duration: 10 })] });
       expect(plan).to.deep.equal({ identicalUpload: null, toInsertIndexes: [0, 1], duplicates: [] });
    });
+
+   it('a row restored to review after its transaction was deleted (is_processed=false, is_deleted=false) still blocks an identical upload', () => {
+      const restored = { ...existing({}, 'A.xlsx', 1), is_processed: false, is_deleted: false, hold_reason: 'transaction_deleted' };
+      const plan = planTrackerDedupe({ entries: [e({})], samePeriodRows: [restored], sameDateRows: [restored] });
+      expect(plan.identicalUpload).to.include({ timesheet_name: 'A.xlsx', row_count: 1 });
+      expect(plan.toInsertIndexes).to.deep.equal([]);
+   });
 });
 
 // DEFECT fix regression: a PROCESSED (already billed) entry that gets soft-deleted
@@ -149,5 +156,61 @@ describe('findTrackerDuplicates DB query shape', () => {
       expect(plan.toInsertIndexes, 'the deleted-but-billed row is NOT re-inserted').to.deep.equal([]);
       expect(plan.duplicates).to.have.lengthOf(1);
       expect(plan.duplicates[0].duplicate_of.timesheet_name).to.equal('A.xlsx');
+   });
+});
+
+// Reviewer-corrected minutes must not defeat de-duplication: review-work-provenance.js
+// rewrites timesheet_entries.duration (12 -> 6, $7.50 billed); a re-upload of the
+// original tracker (12) used to fingerprint as new work and bill $15.00 again.
+// Stored rows are compared on uploaded_duration (migration 051) instead.
+describe('trackerDuplicates reviewer-corrected minutes', () => {
+   const corrected = (id = 1, timesheetName = 'A.xlsx') => ({ ...existing({ duration: 6 }, timesheetName, id), uploaded_duration: 12, is_processed: true });
+
+   it('fingerprints a stored row on uploaded_duration, not the corrected duration', () => {
+      expect(computeEntryFingerprint(corrected())).to.equal(computeEntryFingerprint(e({ duration: 12 })));
+      expect(computeEntryFingerprint(corrected())).to.not.equal(computeEntryFingerprint(e({ duration: 6 })));
+   });
+
+   it('falls back to duration for a stored row without uploaded_duration', () => {
+      const legacy = { ...existing({ duration: 12 }, 'A.xlsx', 1), uploaded_duration: null };
+      expect(computeEntryFingerprint(legacy)).to.equal(computeEntryFingerprint(e({ duration: 12 })));
+   });
+
+   it('identical re-upload of the original file after a correction -> identicalUpload, nothing inserted', () => {
+      const rows = [corrected(1)];
+      const plan = planTrackerDedupe({ entries: [e({ duration: 12 })], sourceRows: [6], samePeriodRows: rows, sameDateRows: rows });
+      expect(plan.identicalUpload).to.include({ timesheet_name: 'A.xlsx', row_count: 1 });
+      expect(plan.toInsertIndexes).to.deep.equal([]);
+      expect(plan.duplicates).to.deep.equal([]);
+   });
+
+   it('same row re-uploaded in a different tracker file -> per-row duplicate, nothing inserted', () => {
+      const plan = planTrackerDedupe({ entries: [e({ duration: 12 })], sourceRows: [6], samePeriodRows: [], sameDateRows: [corrected(1)] });
+      expect(plan.identicalUpload).to.equal(null);
+      expect(plan.toInsertIndexes).to.deep.equal([]);
+      expect(plan.duplicates).to.have.lengthOf(1);
+      expect(plan.duplicates[0]).to.deep.include({ row: 6, date: '2026-04-15', duration: 12 });
+      expect(plan.duplicates[0].duplicate_of.timesheet_name).to.equal('A.xlsx');
+   });
+
+   it('findTrackerDuplicates loads uploaded_duration and blocks the re-upload', async () => {
+      const selected = [];
+      const rows = [corrected(1)];
+      const trx = () => {
+         const chain = {
+            where: () => chain,
+            whereIn: () => chain,
+            select(cols) {
+               selected.push(cols);
+               return Promise.resolve(rows);
+            }
+         };
+         return chain;
+      };
+      const plan = await findTrackerDuplicates(trx, { accountId: 1, userId: 11, startDate: '2026-04-15', endDate: '2026-04-15', entries: [e({ duration: 12 })], sourceRows: [6] });
+      expect(selected, 'both lookups ran').to.have.lengthOf(2);
+      selected.forEach(cols => expect(cols).to.include('uploaded_duration'));
+      expect(plan.identicalUpload).to.include({ timesheet_name: 'A.xlsx', row_count: 1 });
+      expect(plan.toInsertIndexes).to.deep.equal([]);
    });
 });

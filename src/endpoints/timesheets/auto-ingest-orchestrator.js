@@ -1,13 +1,21 @@
 const pLimit = require('p-limit');
 const { matchCustomer, NEEDS_REVIEW_TIER } = require('../../ai_integrations/customerMatching');
 const { inferCategorization } = require('../../ai_integrations/categoryInference');
-const { loadCustomerHistoricalPatterns, pickJobFromHistory, pickBillableFromHistory } = require('../../ai_integrations/customerHistoricalPatterns');
+const { loadCustomerHistoricalPatterns, loadWorkDescToBillableMap, pickJobFromHistory, pickBillableFromHistory } = require('../../ai_integrations/customerHistoricalPatterns');
 const { matchEmployee } = require('../../utils/employeeMatching');
 const { redactRowForAi, _knownNamesFromCatalogs } = require('../../utils/piiRedactor');
 const { canonicalNameKey } = require('../../utils/fuzzyMatch');
 const { isNonWorkEntry } = require('../../timeTrackerValidation/nonWorkEntries');
-const { addNewTransaction } = require('../transactions/sharedTransactionFunctions');
+const transactions = require('../transactions/sharedTransactionFunctions');
 const { loadInternalCustomerIds } = require('./internal-customers');
+
+const { allowedJob, MONTHLY_NOTE_RE, MONTHLY_JOB_RE, TAX_RETURN_JOB_RE } = require('../job/tracker-job-patterns');
+const trackerJobs = require('../job/tracker-jobs');
+
+const metrics = require('../../utils/metrics');
+const judge = require('../../ai_integrations/judge');
+const trackerJudge = require('./tracker-judge');
+const judgeConfig = judge.settings();
 
 const AUTO_INSERT_THRESHOLD = Number(process.env.AUTO_INSERT_CONFIDENCE_THRESHOLD || 0.85);
 const FUZZY_HIGH_THRESHOLD = Number(process.env.CUSTOMER_FUZZY_HIGH_THRESHOLD || 0.90);
@@ -26,10 +34,16 @@ const HOLD_REASONS = Object.freeze({
    EMPLOYEE_NOT_MATCHED: 'employee_not_matched',
    BEDROCK_ERROR: 'bedrock_error',
    AI_COST_CAP_REACHED: 'ai_cost_cap_reached',
+   JUDGE_DISAGREED: 'judge_disagreed',
+   JUDGE_UNAVAILABLE: 'judge_unavailable',
+   NO_MATCHING_JOB: 'no_matching_job',
    MISSING_CURRENT_YEAR_JOB: 'missing_current_year_job',
    // The tracker's customer name matched more than one plausible customer (or
    // only on a single shared token). Candidate IDs are kept in ai_payload.
-   AMBIGUOUS_CUSTOMER_MATCH: 'ambiguous_customer_match'
+   AMBIGUOUS_CUSTOMER_MATCH: 'ambiguous_customer_match',
+   // The (unbilled) transaction built from this row was deleted; the row is
+   // back in Work review. Set by sharedTransactionFunctions.deleteTransactionCore.
+   TRANSACTION_DELETED: 'transaction_deleted'
 });
 
 // Thrown inside the insert transaction when another run (or a reviewer) has
@@ -37,12 +51,12 @@ const HOLD_REASONS = Object.freeze({
 // reported as skipped — never held, never inserted twice.
 const ALREADY_PROCESSED = 'timesheet_entry_already_processed';
 
-const _customerSearchName = entry =>
-   (entry && (entry.company_name ||
-      (entry.first_name && entry.last_name ? `${entry.first_name} ${entry.last_name}` : null) ||
-      entry.first_name ||
-      entry.last_name)) ||
-   null;
+const _customerSearchName = entry => {
+   const company = entry?.company_name?.trim();
+   if (company) return { name: company, kind: 'business' };
+   const name = [entry?.first_name?.trim(), entry?.last_name?.trim()].filter(Boolean).join(' ');
+   return name ? { name, kind: 'individual' } : { name: null, kind: undefined };
+};
 
 const _loadCatalogs = async (db, accountId) => {
    const [customers, employees, categories, jobTypes, gwds, account] = await Promise.all([
@@ -51,7 +65,7 @@ const _loadCatalogs = async (db, accountId) => {
       // SELECT still lets Postgres return the catalog in a different physical
       // row order between runs, which made the AI payload's candidate order —
       // and which duplicate-name candidate is reported first — nondeterministic.
-      db('customers').where({ account_id: accountId, is_customer_active: true }).orderBy('customer_id').select('customer_id', 'business_name', 'customer_name', 'display_name'),
+      db('customers').where({ account_id: accountId, is_customer_active: true }).orderBy('customer_id').select('customer_id', 'business_name', 'customer_name', 'display_name', 'is_commercial_customer'),
       db('users').where({ account_id: accountId, is_user_active: true }).select('user_id', 'display_name', 'billing_rate', 'cost_rate'),
       db('customer_job_categories').where({ account_id: accountId, is_job_category_active: true }).select('customer_job_category_id', 'customer_job_category'),
       db('customer_job_types').where({ account_id: accountId, is_job_type_active: true }).select('job_type_id', 'customer_job_category_id', 'job_description'),
@@ -89,7 +103,7 @@ const _loadConfirmedAliases = async (db, accountId) => {
          .select('te.company_name', 'te.first_name', 'te.last_name', 't.customer_id');
       const tallies = new Map();
       for (const row of rows) {
-         const key = canonicalNameKey(_customerSearchName(row));
+         const key = canonicalNameKey(_customerSearchName(row).name);
          if (!key || row.customer_id == null) continue;
          const perCustomer = tallies.get(key) || new Map();
          perCustomer.set(row.customer_id, (perCustomer.get(row.customer_id) || 0) + 1);
@@ -177,9 +191,8 @@ const _findGwdByLabel = (refData, label) => {
 //      Tax Return", etc., and a typo'd year would silently bill the wrong job.
 //   2. Historical (work_desc → most-common-job) for THIS customer (if count >= MIN).
 //   3. Word-overlap between (category + notes) and parent-job descriptions.
-//   4. Most-recent active parent job.
 //
-// AFTER picking via 2/3/4:
+// AFTER picking via 2/3:
 //   - notes named a year but the customer has NO job for it (step 1 found none):
 //     if the pick is a job for a DIFFERENT year, HOLD (missing_current_year_job,
 //     detail names the requested year) — never fall back to another year's job.
@@ -233,13 +246,19 @@ const _resolveTaxYearSwap = (candidateJobId, patterns, transactionDate) => {
  *   jobId null => the caller must HOLD the entry with holdReason; holdDetail
  *   (no PII — years and opaque job ids only) is persisted into ai_payload.hold.
  */
-const _resolveCustomerJob = async (db, accountId, customerId, entry = null, { workDescId = null, patterns = null } = {}) => {
+const _resolveCustomerJob = async (db, accountId, customerId, entry = null, { workDescId = null, patterns = null, withSource = false } = {}) => {
+   const picked = (jobId, source) => withSource ? { jobId, source } : { jobId };
    if (!customerId) {
       return { jobId: null, holdReason: HOLD_REASONS.MISSING_REQUIRED_FIELD, holdDetail: { reason: 'no_customer' } };
    }
 
-   const effectivePatterns = patterns || (await loadCustomerHistoricalPatterns(db, accountId, customerId));
-   if (!effectivePatterns || !effectivePatterns.parentJobs || !effectivePatterns.parentJobs.length) {
+   const cached = patterns || await loadCustomerHistoricalPatterns(db, accountId, customerId);
+   const parentJobs = (cached?.parentJobs || []).filter(j => allowedJob(j, entry?.billing_entity_id));
+   const ids = new Set(parentJobs.map(j => j.customer_job_id));
+   const effectivePatterns = { ...cached, parentJobs,
+      workDescToJobMap: new Map([...(cached?.workDescToJobMap || [])].filter(([, h]) => ids.has(h.customer_job_id)))
+   };
+   if (!parentJobs.length) {
       return { jobId: null, holdReason: HOLD_REASONS.MISSING_REQUIRED_FIELD, holdDetail: { reason: 'customer_has_no_open_parent_job' } };
    }
 
@@ -247,16 +266,71 @@ const _resolveCustomerJob = async (db, accountId, customerId, entry = null, { wo
    const yearMatches = [...new Set(sourceText.match(/\b(20\d{2})\b/g) || [])];
    const notesHaveYear = yearMatches.length > 0;
 
+   // 0. Monthly-services keyword override (owner priority rule): payroll / bookkeeping / monthly
+   // notes bill to the customer's monthly-style job, never to a tax-return job. Runs before the
+   // year match so a year in the notes ("December 2025 payroll") cannot pull work onto a tax return.
+   const isTaxReturnJob = j => TAX_RETURN_JOB_RE.test(j.job_description || '');
+   const monthlyNotes = MONTHLY_NOTE_RE.test(sourceText);
+   if (monthlyNotes) {
+      // A "Monthly Sales Tax Return" job is still a tax return: never a monthly-work target.
+      const monthlyJobs = effectivePatterns.parentJobs.filter(j => MONTHLY_JOB_RE.test(j.job_description || '') && !isTaxReturnJob(j));
+      if (monthlyJobs.length > 0) {
+         // With a year in the notes: prefer a monthly job naming that year, then a year-less
+         // monthly job. Never bill a monthly job for ANOTHER year; hold for a reviewer instead.
+         let pool = monthlyJobs;
+         if (notesHaveYear) {
+            const monthlyYearJobs = monthlyJobs.filter(j => yearMatches.some(y => (j.job_description || '').includes(y)));
+            const yearlessMonthlyJobs = monthlyJobs.filter(j => !_jobYear(j));
+            pool = monthlyYearJobs.length > 0 ? monthlyYearJobs : yearlessMonthlyJobs;
+            if (pool.length === 0) {
+               return {
+                  jobId: null,
+                  holdReason: HOLD_REASONS.MISSING_CURRENT_YEAR_JOB,
+                  holdDetail: {
+                     reason: 'no_monthly_job_for_year_named_in_notes',
+                     requested_tax_year: yearMatches.join(', '),
+                     year_source: 'notes',
+                     fallback_job_id: monthlyJobs[0].customer_job_id,
+                     fallback_job_year: _jobYear(monthlyJobs[0])
+                  }
+               };
+            }
+         }
+         // If history's pick for this work_desc IS one of the pool jobs, honor it.
+         if (workDescId) {
+            const hist = pickJobFromHistory(effectivePatterns, workDescId);
+            if (hist && pool.some(j => j.customer_job_id === hist.customer_job_id)) {
+               return picked(hist.customer_job_id, 'monthly_rule');
+            }
+         }
+         // Otherwise pick the pool job with the most aggregate historical volume
+         // across ALL work_descs — this captures "the customer's primary monthly bucket".
+         const monthlyAgg = new Map();
+         for (const [, top] of effectivePatterns.workDescToJobMap.entries()) {
+            if (pool.some(mj => mj.customer_job_id === top.customer_job_id)) {
+               monthlyAgg.set(top.customer_job_id, (monthlyAgg.get(top.customer_job_id) || 0) + top.count);
+            }
+         }
+         let best = null;
+         for (const [id, n] of monthlyAgg.entries()) {
+            if (!best || n > best.n) best = { id, n };
+         }
+         return picked(best ? best.id : pool[0].customer_job_id, 'monthly_rule');
+      }
+   }
+
    // 1. Year-specific match (notes explicitly mention a year)
    if (notesHaveYear) {
-      const yearJobs = effectivePatterns.parentJobs.filter(j =>
+      let yearJobs = effectivePatterns.parentJobs.filter(j =>
          yearMatches.some(y => (j.job_description || '').includes(y))
       );
+      // Monthly notes never bill a tax-return job through the year match.
+      if (monthlyNotes) yearJobs = yearJobs.filter(j => !isTaxReturnJob(j));
       if (yearJobs.length > 0) {
          if (workDescId) {
             const hist = pickJobFromHistory(effectivePatterns, workDescId);
             if (hist && yearJobs.some(j => j.customer_job_id === hist.customer_job_id)) {
-               return { jobId: hist.customer_job_id };
+               return picked(hist.customer_job_id, 'year_rule');
             }
          }
          const wordsOf = s => _normalizeForJobMatch(s).split(/[\s,.;:!?()\[\]"'/-]+/).filter(w => w.length >= 4 && !/^20\d{2}$/.test(w));
@@ -265,46 +339,15 @@ const _resolveCustomerJob = async (db, accountId, customerId, entry = null, { wo
             const scored = yearJobs
                .map(j => ({ j, overlap: wordsOf(j.job_description).filter(w => sw.includes(w)).length }))
                .sort((a, b) => b.overlap - a.overlap);
-            return { jobId: scored[0].j.customer_job_id };
+            return picked(scored[0].j.customer_job_id, 'year_rule');
          }
-         return { jobId: yearJobs[0].customer_job_id };
-      }
-   }
-
-   // 1b. Monthly-services keyword override. Recurring/monthly clients get year-prefixed
-   // tax-return jobs assigned by history when notes describe non-tax monthly work
-   // (payroll, bookkeeping, monthly close). When notes signal monthly work AND the
-   // customer has a monthly-style job, prefer that over the year-prefixed default.
-   const MONTHLY_NOTE_RE = /\b(payroll|payoll|paycheck|monthly|bookkeep|qbo|quickbooks|reconcil|month[-\s]?end|aspire)\b/i;
-   const MONTHLY_JOB_RE = /\b(monthly|miscellaneous services|bookkeep|payroll)\b/i;
-   if (MONTHLY_NOTE_RE.test(sourceText)) {
-      const monthlyJobs = effectivePatterns.parentJobs.filter(j => MONTHLY_JOB_RE.test(j.job_description || ''));
-      if (monthlyJobs.length > 0) {
-         // If history's pick for this work_desc IS one of the monthly jobs, honor it.
-         if (workDescId) {
-            const hist = pickJobFromHistory(effectivePatterns, workDescId);
-            if (hist && monthlyJobs.some(j => j.customer_job_id === hist.customer_job_id)) {
-               return { jobId: hist.customer_job_id };
-            }
-         }
-         // Otherwise pick the monthly job with the most aggregate historical volume
-         // across ALL work_descs — this captures "the customer's primary monthly bucket".
-         const monthlyAgg = new Map();
-         for (const [, top] of effectivePatterns.workDescToJobMap.entries()) {
-            if (monthlyJobs.some(mj => mj.customer_job_id === top.customer_job_id)) {
-               monthlyAgg.set(top.customer_job_id, (monthlyAgg.get(top.customer_job_id) || 0) + top.count);
-            }
-         }
-         let best = null;
-         for (const [id, n] of monthlyAgg.entries()) {
-            if (!best || n > best.n) best = { id, n };
-         }
-         return { jobId: best ? best.id : monthlyJobs[0].customer_job_id };
+         return picked(yearJobs[0].customer_job_id, 'year_rule');
       }
    }
 
    // 2. Historical (work_desc → top job)
    let candidateJobId = null;
+   let source = 'history';
    if (workDescId) {
       const fromHistory = pickJobFromHistory(effectivePatterns, workDescId);
       if (fromHistory && fromHistory.source === 'history') candidateJobId = fromHistory.customer_job_id;
@@ -323,19 +366,39 @@ const _resolveCustomerJob = async (db, accountId, customerId, entry = null, { wo
             })
             .filter(s => s.overlap > 0)
             .sort((a, b) => b.overlap - a.overlap);
-         if (scored.length > 0) candidateJobId = scored[0].j.customer_job_id;
+         if (scored.length > 0) {
+            candidateJobId = scored[0].j.customer_job_id;
+            source = 'word_overlap';
+         }
       }
    }
 
-   // 4. Most recent active parent
+   // No signal picked a job. With exactly ONE open job for this business there is
+   // nothing to guess between, so it is used (the monthly/year guards below still
+   // apply). With several, recency alone never decides: hold for a reviewer.
+   if (candidateJobId == null && effectivePatterns.parentJobs.length === 1) {
+      candidateJobId = effectivePatterns.parentJobs[0].customer_job_id;
+      source = 'only_job';
+   }
+   // Non-work time (vacation, PTO, lunch...) is always stored NOT billable, so its job
+   // only records hours and moves no money: keep the old newest-open-job choice for it.
+   // Upload now refuses trackers with such lines (Trello #49), so this only covers rows
+   // stored before that change. Billable work never gets this fallback.
+   if (candidateJobId == null && entry && isNonWorkEntry(entry)) {
+      source = 'non_work';
+      candidateJobId = Math.max(...effectivePatterns.parentJobs.map(j => Number(j.customer_job_id)));
+   }
    if (candidateJobId == null) {
-      const sortedByRecent = await db('customer_jobs')
-         .where({ account_id: accountId, customer_id: customerId, is_job_complete: false })
-         .whereNull('parent_job_id')
-         .orderBy('created_at', 'desc')
-         .select('customer_job_id')
-         .first();
-      candidateJobId = sortedByRecent ? sortedByRecent.customer_job_id : effectivePatterns.parentJobs[0].customer_job_id;
+      return { jobId: null, holdReason: HOLD_REASONS.NO_MATCHING_JOB };
+   }
+
+   // Owner priority rule: monthly/payroll work is never billed to a tax-return job. With no
+   // monthly-style job to use, hold for a reviewer (who can create or pick the right job).
+   if (monthlyNotes) {
+      const candidate = effectivePatterns.parentJobs.find(j => j.customer_job_id === candidateJobId);
+      if (candidate && isTaxReturnJob(candidate)) {
+         return { jobId: null, holdReason: HOLD_REASONS.MISSING_REQUIRED_FIELD, holdDetail: { reason: 'monthly_work_without_monthly_job', fallback_job_id: candidateJobId } };
+      }
    }
 
    if (notesHaveYear) {
@@ -356,14 +419,14 @@ const _resolveCustomerJob = async (db, accountId, customerId, entry = null, { wo
             }
          };
       }
-      return { jobId: candidateJobId };
+      return picked(candidateJobId, source);
    }
 
    // No year in notes: if the pick is year-prefixed for an old year, swap to the same
    // family's current-tax-year job. If none exists (e.g. JKA hasn't created the 2025
    // PITR job yet), HOLD rather than silently billing the wrong year.
    const swap = _resolveTaxYearSwap(candidateJobId, effectivePatterns, entry && entry.date);
-   if (swap.jobId) return { jobId: swap.jobId };
+   if (swap.jobId) return picked(swap.jobId, swap.jobId === candidateJobId ? source : 'year_rule');
    return {
       jobId: null,
       holdReason: HOLD_REASONS.MISSING_CURRENT_YEAR_JOB,
@@ -407,9 +470,10 @@ const _safeSuggestionForPayload = suggestion => {
    };
 };
 
-const _safePayload = (suggestion, customer, holdDetail = null) => {
+const _safePayload = (suggestion, customer, holdDetail = null, evidence = null) => {
    if (!suggestion && !customer && !holdDetail) return null;
    const payload = {
+      ...evidence,
       suggestion: _safeSuggestionForPayload(suggestion),
       customer: _safeCustomerForPayload(customer)
    };
@@ -417,8 +481,8 @@ const _safePayload = (suggestion, customer, holdDetail = null) => {
    return JSON.stringify(payload);
 };
 
-const _writeSuggestion = async (db, { accountId, entryId, sanitizedNotes, suggestion, suggestedCustomer, status, holdDetail = null }) => {
-   const safe = _safePayload(suggestion, suggestedCustomer, holdDetail);
+const _writeSuggestion = async (db, { accountId, entryId, sanitizedNotes, suggestion, suggestedCustomer, status, holdDetail = null, evidence = null }) => {
+   const safe = _safePayload(suggestion, suggestedCustomer, holdDetail, evidence);
    await db('ai_time_tracker_transaction_suggestions')
       .insert({
          account_id: accountId,
@@ -455,7 +519,7 @@ const _writeSuggestion = async (db, { accountId, entryId, sanitizedNotes, sugges
 // Returns true when the entry was held; false when it had already been
 // processed (by a concurrent run or a reviewer) — an applied entry is never
 // downgraded back to a hold.
-const _holdEntry = async (db, { entryId, accountId, holdReason, suggestion, suggestedCustomer, employeeMatch = null, sanitizedNotes, holdDetail = null }) => {
+const _holdEntry = async (db, { entryId, accountId, holdReason, suggestion, suggestedCustomer, employeeMatch = null, sanitizedNotes, holdDetail = null, evidence = null }) => {
    let held = false;
    await db.transaction(async trx => {
       const updated = await trx('timesheet_entries')
@@ -463,7 +527,7 @@ const _holdEntry = async (db, { entryId, accountId, holdReason, suggestion, sugg
          .update({
             hold_reason: holdReason,
             ai_attempted_at: new Date(),
-            ai_payload: _safePayload(suggestion, suggestedCustomer, holdDetail),
+            ai_payload: _safePayload(suggestion, suggestedCustomer, holdDetail, evidence),
             suggested_customer_id: suggestedCustomer ? suggestedCustomer.customerId : null,
             matched_user_id: employeeMatch ? employeeMatch.userId : null
          })
@@ -477,9 +541,11 @@ const _holdEntry = async (db, { entryId, accountId, holdReason, suggestion, sugg
          suggestion,
          suggestedCustomer,
          status: 'pending_review',
+         evidence,
          holdDetail
       });
    });
+   if (held) metrics.outcome(db, 'ai.held', { reason: holdReason }, evidence?.judge);
    return held;
 };
 
@@ -497,13 +563,22 @@ const _toISODate = d => {
 //
 // Conservative by design: requires admin-pattern AND lack of strong client-work signal.
 // False negatives (billable misflagged) are worse than false positives here.
-const _ADMIN_NONBILLABLE_RE = /\b(processed.{0,30}(check|payment|deposit|chase bank|bank)|made (a )?deposit|deposited (a )?check|verified invoice|posted (the )?payment|scanned and filed|filed and scanned|reviewed (the )?check|(emailed|notified) (kati|kasi|jim|marsha|kennedy|eliza|stacia|jessica))\b/i;
+const _ADMIN_NONBILLABLE_RE = /\b(processed.{0,30}(check|payment|deposit|chase bank|bank)|made (a )?deposit|deposited (a )?check|verified invoice|posted (the )?payment|scanned and filed|filed and scanned|reviewed (the )?check|(emailed|notified) (the )?(billing|office|admin) (staff|team|person|dept|department))\b/i;
+// "Emailed <staff member>" is internal admin work. The first names come from the
+// account's active users at run time (no names in code or in any model prompt).
+const _escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const staffFirstNames = users => [...new Set((users || [])
+   .map(u => String(u.display_name || '').trim().split(/\s+/)[0].toLowerCase())
+   .filter(n => /^[\p{L}'-]{2,}$/u.test(n)))];
+const _staffMessageRe = names => names.length
+   ? new RegExp(`\\b(emailed|notified) (${names.map(_escapeRe).join('|')})\\b`, 'i') : null;
 const _CLIENT_WORK_RE = /\b(meeting with (the )?client|called (the )?client|spoke (with|to) (the )?client|conference call|client meeting|tax return prep|return prep|pitr (prep|review)|citr (prep|review)|prepar(ed|ing) (the )?return|reviewing (the )?return)\b/i;
 
-const _isLikelyNonBillable = entry => {
+const _isLikelyNonBillable = (entry, staffNames = []) => {
    const notes = (entry && entry.notes) || '';
    if (!notes) return false;
-   if (!_ADMIN_NONBILLABLE_RE.test(notes)) return false;
+   const staffRe = _staffMessageRe(staffNames);
+   if (!_ADMIN_NONBILLABLE_RE.test(notes) && !(staffRe && staffRe.test(notes))) return false;
    if (_CLIENT_WORK_RE.test(notes)) return false;
    return true;
 };
@@ -518,16 +593,15 @@ const _isLikelyNonBillable = entry => {
 //   2. Customer history for this work_desc strongly favors non-billable (e.g. retainer client) → false.
 //   3. Customer history for this work_desc strongly favors billable → true.
 //   4. Default → true (safer to bill and let reviewer flip than to silently miss revenue).
-const _decideBillable = ({ entry, suggestion, customerPatterns, internalCustomer = false }) => {
-   if (isNonWorkEntry(entry)) return false;
-   if (internalCustomer) return false;
-   if (_isLikelyNonBillable(entry)) return false;
+const billabilityDecision = ({ entry, suggestion, customerPatterns, internalCustomer = false, staffNames = [] }) => {
+   if (isNonWorkEntry(entry)) return { billable: false, source: 'non_work' };
+   if (internalCustomer) return { billable: false, source: 'internal_customer' };
+   if (_isLikelyNonBillable(entry, staffNames)) return { billable: false, source: 'administrative' };
    const workDescId = suggestion && suggestion.suggested_general_work_description_id;
    const fromHistory = pickBillableFromHistory(customerPatterns, workDescId);
-   if (fromHistory === false) return false;
-   if (fromHistory === true) return true;
-   return true;
+   return { billable: fromHistory ?? true, source: fromHistory == null ? 'default' : 'history' };
 };
+const _decideBillable = args => billabilityDecision(args).billable;
 
 // The firm bills time in 6-minute increments, ROUNDED UP (0.1h units) — the
 // same rule the frontend's TimeTrackingIncrements.js already applies
@@ -569,19 +643,14 @@ const _holdError = (holdReason, holdDetail = null) => {
    return err;
 };
 
-const _autoInsertEntry = async (db, { entry, accountId, userId, suggestion, customerMatch, employeeMatch, sanitizedNotes, customerPatterns = null, overrides = null, internalCustomerIds = null }) => {
+const _autoInsertEntry = async (db, { entry, accountId, userId, suggestion, customerMatch, employeeMatch, sanitizedNotes, customerPatterns = null, overrides = null, internalCustomerIds = null, catalogs, business, config = judgeConfig, bedrockInvoker }) => {
    const ov = overrides || {};
+   const reviewerAssisted = Object.keys(ov).length > 0;
    // Reviewer overrides win when present — otherwise fall back to deterministic picker
-   const resolution = ov.customer_job_id
-      ? { jobId: Number(ov.customer_job_id) }
-      : await _resolveCustomerJob(db, accountId, customerMatch.customerId, entry, {
-           workDescId: suggestion && suggestion.suggested_general_work_description_id,
-           patterns: customerPatterns
-        });
-   if (!resolution.jobId) {
-      throw _holdError(resolution.holdReason || HOLD_REASONS.MISSING_REQUIRED_FIELD, resolution.holdDetail || null);
-   }
-   const customerJobId = resolution.jobId;
+   const resolution = ov.customer_job_id ? null : await _resolveCustomerJob(db, accountId, customerMatch.customerId, entry, {
+      workDescId: suggestion && suggestion.suggested_general_work_description_id,
+      patterns: customerPatterns, withSource: config.mode !== 'off'
+   });
 
    const minutesValue = ov.duration_minutes != null ? Number(ov.duration_minutes) : Number(entry.duration);
    if (!Number.isFinite(minutesValue) || minutesValue <= 0) {
@@ -592,7 +661,28 @@ const _autoInsertEntry = async (db, { entry, accountId, userId, suggestion, cust
    const { quantity, unitCost, totalTransaction } = _computeTimeAmounts(minutesValue, employee.billing_rate);
    const txnDate = ov.transaction_date ? _toISODate(ov.transaction_date) : _toISODate(entry.date);
    const internalCustomer = Boolean(internalCustomerIds && internalCustomerIds.has(Number(customerMatch.customerId)));
-   const isTransactionBillable = _decideBillable({ entry, suggestion, customerPatterns, internalCustomer });
+   const billability = billabilityDecision({ entry, suggestion, customerPatterns, internalCustomer,
+      staffNames: staffFirstNames(catalogs && catalogs.employees) });
+   const isTransactionBillable = billability.billable;
+   const jobArgs = { accountId, customerId: customerMatch.customerId, userId,
+      entry: { ...entry, date: txnDate }, pick: resolution, overrideId: ov.customer_job_id };
+   let evidence;
+   const manual = ov.customer_id && ov.customer_job_id && ov.general_work_description_id;
+   if (config.mode !== 'off' && !manual) {
+      try {
+         const workId = suggestion.suggested_general_work_description_id;
+         evidence = await trackerJudge.preview(db, { jobArgs, workId,
+            workLabel: catalogs.refData.general_work_descriptions.find(g => g.id === workId)?.label,
+            customerMatch, workSource: ov.general_work_description_id ? 'reviewer_override' : 'ai',
+            billability, business, minutes: minutesValue, catalogs, models: config.models, bedrockInvoker });
+      } catch (err) {
+         // The locked posting path still owns ordinary job holds in shadow mode.
+         if (config.mode === 'enforce' && err.holdReason) throw err;
+         evidence = { judge: judge.unavailable('preview_unavailable') };
+      }
+      evidence.judge.mode = config.mode;
+      trackerJudge.check(config.mode, evidence);
+   }
 
    await db.transaction(async trx => {
       // Claim the entry FIRST, inside the same transaction as the insert. The row
@@ -614,8 +704,12 @@ const _autoInsertEntry = async (db, { entry, accountId, userId, suggestion, cust
          throw err;
       }
 
+      const basis = evidence?.judge_basis;
+      const customerJobId = await trackerJobs.jobForPosting(trx, jobArgs, basis && (plan => {
+         trackerJudge.check(config.mode, evidence, plan.jobId !== basis.customer_job_id || plan.typeId !== basis.job_type_id);
+      }));
       await require('./review-work-provenance')(trx, accountId, entry.timesheet_entry_id, { employeeId: employeeMatch.userId, minutes: minutesValue, costChangeReason: ov.costChangeReason });
-      await addNewTransaction(trx, {
+      const posted = await transactions.addNewTransaction(trx, {
          accountID: accountId,
          entityId: entry.billing_entity_id,
          customerID: customerMatch.customerId,
@@ -648,15 +742,27 @@ const _autoInsertEntry = async (db, { entry, accountId, userId, suggestion, cust
          selectedGeneralWorkDescription: null
       });
 
+      if (evidence) {
+         if (basis) {
+            trackerJudge.check(config.mode, evidence, posted.is_transaction_billable !== basis.is_transaction_billable);
+            if (basis.auto_created && !evidence.judge.error) basis.customer_job_id = customerJobId;
+         }
+         // Merge with the policy payload written by addNewTransaction in this transaction.
+         await trx('timesheet_entries').where({ account_id: accountId, timesheet_entry_id: entry.timesheet_entry_id })
+            .update({ ai_payload: trx.raw("coalesce(ai_payload, '{}'::jsonb) || ?::jsonb", [JSON.stringify(evidence)]) });
+      }
+
       await _writeSuggestion(trx, {
          accountId,
          entryId: entry.timesheet_entry_id,
          sanitizedNotes,
          suggestion,
          suggestedCustomer: customerMatch,
-         status: 'auto_applied'
+         status: 'auto_applied', evidence: { ...evidence, reviewer_assisted: reviewerAssisted }
       });
    });
+   metrics.outcome(db, reviewerAssisted ? null : 'ai.autoPosted', {}, evidence?.judge);
+   return evidence?.judge.cost_usd || 0;
 };
 
 const _gateDecision = ({ employeeMatch, customerMatch, suggestion }) => {
@@ -707,16 +813,20 @@ const _customerPatternsFor = (db, accountId, customerId, catalogs) => {
    return cache.get(customerId);
 };
 
-const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, costSoFarUsd = 0, overrides = null }) => {
+const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, costSoFarUsd = 0, overrides = null, config = judgeConfig, bedrockInvoker }) => {
    // Company attribution is deterministic and precedes every AI/customer decision.
-   const entityResult = await db.raw("SELECT public.ds2_effective_entity(?, 'timesheet_entries', ?, ?) AS assigned, public.ds2_entity_match(?, ?) AS matches", [accountId, entry.timesheet_entry_id, entry.billing_entity_id || null, accountId, entry.entity || '']);
-   const mapping = entityResult.rows[0];
-   const entityId = mapping.assigned || (mapping.matches.length === 1 ? mapping.matches[0] : null);
+   const { entityId, matches } = await trackerJobs.trackerEntity(db, accountId, entry);
    const activeEntity=entityId && await db('billing_entities').where({account_id:accountId,billing_entity_id:entityId,active:true}).first();
    if (!activeEntity) {
-      const holdReason = mapping.matches.length > 1 ? 'entity_ambiguous' : 'entity_unknown';
-      await db('timesheet_entries').where({account_id:accountId,timesheet_entry_id:entry.timesheet_entry_id,is_processed:false}).update({hold_reason:holdReason});
+      const holdReason = matches.length > 1 ? 'entity_ambiguous' : 'entity_unknown';
+      const updated = await db('timesheet_entries').where({account_id:accountId,timesheet_entry_id:entry.timesheet_entry_id,is_processed:false})
+         .update({
+            hold_reason: holdReason,
+            // ai_attempted_at must stay untouched: pending retries use its null value.
+            ai_payload: db.raw("coalesce(ai_payload, '{}'::jsonb) || jsonb_build_object('entity_hold_epoch', floor(extract(epoch FROM now()))::bigint)")
+         });
       await require('../billingEntities/entities-service').captureTrackerReviews(db,[{...entry,billing_entity_id:null}]);
+      if (updated) metrics.outcome(db, 'ai.held', { reason: holdReason });
       return {entryId:entry.timesheet_entry_id,decision:'hold',reason:holdReason,costUsd:0};
    }
    await require('../billingEntities/entity-context').requireEntity(db, accountId, entityId);
@@ -761,10 +871,11 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
       // Customer = company_name (business customer) OR first_name + last_name (individual customer).
       // entity is the EMPLOYER's business identity (which of the multi-business owner's entities the
       // employee was working FOR), NOT the customer. Don't ever look up customer from entity.
-      const customerSearchName = _customerSearchName(entry);
-      if (customerSearchName) {
+      const { name, kind } = _customerSearchName(entry);
+      if (name) {
          customerMatch = await matchCustomer({
-            searchName: customerSearchName,
+            searchName: name,
+            searchKind: kind,
             customerCatalog: catalogs.customers,
             accountId,
             userId,
@@ -789,7 +900,11 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
       // toward the customer's actual jobs + past notes patterns, and (b) drive
       // the deterministic post-AI job assignment in _autoInsertEntry. Past notes
       // are PII-redacted against the account's known names before use.
-      customerPatterns = await _customerPatternsFor(db, accountId, customerMatch.customerId, catalogs);
+      // A fully specified job and work description need only billability history.
+      // In particular, Create and post must not redact few-shots or invoke a model.
+      customerPatterns = ov.customer_job_id && ov.general_work_description_id
+         ? { workDescToBillableMap: await loadWorkDescToBillableMap(db, accountId, customerMatch.customerId) }
+         : await _customerPatternsFor(db, accountId, customerMatch.customerId, catalogs);
 
       if (ov.general_work_description_id) {
          // Reviewer hand-picked the work description — skip the AI call entirely.
@@ -838,7 +953,8 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
 
    if (decision.action === 'auto_insert') {
       try {
-         await _autoInsertEntry(db, {
+         suggestionCost += await _autoInsertEntry(db, {
+            catalogs, business: activeEntity.name, config, bedrockInvoker,
             entry,
             accountId,
             userId,
@@ -858,6 +974,7 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
             // carry data values, so it is logged — never persisted into ai_payload.
             console.error(`[auto-ingest] auto-insert failed for entry ${entry.timesheet_entry_id}: ${err.message}`);
          }
+         suggestionCost += err.evidence?.judge.cost_usd || 0;
          const holdReason = err.holdReason || HOLD_REASONS.MISSING_REQUIRED_FIELD;
          const held = await _holdEntry(db, {
             entryId: entry.timesheet_entry_id,
@@ -867,6 +984,7 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
             suggestedCustomer: customerMatch,
             employeeMatch,
             sanitizedNotes,
+            evidence: err.evidence,
             holdDetail: err.holdDetail || (err.holdReason ? null : { reason: 'auto_insert_failed' })
          });
          if (!held) return _skipped(entry.timesheet_entry_id, suggestionCost);
@@ -964,11 +1082,13 @@ module.exports = {
    HOLD_REASONS,
    ALREADY_PROCESSED,
    _gateDecision,
+   _customerSearchName,
    _loadCatalogs,
    _loadFewShots,
    _loadConfirmedAliases,
    _resolveCustomerJob,
    _decideBillable,
+   staffFirstNames,
    _computeTimeAmounts,
    _resolveEmployeeMatch,
    _safePayload

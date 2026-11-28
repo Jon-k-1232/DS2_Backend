@@ -15,7 +15,7 @@
  * Run:  node test/fixtures/buildTrackerFixtures.js
  * Produces:
  *   test/fixtures/timetrackers/clean.xlsx       (45 rows, every row resolvable -> auto-insert)
- *   test/fixtures/timetrackers/mixed.xlsx       (32 rows, 20 clean + known messy cases)
+ *   test/fixtures/timetrackers/mixed.xlsx       (31 rows, 20 clean + known messy cases)
  *   test/fixtures/timetrackers/volume.xlsx      (600 rows, concurrency stress)
  *   test/fixtures/timetrackers/adversarial.xlsx (30 rows w/ PII in notes, resolvable customers)
  */
@@ -107,6 +107,10 @@ const buildClean = () => {
    return buildSheet({ employee: 'Eliza Smith', startDate: '2026-04-27', endDate: '2026-05-01', rows });
 };
 
+// Personal time is refused at upload now (Trello #49), so it is not in mixed.xlsx.
+// Rows stored before that change are seeded directly (orchestrator spec).
+const LEGACY_NON_WORK = { customer: { company: 'Acme Corp' }, category: 'Vacation', duration: 480, notes: 'vacation day (approved)', expect: 'auto_insert_non_billable' };
+
 // Messy rows and what the orchestrator must do with them (stubbed Bedrock):
 const MIXED_MESSY = [
    { customer: { company: 'Brand New Co' }, category: 'Phone Call', duration: 60, notes: 'Initial onboarding meeting with prospective client', expect: 'no_matching_customer' },
@@ -115,11 +119,10 @@ const MIXED_MESSY = [
    { customer: { company: 'Smith' }, category: 'Phone Call', duration: 15, notes: 'Returned call from the Smiths', expect: 'ambiguous_customer_match' },
    { customer: { company: 'Acmme Corp' }, category: 'Monthly Services', duration: 60, notes: 'Reconciled accounts payable subledger', expect: 'ambiguous_customer_match' },
    { customer: { company: 'Acmme Corp' }, category: 'Monthly Services', duration: 30, notes: 'Entered vendor bills', expect: 'ambiguous_customer_match' },
-   { customer: CUSTOMERS.JANE_SMITH, category: 'Tax Return Preparation', duration: 90, notes: 'Prepared individual return', expect: 'missing_required_field' },
-   { customer: CUSTOMERS.WAYNE, category: 'Monthly Services', duration: 60, notes: 'Reviewed payroll register', expect: 'missing_required_field' },
+   { customer: CUSTOMERS.JANE_SMITH, category: 'Tax Return Preparation', duration: 90, notes: 'Prepared individual return', expect: 'no_matching_job' }, // no job for this client: held with Create-and-post suggestions
+   { customer: CUSTOMERS.WAYNE, category: 'Monthly Services', duration: 60, notes: 'Reviewed payroll register', expect: 'no_matching_job' }, // monthly work, client has no open job: held (monthly_work_needs_monthly_job)
    { customer: CUSTOMERS.ACME, category: 'Administrative', duration: 30, notes: 'work', expect: 'ambiguous_category' },
    { customer: CUSTOMERS.GLOBEX, category: 'Administrative', duration: 15, notes: 'misc', expect: 'ambiguous_category' },
-   { customer: CUSTOMERS.ACME, category: 'Vacation', duration: 480, notes: 'vacation day (approved)', expect: 'auto_insert_non_billable' },
    { customer: CUSTOMERS.GLOBEX, category: 'Tax Return Preparation', duration: 60, notes: 'Prepared 2025 Form 1120 draft', expect: 'auto_insert' }
 ];
 
@@ -214,6 +217,7 @@ module.exports = {
    HEADERS,
    CUSTOMERS,
    MIXED_MESSY,
+   LEGACY_NON_WORK,
    ENTITY_JKA,
    ENTITY_KFA
 };

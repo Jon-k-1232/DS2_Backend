@@ -31,6 +31,81 @@ const expectHeld = result => {
 };
 
 describe('customerMatching matchCustomer', () => {
+   describe('customer kind', () => {
+      const run = (searchName, searchKind, row, options = {}) => matchCustomer({
+         searchName, searchKind, customerCatalog: [{ customer_id: 1, ...row }], bedrockInvoker: failingInvoker, ...options
+      });
+      const cases = [
+         ['John Smith, LLC', undefined, { display_name: 'Smith, John' }],
+         ['Smith, John', undefined, { display_name: 'John Smith, LLC' }],
+         ['John Smith', 'individual', { display_name: 'John Smith', business_name: 'John Smith LLC' }],
+         ['John Smith', undefined, { display_name: 'John Smith', business_name: 'John Smith LLC' }],
+         ['John Smith', 'business', { display_name: 'John Smith', is_commercial_customer: false }],
+         ['John Company', undefined, { display_name: 'Co, John', is_commercial_customer: false }],
+         ['Co, John', 'individual', { display_name: 'John Company' }],
+         ...['John Paul Smith', 'J. Smith'].flatMap(name => [
+            [name, undefined, { display_name: name + ' LLC' }],
+            [name + ' LLC', undefined, { display_name: name }]
+         ]),
+         ...['Trust', 'Estate'].flatMap(word => [
+            ['John ' + word, undefined, { display_name: word + ', John', is_commercial_customer: false }],
+            [word + ', John', 'individual', { display_name: 'John ' + word }]
+         ])
+      ];
+      for (const [name, kind, row] of cases) {
+         it(`holds ${kind || 'untyped'} "${name}" against "${row.display_name}"`, async () => {
+            const result = await run(name, kind, row, { matchThreshold: 0 });
+            expectHeld(result);
+            expect(result.candidates.map(c => c.id)).to.deep.equal([1]);
+         });
+      }
+
+      for (const [left, right, kind] of [
+         ['John Trust', 'Trust, John', 'individual'], ['John Estate', 'Estate, John', 'individual'],
+         ['Baker, Jones', 'Baker, Jones LLC', 'business'], ['Acme', 'Acme LLC', 'business'],
+         ['Acme Corp', 'Acme Corporation', 'business']
+      ]) {
+         for (const [name, display] of [[left, right], [right, left]]) {
+            it(`matches ${kind} "${name}" to "${display}"`, async () => {
+               const result = await run(name, kind, { display_name: display, is_commercial_customer: kind === 'business' });
+               expect(result.tier).to.equal('exact');
+               expect(result.customerId).to.equal(1);
+            });
+         }
+      }
+
+      it('keeps an untyped identical commercial display name eligible', async () => {
+         const result = await run('Acme Plumbing', undefined, { display_name: 'Acme Plumbing', is_commercial_customer: true });
+         expect(result.reason).to.equal('exact_display_name');
+      });
+
+      it('holds a high-scoring fuzzy match with two shared tokens across kinds', async () => {
+         const result = await run('John Paul Smith', 'business', {
+            display_name: 'John Paul Smith Jr', is_commercial_customer: false
+         }, { llmSkipThreshold: 0 });
+         expectHeld(result);
+         expect(result.candidates.map(c => c.id)).to.deep.equal([1]);
+      });
+
+      it('keeps a conflicting candidate for review but excludes it from alias and LLM selection', async () => {
+         const name = 'John Smith';
+         const visible = { customer_id: 2, display_name: 'John Smith Jr', is_commercial_customer: false };
+         const conflict = { customer_id: 1, display_name: 'John Smith LLC', is_commercial_customer: true };
+         let prompt;
+         const result = await matchCustomer({
+            searchName: name, searchKind: 'individual', customerCatalog: [visible, conflict],
+            confirmedAliases: new Map([[canonicalNameKey(name), 1]]), llmSkipThreshold: 1.01, minMargin: 1,
+            bedrockInvoker: async args => {
+               prompt = args.messages[0].content[0].text;
+               return { json: { match_id: 1 } };
+            }
+         });
+         expect(prompt).to.include('id=2').and.not.include('id=1');
+         expectHeld(result);
+         expect(result.candidates.map(c => c.id)).to.have.members([1, 2]);
+      });
+   });
+
    it('returns tier=exact on exact display_name', async () => {
       const result = await matchCustomer({
          searchName: 'acme corp',

@@ -1,4 +1,31 @@
-const { _gateDecision, HOLD_REASONS } = require('../../../src/endpoints/timesheets/auto-ingest-orchestrator');
+const { _customerSearchName, _loadConfirmedAliases, _gateDecision, HOLD_REASONS } = require('../../../src/endpoints/timesheets/auto-ingest-orchestrator');
+
+describe('auto-ingest-orchestrator _customerSearchName', () => {
+   it('preserves the kind of the field supplying the name', () => {
+      expect(_customerSearchName({ company_name: 'Baker, Jones', first_name: 'John', last_name: 'Trust' }))
+         .to.deep.equal({ name: 'Baker, Jones', kind: 'business' });
+      expect(_customerSearchName({ company_name: ' ', first_name: 'John', last_name: 'Trust' }))
+         .to.deep.equal({ name: 'John Trust', kind: 'individual' });
+      for (const entry of [{ first_name: 'John' }, { last_name: 'John' }]) {
+         expect(_customerSearchName(entry)).to.deep.equal({ name: 'John', kind: 'individual' });
+      }
+      expect(_customerSearchName({})).to.deep.equal({ name: null, kind: undefined });
+   });
+});
+
+describe('auto-ingest-orchestrator _loadConfirmedAliases', () => {
+   it('tallies the extracted names independently', async () => {
+      const company = { company_name: 'Acme LLC', customer_id: 1 };
+      const person = { first_name: 'John', last_name: 'Smith', customer_id: 2 };
+      const query = {
+         join() { return this; },
+         where() { return this; },
+         select() { return [company, person, company, person]; }
+      };
+      const aliases = await _loadConfirmedAliases(() => query, 1);
+      expect([...aliases]).to.deep.equal([['acme', 1], ['john smith', 2]]);
+   });
+});
 
 describe('auto-ingest-orchestrator _gateDecision', () => {
    const goodEmployee = { userId: 7, displayName: 'Eliza Smith' };
@@ -213,6 +240,19 @@ describe('auto-ingest-orchestrator _decideBillable', () => {
       const entry = { category: 'Monthly Services', notes: 'reviewed and calculated baseline sick pay for client payroll' };
       expect(orchestrator._decideBillable({ entry, suggestion, customerPatterns: historyAlwaysBillable })).to.equal(true);
    });
+
+   it('treats a message to a staff member as admin work, with names taken from the account users (Trello #52)', () => {
+      const staffNames = orchestrator.staffFirstNames([{ display_name: 'Pat Example' }, { display_name: 'Lee' }, { display_name: '' }]);
+      expect(staffNames).to.deep.equal(['pat', 'lee']);
+      const decide = (notes, names) => orchestrator._decideBillable({ entry: { category: 'Administrative', notes }, suggestion,
+         customerPatterns: historyAlwaysBillable, staffNames: names });
+      expect(decide('Emailed Pat the deposit slip', staffNames)).to.equal(false);
+      expect(decide('Notified Lee that the payment posted', staffNames)).to.equal(false);
+      expect(decide('Emailed the billing team the payment batch', [])).to.equal(false);
+      // A name that is not a staff member, or the client, stays billable work.
+      expect(decide('Emailed Pat the deposit slip', [])).to.equal(true);
+      expect(decide('Emailed client the extension confirmation', staffNames)).to.equal(true);
+   });
 });
 
 describe('auto-ingest-orchestrator _resolveCustomerJob (tax-year handling)', () => {
@@ -223,19 +263,8 @@ describe('auto-ingest-orchestrator _resolveCustomerJob (tax-year handling)', () 
       workDescToBillableMap: new Map(),
       fewShots: []
    });
-   // Step 4 (most recent open parent job) is the only DB read; stub it.
-   const dbReturningMostRecent = jobId => () => {
-      const chain = {
-         where: () => chain,
-         whereNull: () => chain,
-         orderBy: () => chain,
-         select: () => chain,
-         first: async () => (jobId ? { customer_job_id: jobId } : undefined)
-      };
-      return chain;
-   };
-   const resolve = (patterns, entry, { workDescId = 7, recent = null } = {}) =>
-      orchestrator._resolveCustomerJob(dbReturningMostRecent(recent), 1, 55, entry, { workDescId, patterns });
+   const resolve = (patterns, entry, { workDescId = 7 } = {}) =>
+      orchestrator._resolveCustomerJob(null, 1, 55, entry, { workDescId, patterns });
 
    it('holds missing_current_year_job when the notes name a year the customer has no job for (never falls back to another year)', async () => {
       const patterns = patternsWith([job(1, '2024 Personal Income Tax Return')], [[7, 1, 12]]);
@@ -255,6 +284,89 @@ describe('auto-ingest-orchestrator _resolveCustomerJob (tax-year handling)', () 
       const patterns = patternsWith([job(1, '2024 Personal Income Tax Return'), job(3, 'Monthly Bookkeeping')], [[7, 1, 12]]);
       const result = await resolve(patterns, { date: '2026-01-15', notes: 'processed January 2026 payroll' });
       expect(result).to.deep.equal({ jobId: 3 });
+   });
+
+   it('payroll notes naming a year route to the monthly job, not the year-matching tax return', async () => {
+      const patterns = patternsWith([job(1, 'Monthly Bookkeeping'), job(2, '2025 Corporate Tax Return')], [[7, 2, 12]]);
+      const result = await resolve(patterns, { date: '2026-01-15', notes: 'Processed December 2025 payroll' });
+      expect(result).to.deep.equal({ jobId: 1 });
+   });
+
+   it('monthly notes prefer the monthly job whose description contains the noted year', async () => {
+      const patterns = patternsWith([job(1, '2024 Monthly Bookkeeping'), job(2, '2025 Monthly Bookkeeping'), job(3, '2025 Corporate Tax Return')], [[7, 1, 12]]);
+      const result = await resolve(patterns, { date: '2026-01-15', notes: 'Processed December 2025 payroll' });
+      expect(result).to.deep.equal({ jobId: 2 });
+   });
+
+   it('year-only tax notes still route to the tax job (unchanged)', async () => {
+      const patterns = patternsWith([job(1, 'Monthly Bookkeeping'), job(2, '2025 Corporate Tax Return')], [[7, 1, 12]]);
+      const result = await resolve(patterns, { date: '2026-03-10', notes: '2025 corporate return prep' });
+      expect(result).to.deep.equal({ jobId: 2 });
+   });
+
+   it('monthly notes for a client with only tax-return jobs are held, never billed to a return', async () => {
+      const patterns = patternsWith([job(1, '2024 Corporate Tax Return'), job(2, '2025 Corporate Tax Return')], [[7, 1, 12]]);
+      const result = await resolve(patterns, { date: '2026-01-15', notes: 'Processed December 2025 payroll' });
+      expect(result.jobId).to.equal(null);
+      expect(result.holdReason).to.equal(orchestrator.HOLD_REASONS.MISSING_REQUIRED_FIELD);
+      expect(result.holdDetail).to.include({ reason: 'monthly_work_without_monthly_job' });
+   });
+
+   it('monthly notes with no monthly job still use a non-tax job (e.g. Advisory)', async () => {
+      const patterns = patternsWith([job(1, '2025 Corporate Tax Return'), job(2, 'Advisory Services')], [[7, 2, 12]]);
+      const result = await resolve(patterns, { date: '2026-01-15', notes: 'payroll questions' });
+      expect(result).to.deep.equal({ jobId: 2 });
+   });
+
+   it('monthly notes skip a form-based tax return (2025 Form 1040) even when history favors it', async () => {
+      const patterns = patternsWith([job(1, '2025 Form 1040'), job(2, '2025 Advisory')], [[7, 1, 12]]);
+      const result = await resolve(patterns, { date: '2026-01-15', notes: '2025 payroll' });
+      expect(result).to.deep.equal({ jobId: 2 });
+   });
+
+   it('never treats a "Monthly Sales Tax Return" job as the monthly target for payroll notes', async () => {
+      const patterns = patternsWith([job(1, '2025 Monthly Sales Tax Return'), job(2, 'Monthly Bookkeeping')], [[7, 1, 12]]);
+      const result = await resolve(patterns, { date: '2026-01-15', notes: 'Processed December 2025 payroll' });
+      expect(result).to.deep.equal({ jobId: 2 });
+   });
+
+   it('recognises a bare 1041 as a tax return but not other numbered forms (OSHA Form 300A)', async () => {
+      const patterns = patternsWith([job(1, '2025 1041'), job(2, '2025 OSHA Form 300A Recordkeeping')], [[7, 1, 12]]);
+      const result = await resolve(patterns, { date: '2026-01-15', notes: '2025 payroll' });
+      expect(result).to.deep.equal({ jobId: 2 });
+   });
+
+   it('keeps "Monthly Investment Return Analysis" as a monthly candidate (bare "return" is not tax context)', async () => {
+      const patterns = patternsWith([job(1, 'Monthly Investment Return Analysis'), job(2, '2025 Corporate Tax Return')], [[7, 2, 12]]);
+      const result = await resolve(patterns, { date: '2026-01-15', notes: '2025 payroll' });
+      expect(result).to.deep.equal({ jobId: 1 });
+   });
+
+   it('suffixed monthly stems ("bookkeeping", "reconciliation") still trigger the monthly rule', async () => {
+      const patterns = patternsWith([job(1, '2026 Personal Tax Return'), job(2, 'Monthly Services')], [[7, 1, 12]]);
+      expect(await resolve(patterns, { date: '2026-02-10', notes: '2026 bookkeeping' })).to.deep.equal({ jobId: 2 });
+      expect(await resolve(patterns, { date: '2026-02-10', notes: 'bank reconciliation for 2026' })).to.deep.equal({ jobId: 2 });
+      expect(await resolve(patterns, { date: '2026-02-10', notes: 'printed paychecks' })).to.deep.equal({ jobId: 2 });
+   });
+
+   it('monthly notes naming a year fall back to a year-less monthly job, not another year\'s', async () => {
+      const patterns = patternsWith([job(1, '2025 Monthly Payroll'), job(2, 'Monthly Bookkeeping')], [[7, 1, 12]]);
+      const result = await resolve(patterns, { date: '2026-02-10', notes: '2026 payroll' });
+      expect(result).to.deep.equal({ jobId: 2 });
+   });
+
+   it('monthly notes naming a year are held when every monthly job names a different year', async () => {
+      const patterns = patternsWith([job(1, '2025 Monthly Payroll'), job(2, '2026 Personal Tax Return')], [[7, 1, 12]]);
+      const result = await resolve(patterns, { date: '2026-02-10', notes: '2026 payroll' });
+      expect(result.jobId).to.equal(null);
+      expect(result.holdReason).to.equal(orchestrator.HOLD_REASONS.MISSING_CURRENT_YEAR_JOB);
+      expect(result.holdDetail).to.include({ reason: 'no_monthly_job_for_year_named_in_notes', requested_tax_year: '2026', fallback_job_id: 1, fallback_job_year: '2025' });
+   });
+
+   it('monthly notes without a year may use any monthly job, whatever year it names', async () => {
+      const patterns = patternsWith([job(1, '2025 Monthly Payroll'), job(2, '2025 Personal Tax Return')], [[7, 2, 12]]);
+      const result = await resolve(patterns, { date: '2026-02-10', notes: 'payroll run' });
+      expect(result).to.deep.equal({ jobId: 1 });
    });
 
    it('keeps a year-less job when the notes name a year (no other-year fallback involved)', async () => {
@@ -283,10 +395,17 @@ describe('auto-ingest-orchestrator _resolveCustomerJob (tax-year handling)', () 
       expect(result.holdReason).to.equal(orchestrator.HOLD_REASONS.MISSING_REQUIRED_FIELD);
    });
 
-   it('falls back to the most recent open job via the DB when nothing else matches', async () => {
+   it('uses the only open job when no signal picks one (nothing to guess between)', async () => {
+      const patterns = patternsWith([job(8, 'General Consulting')]);
+      const result = await resolve(patterns, { date: '2026-03-10', notes: 'xyz' }, { workDescId: null });
+      expect(result).to.deep.equal({ jobId: 8 });
+   });
+
+   it('holds when nothing matches an open job', async () => {
       const patterns = patternsWith([job(8, 'General Consulting'), job(9, 'Advisory')]);
-      const result = await resolve(patterns, { date: '2026-03-10', notes: 'xyz' }, { workDescId: null, recent: 9 });
-      expect(result).to.deep.equal({ jobId: 9 });
+      const result = await resolve(patterns, { date: '2026-03-10', notes: 'xyz' }, { workDescId: null });
+      // Recency alone no longer authorizes posting.
+      expect(result).to.deep.equal({ jobId: null, holdReason: 'no_matching_job' });
    });
 });
 

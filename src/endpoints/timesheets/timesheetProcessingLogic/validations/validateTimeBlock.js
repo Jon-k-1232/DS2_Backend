@@ -3,7 +3,7 @@ const customParseFormat = require('dayjs/plugin/customParseFormat');
 const { validateField, cellToString } = require('./validateField');
 const { validateNameFields } = require('./validateNameFields');
 const { HEADER_CONFIG, resolveHeaderColumns, describeHeaderProblems } = require('./csvHeaderPropertyConfig');
-const { detectNonWorkReason, isLunchBreakCategory } = require('../../../../timeTrackerValidation/nonWorkEntries');
+const { detectNonWorkReason, isLunchBreakCategory, uploadNonWorkPhrase } = require('../../../../timeTrackerValidation/nonWorkEntries');
 
 dayjs.extend(customParseFormat);
 
@@ -51,7 +51,7 @@ const _isBlankRow = row => !Array.isArray(row) || row.every(cell => cell === nul
  *   neither is a DB column.
  * @throws {Error} - If validation fails (message names the row)
  */
-const validateTimeBlock = (rows, originalHeaders, metadata, { today = new Date(), firstRow = 6 } = {}) => {
+const validateTimeBlock = (rows, originalHeaders, metadata, { today = new Date(), firstRow = 6, onNonWork, allowBlankNotes = false } = {}) => {
    const { employeeName } = metadata || {};
 
    const headerProblems = describeHeaderProblems(originalHeaders);
@@ -59,7 +59,7 @@ const validateTimeBlock = (rows, originalHeaders, metadata, { today = new Date()
       throw new Error(headerProblems.join(' '));
    }
    const { columns } = resolveHeaderColumns(originalHeaders);
-   const categoryColumn = columns.find(c => c.header === 'Category');
+   const indexes = Object.fromEntries(columns.map(({ header, index }) => [header, index]));
    const window = computeEntryDateWindow(metadata, today);
 
    return rows
@@ -68,9 +68,16 @@ const validateTimeBlock = (rows, originalHeaders, metadata, { today = new Date()
 
          if (_isBlankRow(row)) return null;
 
-         // Lunch breaks are not time worked; dropped as before (now robust to
-         // case/whitespace and to non-string cells).
-         if (categoryColumn && isLunchBreakCategory(cellToString(row[categoryColumn.index]))) {
+         if (onNonWork) {
+            const phrase = uploadNonWorkPhrase({ category: row[indexes.Category], entity: row[indexes.Entity], notes: row[indexes.Notes] });
+            if (phrase) {
+               let date = cellToString(row[indexes.Date]) || null;
+               try { date = validateField('Date', row[indexes.Date], rowIndex); } catch { /* Keep the supplied date for correction. */ }
+               onNonWork({ row: rowIndex, date, phrase, problem: 'non_work',
+                  message: 'Remove personal time (PTO, lunch, appointments, errands) from your tracker; it is not work.' });
+               return null;
+            }
+         } else if (isLunchBreakCategory(row[indexes.Category])) {
             return null;
          }
 
@@ -78,7 +85,8 @@ const validateTimeBlock = (rows, originalHeaders, metadata, { today = new Date()
 
          columns.forEach(({ index: colIndex, header }) => {
             try {
-               entry[HEADER_CONFIG[header].snakeCase] = validateField(header, row[colIndex], rowIndex);
+               entry[HEADER_CONFIG[header].snakeCase] = allowBlankNotes && header === 'Notes'
+                  ? cellToString(row[colIndex]) : validateField(header, row[colIndex], rowIndex);
             } catch (error) {
                throw new Error(`Error validating column "${header}" at row ${rowIndex}: ${error.message}`);
             }
@@ -97,7 +105,7 @@ const validateTimeBlock = (rows, originalHeaders, metadata, { today = new Date()
          }
 
          entry.source_row = rowIndex;
-         entry.non_work_reason = detectNonWorkReason(entry);
+         entry.non_work_reason = onNonWork ? null : detectNonWorkReason(entry);
          return entry;
       })
       .filter(entry => entry !== null);

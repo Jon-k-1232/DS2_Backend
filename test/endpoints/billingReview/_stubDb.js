@@ -23,9 +23,11 @@ const PRIMARY_KEYS = Object.freeze({
    customer_transactions: 'transaction_id',
    customer_jobs: 'customer_job_id',
    customers: 'customer_id',
+   audit_actions: 'action_id',
    timesheet_entries: 'timesheet_entry_id',
    ai_reviewer_corrections: 'correction_id',
-   ai_category_training_examples: 'training_id'
+   ai_category_training_examples: 'training_id',
+   client_integrity_flags: 'flag_id'
 });
 
 const _clone = v => (typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v)));
@@ -68,7 +70,7 @@ const OPS = {
 const RAW = Symbol('stubDb.raw');
 const CLOCK_SQL = /^\s*(clock_timestamp|now|current_timestamp|transaction_timestamp|statement_timestamp)\s*(\(\s*\))?\s*$/i;
 
-const buildStubDb = (tables = {}) => {
+const buildStubDb = (tables = {}, rawQuery) => {
    const store = {};
    for (const [name, rows] of Object.entries(tables)) store[name] = rows.map(r => ({ ...r }));
    const calls = { queries: [], raws: [] };
@@ -81,6 +83,10 @@ const buildStubDb = (tables = {}) => {
       return new Date(lastClockMs);
    };
    const raw = (sql, bindings) => {
+         if (rawQuery) {
+            const result = rawQuery(sql, bindings);
+            if (result !== undefined) return result;
+         }
          if (/SELECT ds2_locked_invoice/.test(sql)) {
             const [table, rid, aid] = bindings;
             const member = (store.invoice_statement_members || []).find(m => m.table_name === table && m.record_id === rid && m.account_id === aid);
@@ -152,6 +158,8 @@ const buildStubDb = (tables = {}) => {
       };
       b.andWhere = b.where;
       b.whereRaw = (sql, bindings) => {
+         const detail = /^detail->>'(key|entryId)' = [?]$/.exec(sql);
+         if (detail) return add('and', row => String(row.detail[detail[1]]) === bindings[0]);
          if (sql !== 'lower(btrim(display_name)) = lower(btrim(?))') throw new Error('stubDb: unsupported whereRaw');
          return add('and', row => row.display_name != null && bindings[0] != null && String(row.display_name).trim().toLowerCase() === String(bindings[0]).trim().toLowerCase());
       };
@@ -267,6 +275,12 @@ const buildStubDb = (tables = {}) => {
          const [alias, field] = Object.entries(obj)[0];
          const total = rows().reduce((a, r) => a + Number(r[_col(field)] || 0), 0);
          return Promise.resolve([{ [alias]: total }]);
+      };
+      // `.count({ alias: '*' })[.first()]` → [{ alias: n }] / { alias: n } (statement deletion's re-check).
+      b.count = (obj = { count: '*' }) => {
+         const [alias] = Object.keys(obj);
+         const agg = () => ({ [alias]: rows().length });
+         return { first: async () => agg(), then: (resolve, reject) => Promise.resolve([agg()]).then(resolve, reject) };
       };
       b.min = obj => {
          const [alias, field] = Object.entries(obj)[0];

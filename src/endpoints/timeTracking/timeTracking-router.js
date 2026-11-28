@@ -11,6 +11,7 @@ const accountService = require('../account/account-service');
 const { listObjects, listFolderPrefixes, getObject, putObject, deleteObject } = require('../../utils/s3');
 const { isSyntacticallySafeKey, isSafeBareFilename } = require('../../utils/downloadAuthorization');
 const { validateUploadedTracker } = require('../../timeTrackerValidation/validateUploadedTracker');
+const { checkDescriptions } = require('../../timeTrackerValidation/checkDescriptions');
 const timeTrackerStaffService = require('../timeTrackerStaff/timeTrackerStaff-service');
 const { sendValidationSuccessEmail, sendSystemErrorEmail, getAdminRecipients } = require('../../timeTrackerValidation/notifications');
 const sendSuccessEmail = require('../../utils/email/sendSuccessEmail');
@@ -86,6 +87,20 @@ const toISODate = value => {
    const parsed = dayjs(value);
    return parsed.isValid() ? parsed.format('YYYY-MM-DD') : null;
 };
+
+function duplicateRefusal(dedupe, metadata) {
+   if (dedupe.identicalUpload) {
+      const earlier = dedupe.identicalUpload;
+      const message = `This tracker was already uploaded as "${earlier.timesheet_name}" (${earlier.row_count} identical row${earlier.row_count === 1 ? '' : 's'} for ${metadata.startDate} to ${metadata.endDate}). Nothing was saved. To replace that upload, ask an admin to delete its rows first.`;
+      return { message, errors: [message], duplicate_of: earlier };
+   }
+   if (!dedupe.toInsertIndexes.length) {
+      const earlierNames = [...new Set(dedupe.duplicates.map(d => d.duplicate_of.timesheet_name).filter(Boolean))];
+      const message = `All ${dedupe.duplicates.length} row${dedupe.duplicates.length === 1 ? '' : 's'} in this tracker were already uploaded${earlierNames.length ? ` (${earlierNames.map(n => `"${n}"`).join(', ')})` : ''}. Nothing new was saved.`;
+      return { message, errors: [message], duplicates_skipped: dedupe.duplicates, duplicates_skipped_count: dedupe.duplicates.length };
+   }
+   return null;
+}
 
 const resolveExtension = (fileName, fileType) => {
    const ext = path.extname(fileName || '').toLowerCase();
@@ -417,7 +432,13 @@ timeTrackingRouter.post(
          console.log(
             `[${new Date().toISOString()}] Starting tracker validation for account ${accountIdNumber}, submitted by user ${userIdNumber} for user ${ownerUserIdNumber}, file "${decodedOriginalName}".`
          );
+         const mode = process.env.UPLOAD_DESCRIPTION_CHECK || 'off';
+         const checkEnabled = ['warn', 'enforce'].includes(mode);
          const validationResult = await validateUploadedTracker({
+            // Only enforce lets blank notes reach the description check (which
+            // refuses them, AI available or not). Off and warn keep the
+            // required-notes rule, so warn never stores a blank note.
+            allowBlankNotes: mode === 'enforce',
             db,
             accountID: accountIdNumber,
             userID: ownerUserIdNumber,
@@ -427,15 +448,18 @@ timeTrackingRouter.post(
 
          console.log(`[${new Date().toISOString()}] Validation completed for "${decodedOriginalName}". Errors found: ${validationResult.errors.length}.`);
 
-         if (validationResult.errors.length) {
-            console.warn(`[${new Date().toISOString()}] Validation failed for "${decodedOriginalName}". Errors: ${validationResult.errors.join('; ')}`);
-
+         const refuseValidation = (errors, lineFeedback = []) => {
+            console.warn(`[${new Date().toISOString()}] Validation failed for "${decodedOriginalName}". Errors: ${errors.join('; ')}`);
             return res.status(400).json({
                message: 'The tracker failed validation. The file was not saved. Correct all validation errors before re-uploading.',
-               errors: validationResult.errors,
-               note: policyNote
+               errors, lineFeedback, note: policyNote
             });
-         }
+         };
+         const refuseDuplicate = refusal => {
+            console.warn(`[${new Date().toISOString()}] Rejected duplicate upload "${decodedOriginalName}" for user ${ownerUserIdNumber}: ${refusal.message}`);
+            return res.status(409).json({ ...refusal, note: policyNote });
+         };
+         if (validationResult.errors.length) return refuseValidation(validationResult.errors, validationResult.lineFeedback);
 
          const metadataFromValidation = validationResult.metadata || {};
          const metadata = {
@@ -525,6 +549,23 @@ timeTrackingRouter.post(
             });
          }
 
+         const duplicateArgs = {
+            accountId: accountIdNumber, userId: effectiveUserId,
+            startDate: normalizedEntries[0].time_tracker_start_date, endDate: normalizedEntries[0].time_tracker_end_date,
+            entries: normalizedEntries, sourceRows: entryMeta.map(meta => meta.sourceRow)
+         };
+         let description = {};
+         if (checkEnabled) {
+            // Avoid charging for a duplicate, and check only the rows that will be
+            // saved. Rechecked under the advisory lock before insertion.
+            const preCheck = await findTrackerDuplicates(db, duplicateArgs);
+            const refusal = duplicateRefusal(preCheck, metadata);
+            if (refusal) return refuseDuplicate(refusal);
+            const toCheck = preCheck.toInsertIndexes.map(index => validationResult.entries[index]);
+            description = await checkDescriptions({ db, accountId: accountIdNumber, entries: toCheck, mode });
+            if (description.errors) return refuseValidation(description.errors, description.lineFeedback);
+         }
+
          const userFolder = buildUserFolder(userRecord);
          const { firstName, lastName } = deriveUserNameSegments(userRecord);
          const extension = resolveExtension(decodedOriginalName, fileTypeHeader);
@@ -567,38 +608,12 @@ timeTrackingRouter.post(
                entry.timesheet_name = storedFileName;
             });
 
-            dedupe = await findTrackerDuplicates(trx, {
-               accountId: accountIdNumber,
-               userId: effectiveUserId,
-               startDate: normalizedEntries[0].time_tracker_start_date,
-               endDate: normalizedEntries[0].time_tracker_end_date,
-               entries: normalizedEntries,
-               sourceRows: entryMeta.map(meta => meta.sourceRow)
-            });
+            dedupe = await findTrackerDuplicates(trx, duplicateArgs);
 
-            if (dedupe.identicalUpload) {
+            const refusal = duplicateRefusal(dedupe, metadata);
+            if (refusal) {
                await trx.rollback();
-               const earlier = dedupe.identicalUpload;
-               // The stored file name carries the upload timestamp; created_at is a
-               // tz-less timestamp, so it is returned raw (duplicate_of) rather than
-               // re-formatted into a possibly-shifted local time.
-               const message = `This tracker was already uploaded as "${earlier.timesheet_name}" (${earlier.row_count} identical row${earlier.row_count === 1 ? '' : 's'} for ${metadata.startDate} to ${metadata.endDate}). Nothing was saved. To replace that upload, ask an admin to delete its rows first.`;
-               console.warn(`[${new Date().toISOString()}] Rejected duplicate upload "${decodedOriginalName}" for user ${effectiveUserId}: identical to "${earlier.timesheet_name}".`);
-               return res.status(409).json({ message, errors: [message], duplicate_of: earlier, note: policyNote });
-            }
-
-            if (!dedupe.toInsertIndexes.length) {
-               await trx.rollback();
-               const earlierNames = [...new Set(dedupe.duplicates.map(d => d.duplicate_of.timesheet_name).filter(Boolean))];
-               const message = `All ${dedupe.duplicates.length} row${dedupe.duplicates.length === 1 ? '' : 's'} in this tracker were already uploaded${earlierNames.length ? ` (${earlierNames.map(n => `"${n}"`).join(', ')})` : ''}. Nothing new was saved.`;
-               console.warn(`[${new Date().toISOString()}] Rejected upload "${decodedOriginalName}" for user ${effectiveUserId}: every row already exists.`);
-               return res.status(409).json({
-                  message,
-                  errors: [message],
-                  duplicates_skipped: dedupe.duplicates,
-                  duplicates_skipped_count: dedupe.duplicates.length,
-                  note: policyNote
-               });
+               return refuseDuplicate(refusal);
             }
 
             console.log(`[${new Date().toISOString()}] Validation passed for "${decodedOriginalName}". Saving compressed file to S3 key "${s3Key}".`);
@@ -756,6 +771,7 @@ timeTrackingRouter.post(
          }
 
          return res.status(201).json({
+            ...description,
             message: messageParts.join(' '),
             storedKey: s3Key,
             fileName: storedFileName,

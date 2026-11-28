@@ -188,7 +188,7 @@ const setEnv = vars => {
       });
 };
 
-// ── the tracker (12 lines; the Lunch line is dropped at upload) ──────────────
+// ── the tracker (10 work lines) ──────────────────────────────────────────────
 // expect: { customer: 'alpha'|'beta'|'john'|'internal', job: 'A1'|'A2'|'B1'|'JOHN'|'I1',
 //           billable, quantity, total } | { hold } | 'dropped'
 const REF = RUN.slice(0, 6); // keeps the individual rows unique per run
@@ -203,12 +203,16 @@ const ROWS = [
    { key: 'johnSmith', day: 1, category: 'Phone Call', first: 'John', last: 'Smith', duration: 30, timeRange: '1300-1330', notes: `Answered W-2 withholding question (ref ${REF})`, expect: { customer: 'john', job: 'JOHN', billable: true, quantity: 0.5, total: 37.5 } }, // ceil(30/6)=5 -> 0.5h; 0.5 × 75 = 37.50 (30 is already a 6-min multiple)
    { key: 'alphaConsulting', day: 2, category: 'Client Meeting', company: ALPHA_NAME, duration: 50, timeRange: '0800-0850', notes: 'General consulting call on entity restructuring', expect: { customer: 'alpha', job: 'A2', billable: true, quantity: 0.9, total: 67.5 } }, // ceil(50/6)=ceil(8.333)=9 -> 0.9h; 0.9 × 75 = 67.50
    { key: 'internal', day: 2, category: 'Staff Meeting', company: INTERNAL_NAME, duration: 60, timeRange: '0900-1000', notes: 'Internal staff meeting on workflow', expect: { customer: 'internal', job: 'I1', billable: false, quantity: 1, total: 75 } }, // ceil(60/6)=10 -> 1.0h; 1.0 × 75 = 75.00 (non-billable; hours/value still recorded)
-   { key: 'lunch', day: 2, category: 'Lunch', duration: 30, timeRange: '1200-1230', notes: 'Lunch', expect: 'dropped' },
    { key: 'betaMissingYear', day: 2, category: 'Tax Notice', company: BETA_NAME, duration: 45, timeRange: '1300-1345', notes: `Reviewed the ${YEAR_WITHOUT_JOB} amended return notice`, expect: { hold: 'missing_current_year_job' } }, // held now; applied manually in step (7) at ceil(45/6)=8 -> 0.8h, $60.00 (same as alphaWorkpapers, also 45 min)
-   { key: 'vacation', day: 3, category: 'Vacation', company: ALPHA_NAME, duration: 480, timeRange: '0800-1600', notes: 'Vacation day - approved PTO', expect: { customer: 'alpha', job: 'A2', billable: false, quantity: 8, total: 600 } }, // ceil(480/6)=80 -> 8.0h; 8.0 × 75 = 600.00 (non-billable; already a 6-min multiple)
    { key: 'betaFootnotes', day: 3, category: 'Tax Return Preparation', company: BETA_NAME, duration: 100, timeRange: '0800-0940', notes: 'Drafted corporate return footnotes', expect: { customer: 'beta', job: 'B1', billable: true, quantity: 1.7, total: 127.5 } }, // ceil(100/6)=ceil(16.667)=17 -> 1.7h; 1.7 × 75 = 127.50
    { key: 'alphaEmail', day: 4, category: 'Email', company: ALPHA_NAME, duration: 15, timeRange: '0800-0815', notes: 'Emailed client the corporate return extension confirmation', expect: { customer: 'alpha', job: 'A1', billable: true, quantity: 0.3, total: 22.5 } }, // ceil(15/6)=ceil(2.5)=3 -> 0.3h; 0.3 × 75 = 22.50
    { key: 'ambiguous', day: 4, category: 'Tax Return Preparation', first: 'Pat', last: AMBLER_LAST, duration: 45, timeRange: '0900-0945', notes: `Prepared the household return (ref ${REF})`, expect: { hold: 'ambiguous_customer_match' } }
+];
+// Personal time is refused at upload (Trello #49): a tracker containing these is
+// rejected whole, with each row listed, and nothing is saved (step 3a).
+const PERSONAL_ROWS = [
+   { key: 'lunch', day: 2, category: 'Lunch', duration: 30, timeRange: '1200-1230', notes: 'Lunch' },
+   { key: 'vacation', day: 3, category: 'Vacation', company: ALPHA_NAME, duration: 480, timeRange: '0800-1600', notes: 'Vacation day - approved PTO' }
 ];
 // Added by the cumulative re-upload in step (4).
 const NEW_ROW = { key: 'betaCopy', day: 4, category: 'Email', company: BETA_NAME, duration: 25, timeRange: '1000-1025', notes: 'Sent the signed corporate return copy to the controller', expect: { customer: 'beta', job: 'B1', billable: true, quantity: 0.5, total: 37.5 } }; // ceil(25/6)=ceil(4.167)=5 -> 0.5h; 0.5 × 75 = 37.50
@@ -231,7 +235,7 @@ const ALL_INGESTED = [...INSERTED_ROWS, NEW_ROW];
 // Hand-computed statement figures (the product is never consulted for these).
 // Job A1: alphaWorkpapers 60.00 + alphaFinalize 262.50 + alphaEmail 22.50.
 const ALPHA_A1_TOTAL = 60 + 262.5 + 22.5; // 345.00
-const ALPHA_A2_TOTAL = 67.5; // alphaConsulting only; + 600.00 vacation, NOT billable
+const ALPHA_A2_TOTAL = 67.5; // alphaConsulting only
 const ALPHA_TOTAL = ALPHA_A1_TOTAL + ALPHA_A2_TOTAL; // 412.50
 // Job B1: betaCall 30.00 + betaFootnotes 127.50 + betaCopy (cumulative re-upload) 37.50.
 const BETA_B1_TOTAL = 30 + 127.5 + 37.5; // 195.00 (held 45-min row excluded)
@@ -541,7 +545,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
          expect(categories).to.include.members(['Tax Return Preparation', 'Phone Call', 'Email', 'Client Meeting', 'Staff Meeting', 'Tax Notice', 'Lunch']);
       });
 
-      it('(2) a dummy tracker for Eliza Smith is filled INTO that downloaded workbook (quarter-hour and odd durations, 12 lines over one week)', () => {
+      it('(2) a dummy tracker for Eliza Smith is filled INTO that downloaded workbook (quarter-hour and odd durations, 10 lines over one week)', () => {
          trackerBuffer = buildTracker(ROWS.map(toBuilderRow));
          const readBack = readTrackerRows(trackerBuffer);
          expect(readBack.employeeName).to.equal('Eliza Smith');
@@ -556,7 +560,21 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
 
    // ─────────────────────────────────────────────────────────────────────────
    describe('POST /time-tracking/upload/:accountID/:userID', () => {
-      it('(3) admin upload on behalf of Eliza (?ownerUserID) -> 201; every non-lunch line lands in timesheet_entries (duration = minutes) and the gzip copy in S3', async () => {
+      it('(3a) a tracker that still has Lunch and Vacation lines is refused whole (400): each personal row is listed, nothing is saved', async () => {
+         const entriesBefore = Number((await entriesFor(ELIZA).count({ n: '*' }).first()).n);
+         const s3Before = (await listObjects(PROCESSED_PREFIX_ELIZA)).length;
+         const res = await upload('admin', ADMIN, buildTracker([...ROWS, ...PERSONAL_ROWS].map(toBuilderRow)), { owner: ELIZA });
+         expect(res.status, JSON.stringify(res.body).slice(0, 400)).to.equal(400);
+         expect(res.body.lineFeedback.map(f => [f.row, f.problem, f.phrase])).to.deep.equal([
+            [6 + ROWS.length, 'non_work', 'lunch'],
+            [7 + ROWS.length, 'non_work', 'vacation']
+         ]);
+         expect(res.body.errors).to.have.lengthOf(2);
+         expect(Number((await entriesFor(ELIZA).count({ n: '*' }).first()).n)).to.equal(entriesBefore);
+         expect((await listObjects(PROCESSED_PREFIX_ELIZA)).length).to.equal(s3Before);
+      });
+
+      it('(3) admin upload on behalf of Eliza (?ownerUserID) -> 201; every line lands in timesheet_entries (duration = minutes) and the gzip copy in S3', async () => {
          const s3Before = (await listObjects(PROCESSED_PREFIX_ELIZA)).length;
          const res = await upload('admin', ADMIN, trackerBuffer, { owner: ELIZA });
          expect(res.status, JSON.stringify(res.body).slice(0, 400)).to.equal(201);
@@ -564,10 +582,10 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
          firstUpload = res.body;
 
          expect(firstUpload.message).to.match(/^Time tracker validated and uploaded successfully\./);
-         expect(firstUpload.inserted_count).to.equal(INSERTED_ROWS.length); // Lunch line dropped
+         expect(firstUpload.inserted_count).to.equal(INSERTED_ROWS.length);
          expect(firstUpload.duplicates_skipped).to.deep.equal([]);
-         expect(firstUpload.non_billable_rows).to.deep.equal([{ row: sheetRowOf('vacation'), reason: 'category:vacation' }]);
-         expect(firstUpload.message).to.include('1 row looks like non-work time');
+         expect(firstUpload.non_billable_rows).to.deep.equal([]);
+         expect(firstUpload.message).not.to.include('non-work time');
          expect(firstUpload.fileName).to.match(/^Smith_Eliza_.*\.xlsx$/);
          expect(firstUpload.storedKey).to.equal(`${PROCESSED_PREFIX_ELIZA}${firstUpload.fileName}.gz`);
          expect(firstUpload.metadata).to.include({
@@ -640,7 +658,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
          expect(cumulativeUpload.duplicates_skipped_count).to.equal(INSERTED_ROWS.length);
          expect(cumulativeUpload.duplicates_skipped.map(d => d.row)).to.deep.equal(INSERTED_ROWS.map(r => sheetRowOf(r.key)));
          cumulativeUpload.duplicates_skipped.forEach(d => expect(d.duplicate_of.timesheet_name).to.equal(firstUpload.fileName));
-         expect(cumulativeUpload.non_billable_rows, 'the vacation line was a duplicate, not re-inserted').to.deep.equal([]);
+         expect(cumulativeUpload.non_billable_rows).to.deep.equal([]);
          expect(cumulativeUpload.message).to.include(`${INSERTED_ROWS.length} rows were already uploaded earlier and were skipped as duplicates.`);
 
          const newRows = await entriesFor(ELIZA, { timesheet_name: cumulativeUpload.fileName });
@@ -655,15 +673,16 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
 
    // ─────────────────────────────────────────────────────────────────────────
    describe('processEntries — auto-ingest orchestrator (src/endpoints/timesheets/auto-ingest-orchestrator.js)', () => {
-      it('(5) stubbed classifier: 10 lines auto-inserted, the missing-year and ambiguous lines HELD; every transaction = ceil(min/6)/10 h (6-min increments, rounded UP) × $75', async () => {
+      it('(5) stubbed classifier: 9 lines auto-inserted, the missing-year and ambiguous lines HELD; every transaction = ceil(min/6)/10 h (6-min increments, rounded UP) × $75', async () => {
          const entryIds = ALL_INGESTED.map(r => entryIdByKey[r.key]);
          const johnChildJobs = () => db('customer_jobs').where({ account_id: A, parent_job_id: JOHN_SMITH_JOB }).pluck('customer_job_id');
          const childJobsBefore = await johnChildJobs();
          orchestratorResult = await processEntries({ db, accountId: A, userId: ADMIN, entryIds });
          created.sharedChildJobs.push(...(await johnChildJobs()).filter(id => !childJobsBefore.includes(id)));
          expect(created.sharedChildJobs.length, 'a rolling child row on the shared John Smith job').to.be.at.least(1);
-         expect(orchestratorResult).to.include({ processed: ALL_INGESTED.length, autoInserted: 10, held: 2, skipped: 0 });
-         expect(aws.categoryPrompts().length, 'one categorization call per matched line').to.equal(10 + 1); // + the missing-year line (it matches Beta before it is held)
+         const autoInserted = ALL_INGESTED.filter(r => !r.expect.hold).length; // 9: 8 tracker work lines + the re-upload's new line
+         expect(orchestratorResult).to.include({ processed: ALL_INGESTED.length, autoInserted, held: 2, skipped: 0 });
+         expect(aws.categoryPrompts().length, 'one categorization call per matched line').to.equal(autoInserted + 1); // + the missing-year line (it matches Beta before it is held)
          expect(aws.customerMatchPrompts().map(p => p.text.split('\n')[0]), 'exact / canonical / needs_review never reach the LLM tiebreak').to.deep.equal([]);
 
          const customerIdOf = { alpha: customers.alpha.customer_id, beta: customers.beta.customer_id, internal: customers.internal.customer_id, john: JOHN_SMITH };
@@ -788,7 +807,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
          expect(finalizeBody.invoicesWithDetail).to.have.lengthOf(2);
 
          const expected = {
-            [customers.alpha.customer_id]: { total: ALPHA_TOTAL, lines: 5, jobs: { [jobs.A1]: ALPHA_A1_TOTAL, [jobs.A2]: ALPHA_A2_TOTAL } },
+            [customers.alpha.customer_id]: { total: ALPHA_TOTAL, lines: 4, jobs: { [jobs.A1]: ALPHA_A1_TOTAL, [jobs.A2]: ALPHA_A2_TOTAL } },
             [customers.beta.customer_id]: { total: BETA_TOTAL, lines: 3, jobs: { [jobs.B1]: BETA_B1_TOTAL } }
          };
          for (const detail of finalizeBody.invoicesWithDetail) {
@@ -844,7 +863,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
                customer: customers.alpha,
                lines: [`${jobs.A1} ${YEAR_JOB_DESCRIPTION} ${fmt(ALPHA_A1_TOTAL)}`, `${jobs.A2} General Consulting ${fmt(ALPHA_A2_TOTAL)}`],
                total: ALPHA_TOTAL,
-               // the 8h vacation line ($600.00) is non-billable: listed nowhere as a charge
+               // the refused 8h vacation line ($600.00) never reached the statement
                absent: ['600.00', fmt(ALPHA_TOTAL + 600), fmt(ALPHA_A2_TOTAL + 600)]
             },
             {

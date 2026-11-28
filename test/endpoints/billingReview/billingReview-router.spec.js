@@ -67,6 +67,21 @@ const ledgerDb = (invoiceOverrides = {}) =>
    });
 
 describe('billingReview-router', () => {
+   it('refuses an invalid create-and-post job type without changing the entry', async () => {
+      const db = buildStubDb({ timesheet_entries: [{ timesheet_entry_id: 21, account_id: ACCOUNT, is_processed: false }] });
+      const flag = process.env.TIME_TRACKER_AI_FEATURE_FLAG;
+      process.env.TIME_TRACKER_AI_FEATURE_FLAG = 'on';
+      try {
+         const res = await supertest(makeApp(db)).post(`/billing-review/create-job-and-post/21/${ACCOUNT}/7`).send({ jobTypeId: -2 });
+         expect(res.status).to.equal(400);
+         expect(res.body).to.deep.equal({ status: 400, message: 'Choose a valid entry and job type.' });
+         expect(db._calls.queries).to.have.length(0);
+      } finally {
+         if (flag == null) delete process.env.TIME_TRACKER_AI_FEATURE_FLAG;
+         else process.env.TIME_TRACKER_AI_FEATURE_FLAG = flag;
+      }
+   });
+
    describe('PUT /transaction/:transactionID (cascade edit)', () => {
       const put = (db, body) => supertest(makeApp(db)).put(`/billing-review/transaction/1/${ACCOUNT}/7`).send(body);
 

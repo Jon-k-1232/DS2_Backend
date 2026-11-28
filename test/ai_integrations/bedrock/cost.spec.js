@@ -11,8 +11,8 @@ describe('bedrock cost', () => {
       expect(result).to.equal(18);
    });
 
-   it('returns 0 for an unknown model', () => {
-      expect(estimateCost('claude-unknown-9000', 100, 100)).to.equal(0);
+   it('returns null for an unknown model', () => {
+      expect(estimateCost('claude-unknown-9000', 100, 100)).to.equal(null);
    });
 
    it('handles zero token counts', () => {
