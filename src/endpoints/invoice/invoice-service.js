@@ -19,6 +19,12 @@ const applyLastBillGate = (query, createdAtColumn, marker) => {
       }
       return query.andWhere(createdAtColumn, '>', marker.created_at);
    }
+   // A marker row without a creation time (Postgres sorts it first among same-day
+   // statements) uses the legacy statement-date gate, exactly as Account audit does
+   // (makeStatementGate); never bind the marker object itself as a timestamp.
+   if (typeof marker === 'object' && !(marker instanceof Date)) {
+      return marker.invoice_date ? query.andWhere(createdAtColumn, '>=', marker.invoice_date) : query;
+   }
    return query.andWhere(createdAtColumn, '>=', marker);
 };
 
@@ -268,7 +274,7 @@ const invoiceService = {
    // Non-billable transactions are still ignored downstream by
    // groupAndTotalTransactions (filters on is_transaction_billable), so this
    // change cannot cause non-billable work to start charging.
-   async getTransactionsByCustomerID(db, accountID, customerIDs, lastBillDateLookup, { billingDate = billingDateToday() } = {}) {
+   async getTransactionsByCustomerID(db, accountID, customerIDs, lastBillDateLookup, options = {}) {
       // IMPORTANT column ordering: customer_transactions.* must come LAST so
       // its customer_id wins the duplicate-column race against customer_jobs.*.
       // Without this, a transaction linked to a job that belongs to a DIFFERENT
@@ -287,7 +293,14 @@ const invoiceService = {
          .where('customer_transactions.account_id', accountID)
          .whereIn('customer_transactions.customer_id', customerIDs)
          .whereNull('customer_transactions.customer_invoice_id')
-         .where('customer_transactions.transaction_date', '<=', billingDate);
+         .modify(require('./workPeriod').restrictWork, db, 'customer_transactions', {
+            workThroughDate: options.billingDate || billingDateToday(), ...options
+         })
+         .modify(query => {
+            if (options.freezeHashes) query.select(db.raw(
+               'md5(to_jsonb(customer_transactions)::text) as work_hash, md5(to_jsonb(occurrence)::text) as occurrence_hash'
+            ));
+         });
 
       return data.reduce((result, transaction) => {
          const { customer_id } = transaction;
@@ -604,13 +617,16 @@ const invoiceService = {
     * snapshot as the pricing reads (billingSnapshot.readBillingSnapshot) and
     * compare under the finalize lock (dataInsertionOrchestrator).
     */
-   async getLedgerFingerprint(db, accountID, customerIDs) {
+   async getLedgerFingerprint(db, accountID, customerIDs, options = {}) {
       if (!customerIDs.length) return {};
       const ids = customerIDs.map(Number);
       const q = async (table, idColumn, extraWhere) => {
+         const rowData = table === 'customer_transactions' && options.workThroughDate
+            ? "to_jsonb(ledger)::text || COALESCE((SELECT to_jsonb(o)::text FROM recurring_charge_occurrences o WHERE o.transaction_id=ledger.transaction_id), '')"
+            : 'to_jsonb(ledger)::text';
          const query = db({ ledger: table })
             .select('ledger.customer_id')
-            .select(db.raw("count(*)::text || ':' || md5(string_agg(to_jsonb(ledger)::text, '|' ORDER BY ??)) AS fp", [`ledger.${idColumn}`]))
+            .select(db.raw(`count(*)::text || ':' || md5(string_agg(${rowData}, '|' ORDER BY ??)) AS fp`, [`ledger.${idColumn}`]))
             .where('ledger.account_id', accountID)
             .whereIn('ledger.customer_id', ids)
             .groupBy('ledger.customer_id');
@@ -622,7 +638,10 @@ const invoiceService = {
          q('customer_payments', 'payment_id'),
          q('customer_writeoffs', 'writeoff_id'),
          q('customer_invoices', 'customer_invoice_id'),
-         q('customer_transactions', 'transaction_id', query => query.whereNull('ledger.customer_invoice_id')),
+         q('customer_transactions', 'transaction_id', query => {
+            query.whereNull('ledger.customer_invoice_id');
+            if (options.workThroughDate) require('./workPeriod').restrictWork(query, db, 'ledger', options);
+         }),
          q('customer_retainers_and_prepayments', 'retainer_id'),
          q('retainer_events', 'event_id'),
          q('payment_receipts', 'receipt_id'),
@@ -662,4 +681,5 @@ const invoiceService = {
    }
 };
 
+invoiceService.applyLastBillGate = applyLastBillGate;
 module.exports = invoiceService;

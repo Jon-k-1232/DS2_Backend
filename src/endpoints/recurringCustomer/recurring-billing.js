@@ -148,12 +148,13 @@ async function prepare(db, args) {
 async function prepareForFinalize(db, args) {
   return ctx.unscoped(() => db.transaction(async trx => {
     await lockAccount(trx, args.accountId, args.actorId, 'Prepare due recurring charges before invoice review');
+    await require('../invoice/statementDrafts/guards').assertNoOpen(trx, args.accountId, args.body.entityId, args.body.customerIds);
     return prepareInside(trx, { ...args, source: 'finalize' });
   }));
 }
-async function assertReady(trx, accountId, query) {
+async function assertReady(trx, accountId, query, message = 'Recurring plans changed or require catch-up. Refresh Create Invoice before finalizing.') {
   const result = await readDue(trx, accountId, query);
-  if (result.plans.some(p => p.catchUpRequired || p.blockedReason && p.is_recurring_customer_active)) throw ruleError('Recurring plans changed or require catch-up. Refresh Create Invoice before finalizing.', 409);
+  if (result.plans.some(p => p.catchUpRequired || p.blockedReason && p.is_recurring_customer_active)) throw ruleError(message, 409);
 }
 async function catchUp(db, args) {
   const why = reason(args.body.reason), expected = id(args.body.expectedVersion);
@@ -199,9 +200,12 @@ async function changeOccurrence(db, args, skip = false) {
     return { occurrence: updated, message: skip ? 'Period skipped. It will not be generated again.' : 'Recurring charge updated.' };
   }));
 }
-async function markIssued(trx, transactionIds, invoiceId) {
-  if (!transactionIds.length) return;
-  const rows = await trx('recurring_charge_occurrences').whereIn('transaction_id', transactionIds).where({ state: 'generated' });
+async function markIssued(trx, transactionIds, invoiceId, occurrenceIds) {
+  if (!transactionIds.length && !occurrenceIds?.length) return;
+  const query = trx('recurring_charge_occurrences').whereIn('transaction_id', transactionIds).where({ state: 'generated' });
+  if (occurrenceIds) query.whereIn('occurrence_id', occurrenceIds);
+  const rows = await query;
+  if (occurrenceIds && rows.length !== occurrenceIds.length) throw ruleError('Frozen recurring selection changed.', 409);
   if (!rows.length) return;
   await trx.raw("SELECT set_config('app.recurring_write','on',true)");
   for (const o of rows) { await trx('recurring_charge_occurrences').where({ occurrence_id: o.occurrence_id }).update({ state: 'issued', version: o.version + 1 }); await event(trx, o, 'issued', 'Finalize recurring charge on sent and locked statement', { invoiceId }); }

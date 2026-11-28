@@ -192,6 +192,12 @@ const pickCurrentChainTarget = (targets, requestedInvoice, zeroRemainingMessage)
    return { target, remapped: true };
 };
 
+const getStoredPayment = async (db, accountId, paymentId) => {
+   const [row] = await paymentsService.getSinglePayment(db, paymentId, accountId);
+   if (!row) throw ruleError('No matching payment record found.', 404);
+   return row;
+};
+
 /**
  * Check if the payment has been billed. Everything is derived from STORED
  * rows: the payment's own customer (never the client-sent customer_id, which
@@ -204,11 +210,8 @@ const pickCurrentChainTarget = (targets, requestedInvoice, zeroRemainingMessage)
  * retainer-funded payment's draw is resolved by the mutation that needs it
  * (loadRetainerDrawForMutation) — exactly, never by closest timestamp.
  */
-const checkIfPaymentIsAttachedToInvoice = async (db, paymentTableFields) => {
-   const { payment_id, account_id } = paymentTableFields;
-
-   const [paymentRecord] = await paymentsService.getSinglePayment(db, payment_id, account_id);
-   if (!paymentRecord) throw ruleError('No matching payment record found.', 404);
+const checkIfPaymentIsAttachedToInvoice = async (db, { payment_id, account_id }, storedPayment) => {
+   const paymentRecord = storedPayment || await getStoredPayment(db, account_id, payment_id);
    await require('../invoice/sentInvoiceLocks').assertUnlocked(db, account_id, PAYMENTS, paymentRecord.payment_id);
 
    const paymentInvoiceRecord = paymentRecord.customer_invoice_id ? await getInvoiceRow(db, account_id, paymentRecord.customer_invoice_id) : undefined;
@@ -810,12 +813,17 @@ const clearReversalMarker = async (trx, accountId, reversalRecord) => {
  * cancelled. Every refusal is decided before the first write. One
  * transaction, under the customer's ledger lock.
  */
-const deletePaymentCore = (db, { accountId, paymentId }) =>
+const deletePaymentCore = (db, { accountId, paymentId, allowReversal = false }) =>
    withTransaction(db, async trx => {
-      await require('./compatibility-subledger').protect(trx,accountId,paymentId);
       await lockCustomerLedgerForRow(trx, accountId, PAYMENTS, 'payment_id', paymentId, 'No matching payment record found.');
-      const { paymentRecord, paymentInvoiceRecord, newestParent } = await checkIfPaymentIsAttachedToInvoice(trx, { payment_id: Number(paymentId), account_id: Number(accountId) });
+      const paymentRecord = await getStoredPayment(trx, accountId, paymentId);
       const isReversal = Number(paymentRecord.payment_amount) > 0;
+      if (!allowReversal && (isReversal || /\[reversal of payment #\d+\]/.test(paymentRecord.note))) {
+         throw ruleError('Unauthorized', 403);
+      }
+
+      await require('./compatibility-subledger').protect(trx,accountId,paymentId);
+      const { paymentInvoiceRecord, newestParent } = await checkIfPaymentIsAttachedToInvoice(trx, { payment_id: paymentId, account_id: accountId }, paymentRecord);
 
       if (paymentInvoiceRecord && Number(paymentInvoiceRecord.customer_id) !== Number(paymentRecord.customer_id)) {
          throw ruleError(`Payment #${paymentRecord.payment_id} is linked to invoice ${paymentInvoiceRecord.invoice_number} of a different customer. Contact an administrator to correct the link.`);
@@ -893,19 +901,33 @@ const updatePaymentCore = (db, { accountId, paymentFields }) =>
       await require('./compatibility-subledger').protect(trx,accountId,paymentId);
       await lockCustomerLedgerForRow(trx, accountId, PAYMENTS, 'payment_id', paymentId, 'No matching payment record found.');
 
-      // If payment is invoiced, do not allow update
-      const { paymentRecord, paymentInvoiceRecord, newestParent } = await checkIfPaymentIsAttachedToInvoice(trx, { payment_id: paymentId, account_id: Number(accountId) });
+      const paymentRecord = await getStoredPayment(trx, accountId, paymentId);
+      const newAmount = round2(Math.abs(Number(paymentFields.payment_amount)));
+      if (!(newAmount > 0)) throw ruleError('Payment amount must be greater than $0.00.', 400);
+      const amountDelta = round2(newAmount - Math.abs(Number(paymentRecord.payment_amount)));
+      const invoiceChanged = paymentFields.customer_invoice_id && Number(paymentFields.customer_invoice_id) !== Number(paymentRecord.customer_invoice_id);
+      const customerChanged = Number.isInteger(paymentFields.customer_id) && paymentFields.customer_id > 0 && paymentFields.customer_id !== Number(paymentRecord.customer_id);
+      const jobChanged = paymentFields.customer_job_id !== undefined && Number(paymentFields.customer_job_id) !== Number(paymentRecord.customer_job_id);
+      const date = paymentFields.payment_date;
+      const validDate = date && dayjs(date).isValid();
+      // PostgreSQL DATE uses the submitted calendar day, including for ISO strings with an offset.
+      const dateChanged = validDate && !dayjs(typeof date === 'string' ? date.split('T')[0] : date).isSame(paymentRecord.payment_date, 'day');
+      if (Number(paymentRecord.payment_amount) < 0 && (amountDelta !== 0 || invoiceChanged || customerChanged || jobChanged || dateChanged)
+         && await findOverpaymentPrepayment(trx, accountId, paymentRecord)) {
+         throw ruleError('This payment was split into an invoice payment and a prepayment retainer. Delete it and enter it again.', 409, 'SPLIT_PAYMENT');
+      }
 
+      const { paymentInvoiceRecord, newestParent } = await checkIfPaymentIsAttachedToInvoice(trx, { payment_id: paymentId, account_id: accountId }, paymentRecord);
       if (Number(paymentRecord.payment_amount) >= 0) {
          throw ruleError('Reversal entries cannot be edited. Delete the reversal and re-enter it if the amount or reason was wrong.');
       }
 
       // Reassigning a payment cannot be expressed as a balance edit (two chains /
       // customers / retainers would need correcting) — delete and re-enter.
-      if (paymentFields.customer_invoice_id && paymentRecord.customer_invoice_id && Number(paymentFields.customer_invoice_id) !== Number(paymentRecord.customer_invoice_id)) {
+      if (invoiceChanged && paymentRecord.customer_invoice_id) {
          throw ruleError('Moving a payment to a different invoice is not supported. Delete the payment and re-enter it against the correct invoice.');
       }
-      if (Number.isInteger(paymentFields.customer_id) && paymentFields.customer_id > 0 && paymentFields.customer_id !== Number(paymentRecord.customer_id)) {
+      if (customerChanged) {
          throw ruleError('Moving a payment to a different customer is not supported. Delete the payment and re-enter it for the correct customer.');
       }
       if (paymentFields.retainer_id && Number(paymentFields.retainer_id) !== Number(paymentRecord.retainer_id)) {
@@ -916,10 +938,6 @@ const updatePaymentCore = (db, { accountId, paymentFields }) =>
       }
 
       await assertPaymentJobOwner(trx, accountId, paymentRecord.customer_id, paymentFields.customer_job_id);
-
-      const newAmount = round2(Math.abs(Number(paymentFields.payment_amount)));
-      if (!(newAmount > 0)) throw ruleError('Payment amount must be greater than $0.00.', 400);
-      const amountDelta = round2(newAmount - Math.abs(Number(paymentRecord.payment_amount)));
 
       if (amountDelta !== 0) {
          await assertNotReversed(trx, accountId, paymentRecord, 'edit');
@@ -984,7 +1002,7 @@ const updatePaymentCore = (db, { accountId, paymentFields }) =>
          customer_job_id: paymentFields.customer_job_id,
          note: paymentFields.note === undefined ? undefined : preserveSystemMarkers(paymentRecord.note, paymentFields.note)
       };
-      if (paymentFields.payment_date && dayjs(paymentFields.payment_date).isValid()) patch.payment_date = paymentFields.payment_date;
+      if (validDate) patch.payment_date = date;
       await trx(PAYMENTS).where({ account_id: Number(accountId), payment_id: paymentId }).update(patch);
       await require('./compatibility-subledger').sync(trx,'payment',{...paymentRecord,...Object.fromEntries(Object.entries(patch).filter(([,value])=>value!==undefined))});
 

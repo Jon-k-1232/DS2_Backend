@@ -7,7 +7,8 @@ const invoiceService = require('../invoice-service');
  * @param {*} accountID
  * @returns
  */
-const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, { billingDate } = {}) => {
+const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, options = {}) => {
+   const { billingDate } = options;
    try {
       const customerIDs = Object.keys(invoicesToCreateMap);
       const entity = await require('../../billingEntities/invoice-entity').selected(db, accountID);
@@ -26,7 +27,7 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, { bill
          invoiceService.getLastInvoiceNumber(db, accountID, { year: billingYear, prefix:entity?.invoice_prefix || 'INV' }),
          invoiceService.getAccountPayToInfo(db, accountID),
          invoiceService.getCustomerInformation(db, accountID, customerIDs),
-         invoiceService.getTransactionsByCustomerID(db, accountID, customerIDs, lastInvoiceDateByCustomerID, { billingDate }),
+         invoiceService.getTransactionsByCustomerID(db, accountID, customerIDs, lastInvoiceDateByCustomerID, options),
          invoiceService.getPaymentsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID),
          invoiceService.getWriteOffsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID),
          invoiceService.getRetainersByCustomerID(db, accountID, customerIDs, lastInvoiceDateByCustomerID),
@@ -38,6 +39,7 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, { bill
          ? await require('./statementExtras').read(db,{accountId:Number(accountID),entityId:entity.billing_entity_id,customerIds:customerIDs.map(Number)},lastInvoiceMarkerByCustomerID,billingDate)
          : {customerCreditLots:{},customerCorrections:{},customerReceipts:{}};
       return {
+         ...(options.workThroughDate && { workThroughDate: options.workThroughDate }),
          customerReceipts,
          customerCorrections,
          customerCreditLots,
@@ -61,4 +63,13 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, { bill
    }
 };
 
-module.exports = { fetchInitialQueryItems };
+// Resolve display dates for the exact parents used by the payment/write-off gates.
+async function fetchStatementInputs(db, selected, accountID, options) {
+   const invoiceQueryData = await fetchInitialQueryItems(db, selected, accountID, options);
+   const ids = Object.values(invoiceQueryData.lastInvoiceMarkerByCustomerID).map(m => m.customer_invoice_id);
+   const rows = ids.length ? await db('customer_invoices').select('customer_id', 'end_date')
+      .where({ account_id: accountID }).whereIn('customer_invoice_id', ids) : [];
+   return { invoiceQueryData, lastWorkThrough: Object.fromEntries(rows.map(r => [r.customer_id, r.end_date])) };
+}
+
+module.exports = { fetchInitialQueryItems, fetchStatementInputs };

@@ -5,6 +5,7 @@ const {cents,dollars,day,today,cutoffs}=values;
 const {ruleError,ledgerNow}=require('./ledger-helpers');
 const context=require('../billingEntities/entity-context');
 const {sha}=require('../billingEntities/entities-service');
+const {unresolvedReceiptIds}=require('./receipt-exceptions');
 const base=s=>({account_id:s.accountId,customer_id:s.customerId,billing_entity_id:s.entityId});
 async function creditLotsMany(trx,{accountId,entityId,customerIds},options={}){
  const {asOf,recordedThrough}=await values.databaseCutoffs(trx,options);
@@ -12,15 +13,14 @@ async function creditLotsMany(trx,{accountId,entityId,customerIds},options={}){
  const lots=await query('client_credit_lots').orderBy(['effective_date','credit_id']);
  const events=await query('client_credit_events'),deltas=new Map();
  for(const e of events)deltas.set(e.credit_id,(deltas.get(e.credit_id)||0)+cents(e.amount)*e.direction);
+ const blocked=await unresolvedReceiptIds(trx,accountId,lots.map(l=>l.origin_receipt_id),recordedThrough);
  const result=Object.fromEntries(customerIds.map(id=>[id,[]]));
- for(const l of lots)result[l.customer_id].push({...l,availableCents:cents(l.amount)+(deltas.get(l.credit_id)||0)});
+ for(const l of lots)result[l.customer_id].push({...l,receiptBlocked:blocked.has(l.origin_receipt_id),availableCents:cents(l.amount)+(deltas.get(l.credit_id)||0)});
  return result;
 }
 async function creditLots(trx,scope,options={}){
- const {asOf,recordedThrough}=await values.databaseCutoffs(trx,options);
- const lots=await trx('client_credit_lots').where(base(scope)).where('effective_date','<=',asOf).where('created_at','<=',recordedThrough).orderBy(['effective_date','credit_id']);
- const events=await trx('client_credit_events').where(base(scope)).where('effective_date','<=',asOf).where('created_at','<=',recordedThrough);
- return lots.map(l=>({...l,availableCents:cents(l.amount)+events.filter(e=>e.credit_id===l.credit_id).reduce((n,e)=>n+cents(e.amount)*e.direction,0)}));
+ const lots=await creditLotsMany(trx,{...scope,customerIds:[scope.customerId]},options);
+ return lots[scope.customerId];
 }
 async function read(trx,scope,options={}){
  const cutoff=await values.databaseCutoffs(trx,options),where=base(scope);

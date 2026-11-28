@@ -1122,7 +1122,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
          expect((await paymentRow(payment.payment_id)).note).to.match(/^paid by check \[reversed \d{4}-\d{2}-\d{2}: NSF \[R01\] returned\]$/);
          const reversal = await db('customer_payments').where({ account_id: A, customer_id: cust.customerId }).andWhere('payment_amount', '>', 0).first();
 
-         const { message } = await deletePaymentCore(db, { accountId: A, paymentId: reversal.payment_id });
+         const { message } = await deletePaymentCore(db, { accountId: A, paymentId: reversal.payment_id, allowReversal: true });
          expect(message).to.equal('Successfully deleted payment.');
          expect((await paymentRow(payment.payment_id)).note).to.equal('paid by check');
          const parentNow = await invoiceRow(parent.customer_invoice_id);
@@ -1385,7 +1385,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
          await db(RET).where({ retainer_id: prepaymentRetainer.retainer_id }).update({ note: cancelled.note });
 
          // Deleting the reversal restores the debt picture AND the prepayment, exactly.
-         const deleted = await deletePaymentCore(db, { accountId: A, paymentId: reversal.payment_id });
+         const deleted = await deletePaymentCore(db, { accountId: A, paymentId: reversal.payment_id, allowReversal: true });
          expect(deleted.message).to.equal('Successfully deleted payment.');
          expect(deleted.restoredPrepayment.retainer_id).to.equal(prepaymentRetainer.retainer_id);
          expect(await retainerRow(prepaymentRetainer.retainer_id), 'prepayment round-trips exactly').to.deep.equal(bankedBefore);
@@ -1396,7 +1396,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
          // …and the split is whole again: it can be reversed again, or deleted with its prepayment.
          await reverse(db, { accountId: A, userId: U, paymentId: payment.payment_id, reason: 'NSF again' });
          expect(num((await retainerRow(prepaymentRetainer.retainer_id)).current_amount)).to.equal(0);
-         await deletePaymentCore(db, { accountId: A, paymentId: (await reversalOf(cust)).payment_id });
+         await deletePaymentCore(db, { accountId: A, paymentId: (await reversalOf(cust)).payment_id, allowReversal: true });
          const { message } = await deletePaymentCore(db, { accountId: A, paymentId: payment.payment_id });
          expect(message).to.equal('Successfully deleted payment. Also removed the $50.00 prepayment retainer banked from its overpayment.');
          expect(await retainerRow(prepaymentRetainer.retainer_id)).to.equal(undefined);
@@ -1435,7 +1435,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
 
          await reverse(db, { accountId: A, userId: U, paymentId: payment.payment_id, reason: 'NSF' });
          expect(num((await retainerRow(prepaymentRetainer.retainer_id)).current_amount)).to.equal(0);
-         await deletePaymentCore(db, { accountId: A, paymentId: (await reversalOf(cust)).payment_id });
+         await deletePaymentCore(db, { accountId: A, paymentId: (await reversalOf(cust)).payment_id, allowReversal: true });
          expect(await retainerRow(prepaymentRetainer.retainer_id)).to.deep.equal(bankedBefore);
       });
 

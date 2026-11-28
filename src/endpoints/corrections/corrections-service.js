@@ -7,6 +7,7 @@ const ctx=require('../billingEntities/entity-context');
 const ledger=require('../payments/receipt-ledger'),v=require('../payments/receipt-values'),receipts=require('../payments/receipts-service');
 const invoices=require('../invoice/invoice-service'),locks=require('../invoice/sentInvoiceLocks');
 const {sha}=require('../billingEntities/entities-service');
+const {unresolvedReceiptIds}=require('../payments/receipt-exceptions');
 const base=ledger.base;
 const TABLES={memos:['credit_memos','memo_id'],refunds:['client_refunds','refund_id'],reversals:['credit_memo_reversals','reversal_id']};
 async function source(db,accountId,invoiceId){
@@ -31,7 +32,7 @@ async function usable(trx,p){
  if(p.voided)throw ruleError('This invoice is already void. Open its replacement.',409);
  if(await trx('invoice_exceptions').where({account_id:p.scope.accountId,invoice_id:p.parent.customer_invoice_id}).whereIn('state',['flagged','reversed']).first())throw ruleError('Resolve the existing bounced-check exception first.',409);
  const receiptIds=new Set((p.state.applications || []).filter(a=>p.obligations.some(o=>o.obligation_id===a.obligation_id)).map(a=>a.receipt_id || p.state.credits.find(c=>c.credit_id===a.credit_id)?.origin_receipt_id).filter(Boolean));
- for(const receiptId of receiptIds){const events=await trx('receipt_events').where({account_id:p.scope.accountId,receipt_id:receiptId});if(events.some(e=>e.kind==='exception_flagged') && !events.some(e=>e.kind.startsWith('resolved_')))throw ruleError('Resolve the receipt bounced-check exception before correcting this invoice.',409);}
+ if((await unresolvedReceiptIds(trx,p.scope.accountId,receiptIds)).size)throw ruleError('Resolve the receipt bounced-check exception before correcting this invoice.',409);
  if(!p.state.derived)throw ruleError('Derive and reconcile the original obligations before correcting this legacy invoice.',409);
 }
 async function context(db,args){
@@ -53,6 +54,7 @@ async function nextId(trx,table,column){return Number((await trx.raw('SELECT nex
 // Change the current carrier without pretending a correction is cash or a write-off.
 async function post(trx,scope,amount,actorId,why,kind,sourceId,date,targetId){
  if(!amount)return null;
+ require('../../utils/integrityHook').noteFinancialWrite(trx,scope.accountId,scope.customerId); // domino guard: queued only after commit
  const core=require('../payments/payment-logic'),targets=await core.getCurrentChainTargets(trx,scope.accountId,scope.customerId);
  const target=targets.find(t=>t.parent.customer_invoice_id===targetId) || targets[0];
  if(!target)throw ruleError('No current statement carries this correction.',409);
@@ -132,7 +134,7 @@ async function refund(db,args){
  return receipts.write(db,args,`credit_refund/${credit.credit_id}`,scope,async trx=>{
   const state=await ledger.read(trx,scope);receipts.fingerprint(body,state);const lot=state.credits.find(c=>c.credit_id===credit.credit_id);
   if(!lot || amount>lot.availableCents)throw ruleError('Refund exceeds available client credit.',409);
-  if(lot.origin_receipt_id){const events=await trx('receipt_events').where({account_id:accountId,receipt_id:lot.origin_receipt_id});if(events.some(e=>e.kind==='exception_flagged') && !events.some(e=>e.kind.startsWith('resolved_')))throw ruleError('Resolve the bounced-check exception before returning its credit.',409);}
+  if(lot.receiptBlocked)throw ruleError('Resolve the bounced-check exception before returning its credit.',409);
   if(date<v.day(lot.effective_date))throw ruleError('Refund cannot precede the source credit.',400);
   const rid=await nextId(trx,'client_refunds','refund_id');
   const artifact=await document(trx,scope,{title:'Money returned to client',number:`RF-${rid}`,amount:amount/100,date,why,details:[`Credit #${lot.credit_id}; ${method}; ${reference || ''}`,`Available credit after refund: ${v.dollars(lot.availableCents-amount)}`]});

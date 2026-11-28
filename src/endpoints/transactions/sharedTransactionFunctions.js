@@ -1,3 +1,7 @@
+const audit = require('../../utils/auditContext');
+const entityContext = require('../billingEntities/entity-context');
+const { resolveRuleBillability } = require('../billingRules/billingRules-service');
+const { isAdmin } = require('../auth/jwt-auth');
 const internalCustomers = require('../timesheets/internal-customers');
 const { validateTransactionPrice } = require('./transactionPricing');
 const { requireAccountRow } = require('../../utils/relatedAccount');
@@ -587,12 +591,31 @@ const recordCategoryTrainingExample = async (trx, input, created) => {
  * @param {*} sanitizedNewTransaction - camelCase form body (see restoreDataTypesTransactionsTableOnCreate)
  * @returns the created customer_transactions row
  */
-const applyBillabilityPolicy = async (trx, fields) => {
-   if (!fields.is_transaction_billable) return;
-   const customer = await trx('customers').where({ account_id: fields.account_id, customer_id: fields.customer_id }).first();
+const applyBillabilityPolicy = async (trx, fields, overrideReason = fields.billableOverrideReason, { rulesOnly = false } = {}) => {
+   delete fields.billableOverrideReason;
+   if (!fields.is_transaction_billable) return {};
+   const customer = rulesOnly ? { is_billable: true } : await trx('customers').where({ account_id: fields.account_id, customer_id: fields.customer_id }).first();
    if (!customer || customer.is_billable === false || await internalCustomers.isInternalCustomer(trx, fields.account_id, fields.customer_id)) {
       fields.is_transaction_billable = false;
+      return {};
    }
+   const result = await resolveRuleBillability(trx, {
+      accountId: fields.account_id, entityId: entityContext.current() ?? fields.billing_entity_id,
+      workDescriptionId: fields.general_work_description_id, customerJobId: fields.customer_job_id
+   });
+   if (result.billable) return {};
+   const reason = typeof overrideReason === 'string' ? overrideReason.trim() : '';
+   if (reason) {
+      const ctx = audit.storage.getStore();
+      if (!isAdmin(ctx?.request?.user || ctx?.user)) {
+         throw ruleError('Only an admin can bill a non-billable work type.', 403, 'BILLABILITY_OVERRIDE');
+      }
+      if (reason.length > 500 || reason.includes('\0')) throw ruleError('Invalid billability override reason (maximum 500 characters).', 400, 'BILLABILITY_OVERRIDE');
+      await audit.setReason(trx, reason);
+      return {};
+   }
+   fields.is_transaction_billable = false;
+   return { billableBlockedBy: result.reasons };
 };
 
 const workMinutesContext = async (trx, input) => {
@@ -615,17 +638,24 @@ const addNewTransaction = async (db, sanitizedNewTransaction) => {
    const fields = { ...restoreDataTypesTransactionsTableOnCreate(validateTransactionPrice(sanitizedNewTransaction || {})), customer_invoice_id: null };
    if (sanitizedNewTransaction.timesheetEntryID) fields.source_timesheet_entry_id = Number(sanitizedNewTransaction.timesheetEntryID);
 
-   return withTransaction(db, async trx => {
+   return withTransaction(db, trx => audit.isolate(trx, async () => {
       const { account_id, customer_id, customer_job_id, retainer_id } = fields;
       const amount = round2(fields.total_transaction);
 
       await lockTransactionLedger(trx, account_id, customer_id);
-      await applyBillabilityPolicy(trx, fields);
+      const policy = await applyBillabilityPolicy(trx, fields, sanitizedNewTransaction.billableOverrideReason);
 
       if (fields.source_timesheet_entry_id != null) {
          if (!Number.isSafeInteger(fields.source_timesheet_entry_id) || fields.source_timesheet_entry_id < 1) throw ruleError('Select a valid tracker source.',400);
          const source = await trx('public.timesheet_entries').where({account_id,timesheet_entry_id:fields.source_timesheet_entry_id}).forUpdate().first();
          if (!source) throw ruleError('Tracker source was not found.',404);
+         if (policy.billableBlockedBy || source.ai_payload?.billableBlockedBy) {
+            const payload = { ...source.ai_payload };
+            if (policy.billableBlockedBy) payload.billableBlockedBy = policy.billableBlockedBy.map(({ kind, id }) => ({ kind, id }));
+            else delete payload.billableBlockedBy;
+            await trx('public.timesheet_entries').where({ account_id, timesheet_entry_id: source.timesheet_entry_id })
+               .update({ ai_payload: JSON.stringify(payload) });
+         }
          const resolved = await trx.raw("SELECT ds2_effective_entity(?, 'timesheet_entries', ?, ?) AS entity, ds2_entity_match(?, ?) AS matches, COALESCE(?::integer, (SELECT CASE WHEN count(*)=1 THEN min(user_id) END FROM public.users WHERE account_id=? AND lower(btrim(display_name))=lower(btrim(?)))) AS staff_id",[account_id,source.timesheet_entry_id,source.billing_entity_id,account_id,source.entity || '',source.matched_user_id,account_id,source.employee_name || '']);
          // A held tracker can acquire an exact alias after upload. Use the same
          // unique resolution as ingestion, while legacy ledger scope still wins.
@@ -658,8 +688,8 @@ const addNewTransaction = async (db, sanitizedNewTransaction) => {
       }
 
       await recordCategoryTrainingExample(trx, sanitizedNewTransaction, created);
-      return created;
-   });
+      return { ...created, ...policy };
+   }));
 };
 
 /**
@@ -678,17 +708,19 @@ const addNewTransaction = async (db, sanitizedNewTransaction) => {
  *    created_by_user_id, which restoreDataTypesTransactionsTableOnUpdate omits
  *    entirely so an edit can never overwrite the original creator.
  */
-const updateTransactionCore = async (db, { accountId, transaction, actorId }) => {
-   const fields = { ...restoreDataTypesTransactionsTableOnUpdate(validateTransactionPrice(transaction || {})), account_id: Number(accountId) };
+const updateTransactionCore = async (db, { accountId, transaction, actorId, markNotBillable = false }) => {
+   const edits = markNotBillable ? null : restoreDataTypesTransactionsTableOnUpdate(validateTransactionPrice(transaction || {}));
 
-   return withTransaction(db, async trx => {
-      const accountID = fields.account_id;
+   return withTransaction(db, trx => audit.isolate(trx, async () => {
+      const accountID = Number(accountId);
       const stored = await loadStoredTransactionForWrite(trx, {
          accountId: accountID,
-         transactionId: fields.transaction_id,
-         customerId: fields.customer_id,
+         transactionId: transaction.transactionID,
+         customerId: transaction.customerID,
          customerMismatchMessage: 'Moving a transaction to a different customer is not supported. Delete it and re-enter it for the correct customer.'
       });
+
+      const fields = markNotBillable ? { ...stored, is_transaction_billable: false } : { ...edits, account_id: accountID };
 
       // If the STORED transaction is attached to an invoice, do not allow update.
       if (stored.customer_invoice_id) throw ruleError('Transaction is attached to an invoice and cannot be updated.', 423);
@@ -705,7 +737,7 @@ const updateTransactionCore = async (db, { accountId, transaction, actorId }) =>
       // Cross-customer job guard - refuse before any writes happen.
       await assertJobBelongsToCustomer(trx, fields.customer_job_id, fields.customer_id, accountID);
 
-      await applyBillabilityPolicy(trx, fields);
+      const policy = await applyBillabilityPolicy(trx, fields, transaction.billableOverrideReason);
 
       const customerID = Number(stored.customer_id);
       const oldTotal = round2(stored.total_transaction);
@@ -783,7 +815,7 @@ const updateTransactionCore = async (db, { accountId, transaction, actorId }) =>
 
       const [updated] = await trx(TRANSACTIONS)
          .where({ account_id: accountID, transaction_id: stored.transaction_id })
-         .update({ ...fields, retainer_id: retainerId })
+         .update(markNotBillable ? { is_transaction_billable: false, retainer_id: retainerId } : { ...fields, retainer_id: retainerId })
          .returning('*');
 
       if (action === 'fund') {
@@ -797,8 +829,32 @@ const updateTransactionCore = async (db, { accountId, transaction, actorId }) =>
          await syncAutoRetainerPayment(trx, { payment: link.payment, transaction: updated });
       }
 
-      return { transaction: updated, action, warning: (link && link.warning) || null };
-   });
+      return { transaction: updated, action, warning: (link && link.warning) || null, ...policy };
+   }));
+};
+
+/**
+ * A tracker row that became a transaction is is_processed = true, which hides
+ * it from every review queue and makes a re-upload look already ingested. When
+ * that transaction is deleted, hand the row back to Work review (suggestion /
+ * customer data kept) and re-open its applied AI suggestion. Runs inside the
+ * delete's DB transaction.
+ */
+const returnTrackerEntryToReview = async (trx, accountId, timesheetEntryId) => {
+   // Lazy: the orchestrator requires this module at load time.
+   const { HOLD_REASONS } = require('../timesheets/auto-ingest-orchestrator');
+   const entryId = Number(timesheetEntryId);
+   // Legacy rows can be both processed and soft-deleted (see trackerDuplicates.js); the
+   // deleted transaction was their only live claim, so they return to review as well.
+   await trx('public.timesheet_entries')
+      .where({ account_id: accountId, timesheet_entry_id: entryId })
+      .update({ is_processed: false, is_deleted: false, hold_reason: HOLD_REASONS.TRANSACTION_DELETED });
+   // Both applied statuses (reviewer-applied and auto-ingested) reopen as a held
+   // suggestion. 'pending' would be counted as "AI still processing".
+   await trx('public.ai_time_tracker_transaction_suggestions')
+      .where({ account_id: accountId, timesheet_entry_id: entryId })
+      .whereIn('status', ['applied', 'auto_applied'])
+      .update({ status: 'pending_review', updated_at: new Date() });
 };
 
 /**
@@ -841,6 +897,7 @@ const deleteTransactionCore = async (db, { accountId, transaction, actorId }) =>
       }
       await transactionsService.deleteTransaction(trx, stored.transaction_id, accountID);
       if (link && link.payment) await paymentsService.deletePayment(trx, link.payment.payment_id, accountID);
+      if (stored.source_timesheet_entry_id != null) await returnTrackerEntryToReview(trx, accountID, stored.source_timesheet_entry_id);
 
       return { transaction: stored, warning: (link && link.warning) || null };
    });

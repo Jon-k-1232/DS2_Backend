@@ -107,8 +107,8 @@ const loadCompanyLogo = async accountBillingInformation => {
    return fs.readFileSync(noImagePath);
 };
 
-const addInvoiceDetails = async (calculatedInvoices, invoiceQueryData, invoicesToCreateMap, accountBillingInformation, globalInvoiceNote, billingDate) => {
-   const companyLogo = await loadCompanyLogo(accountBillingInformation);
+const addInvoiceDetails = async (calculatedInvoices, invoiceQueryData, invoicesToCreateMap, accountBillingInformation, globalInvoiceNote, billingDate, options = {}) => {
+   const companyLogo = options.companyLogo ?? await loadCompanyLogo(accountBillingInformation);
    // One firm-local billing date for the whole batch (numbering year, invoice
    // date, due date) — never re-read the clock per customer.
    const statementDate = billingDate ? dayjs(billingDate) : dayjs();
@@ -127,7 +127,12 @@ const addInvoiceDetails = async (calculatedInvoices, invoiceQueryData, invoicesT
       const invoiceNumber = incrementAnInvoiceOrQuote(startingInvoiceNumber, i, billingYear);
       const dueDate = statementDate.add(16, 'day').format('MM/DD/YYYY');
 
-      return { billing_entity_id:invoiceQueryData.billingEntity?.billing_entity_id, letterhead:invoiceQueryData.billingEntity, logo_sha256:require('crypto').createHash('sha256').update(companyLogo).digest('hex'), includeCreditStatement, issueReason, invoiceNumber, dueDate, billingDate: statementDate.format('YYYY-MM-DD'), globalInvoiceNote, invoiceNote, accountBillingInformation, customerContactInformation, companyLogo, ...invoiceCalculation };
+      const lastWorkThrough = options.lastWorkThrough?.[customer_id];
+      const lateEntries = lastWorkThrough ? invoiceCalculation.transactions.allTransactionRecords
+         .filter(t => t.is_transaction_billable && Number.isSafeInteger(Number(t.transaction_id)) && Number(t.transaction_id) > 0 &&
+            t.transaction_date && dayjs(t.transaction_date).isValid() && dayjs(t.transaction_date).format('YYYY-MM-DD') <= dayjs(lastWorkThrough).format('YYYY-MM-DD'))
+         .map(t => ({ date: dayjs(t.transaction_date).format('YYYY-MM-DD'), description: t.detailed_work_description || t.job_description || '', amount: t.total_transaction })) : [];
+      return { ...(options.lastWorkThrough && { lastWorkThrough, workThroughDate: invoiceQueryData.workThroughDate, lateEntries }), billing_entity_id:invoiceQueryData.billingEntity?.billing_entity_id, letterhead:invoiceQueryData.billingEntity, logo_sha256:require('crypto').createHash('sha256').update(companyLogo).digest('hex'), includeCreditStatement, issueReason, invoiceNumber, dueDate, billingDate: statementDate.format('YYYY-MM-DD'), globalInvoiceNote, invoiceNote, accountBillingInformation, customerContactInformation, companyLogo, ...invoiceCalculation };
    });
 };
 

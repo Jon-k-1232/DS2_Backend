@@ -64,11 +64,16 @@ const TRANSACTION_EXPORT_COLUMNS = [
 // retainer funding; job totals, the retainer draw, the auto 'Retainer' payment
 // and the transaction row commit or roll back together.
 
+function manualFields(body = {}) {
+   return { ...sanitizeFields(body.transaction || {}),
+      billableOverrideReason: body.billableOverrideReason ?? body.transaction?.billableOverrideReason };
+}
+
 // Create a new transaction
 transactionsRouter.route('/createTransaction/:accountID/:userID').post(jsonParser, async (req, res) => {
    const db = req.app.get('db');
    try {
-      const sanitizedNewTransaction = sanitizeFields(req.body.transaction || {});
+      const sanitizedNewTransaction = manualFields(req.body);
       // Trust the account from the (guard-verified) URL, never the request body.
       const accountID = Number(req.params.accountID);
       sanitizedNewTransaction.account_id = accountID;
@@ -83,8 +88,10 @@ transactionsRouter.route('/createTransaction/:accountID/:userID').post(jsonParse
          return row;
       });
 
-      return sendUpdatedTableWith200Response(db, res, accountID, {changed:{transactions:[created]}});
+      const { billableBlockedBy, ...row } = created;
+      return sendUpdatedTableWith200Response(db, res, accountID, { billableBlockedBy, changed: { transactions: [row] } });
    } catch (err) {
+      if (err.code === 'BILLABILITY_OVERRIDE') return res.status(err.statusCode).send({ status: err.statusCode, message: err.message });
       console.log(err);
       res.send({
          message: err.message || 'An error occurred while creating the transaction.',
@@ -100,13 +107,13 @@ transactionsRouter.route('/updateTransaction/:accountID/:userID').put(jsonParser
       if (await recurringChange(req, res)) return;
       // Trust the account from the (guard-verified) URL, never the request body.
       const accountID = Number(req.params.accountID);
-      const { warning, transaction } = await updateTransactionCore(db, {
+      const { warning, transaction, billableBlockedBy } = await updateTransactionCore(db, {
          accountId: accountID,
          actorId: Number(req.user.user_id),
-         transaction: sanitizeFields(req.body.transaction || {})
+         transaction: manualFields(req.body)
       });
 
-      await sendUpdatedTableWith200Response(db, res, accountID, {warning,changed:{transactions:[transaction]}});
+      await sendUpdatedTableWith200Response(db, res, accountID, {warning,billableBlockedBy,changed:{transactions:[transaction]}});
    } catch (error) {
       const status = error.statusCode || 500;
       res.status(status).send({ message: error.message || 'An error occurred while updating the transaction.', status });

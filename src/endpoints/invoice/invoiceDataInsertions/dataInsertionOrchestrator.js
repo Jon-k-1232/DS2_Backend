@@ -29,11 +29,11 @@ const round2 = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
  * validator, which floored every stamped quantity / unit_cost / total_transaction
  * (0.25 h → 0, $18.75 → $18) and rewrote NULL notes as the string 'null'.
  */
-const dataInsertionOrchestrator = async (db, invoicesWithDetail, accountBillingInformation, pdfBuffer, userID, options = {}) => {
+const prepareInsertion = async (invoicesWithDetail, accountBillingInformation, pdfBuffer, userID, options = {}) => {
    if (!invoicesWithDetail || !accountBillingInformation || !pdfBuffer || !userID) {
       throw new Error('Missing necessary arguments for dataInsertionOrchestrator');
    }
-   if (!invoicesWithDetail.length) return [];
+   if (!invoicesWithDetail.length) return null;
 
    const runID = options.runID || randomUUID();
    const billingDate = options.billingDate || dayjs().format('YYYY-MM-DD');
@@ -54,6 +54,14 @@ const dataInsertionOrchestrator = async (db, invoicesWithDetail, accountBillingI
    });
 
    const stampPlan = invoicesWithDetail.map(buildStampPlan);
+   const allowList = options.period?.allowList;
+   if (allowList) {
+      const selected = stampPlan.flatMap(p => p.transactionIDs);
+      const expected = new Set(allowList.transactionIds);
+      if (stampPlan.length !== 1 || selected.length !== expected.size || selected.some(id => !expected.delete(id))) {
+         throw require('../../payments/ledger-helpers').ruleError('Frozen transaction selection changed.', 409);
+      }
+   }
    const accountID = Number(accountBillingInformation.account_id || invoicesWithDetail[0].customerContactInformation?.account_id);
    if (!Number.isSafeInteger(accountID)) throw new Error('Account id missing for the billing run.');
 
@@ -67,13 +75,22 @@ const dataInsertionOrchestrator = async (db, invoicesWithDetail, accountBillingI
    if (new Set(plannedNumbers).size !== plannedNumbers.length) throw new Error('Duplicate invoice numbers in the billing batch.');
 
    // ---- 3. commit --------------------------------------------------------------
-   return db.transaction(async trx => {
+   return async trx => {
       await require('../../../utils/ledgerAction').actionContext(trx, userID, options.reason || 'Finalize selected statements (sent and locked).');
       await trx('accounts').where('account_id', accountID).forNoKeyUpdate();
       for (const customerID of [...customerIDs].sort((a, b) => a - b)) {
          await trx('customers').where({ account_id: accountID, customer_id: customerID }).forNoKeyUpdate();
+         // Domino guard: records the client; the check is queued only after this commit.
+         require('../../../utils/integrityHook').noteFinancialWrite(trx, accountID, customerID);
       }
 
+      // Domino guard, under the customer locks just taken (flag creation takes the same lock): a flag
+      // opened while this run was being priced and rendered still refuses it, and nothing is written.
+      await require('../../accountAudit/integrity/integrity-flags').assertNoOpenFlags(trx, accountID, customerIDs,
+         require('../../billingEntities/entity-context').current());
+
+      await require('../statementDrafts/guards').assertNoOpen(trx, accountID,
+         require('../../billingEntities/entity-context').current(), customerIDs, options.draftId);
       if (!allowSameDayRebill) {
          const billedToday = await invoiceService.getParentsOnDate(trx, accountID, customerIDs, billingDate);
          if (billedToday.length) {
@@ -88,7 +105,7 @@ const dataInsertionOrchestrator = async (db, invoicesWithDetail, accountBillingI
 
       await assertLedgerUnchanged(trx, accountID, customerIDs, stampPlan, runStartedAt);
       if (options.ledgerFingerprint) {
-         const now = await invoiceService.getLedgerFingerprint(trx, accountID, customerIDs);
+         const now = await invoiceService.getLedgerFingerprint(trx, accountID, customerIDs, options.period || { workThroughDate: billingDate });
          const changed = customerIDs.filter(id => (options.ledgerFingerprint[id] || '') !== (now[id] || ''));
          if (changed.length) {
             throw new Error(`The ledger for customer(s) ${changed.join(', ')} changed while the statements were being generated (a payment, write-off, invoice row or transaction was added, edited or deleted). Nothing was finalized — re-run Create Invoice.`);
@@ -97,7 +114,7 @@ const dataInsertionOrchestrator = async (db, invoicesWithDetail, accountBillingI
 
       await require('../../billingEntities/invoice-entity').commitNumbers(trx, accountID, plannedNumbers);
       const entityId=require('../../billingEntities/entity-context').current();
-      await require('../../recurringCustomer/recurring-billing').assertReady(trx, Number(accountID), { billingDate, entityId, customerIds: customerIDs });
+      await require('../../recurringCustomer/recurring-billing').assertReady(trx, Number(accountID), { billingDate, ...options.period, entityId, customerIds: customerIDs });
       if(entityId)for(const customerId of customerIDs)await require('../../payments/receipt-finalize').prepare(trx,{accountId:accountID,customerId,entityId},billingDate);
       const createdParents = [];
       for (const invoice of newCustomerInvoices) {
@@ -143,7 +160,7 @@ const dataInsertionOrchestrator = async (db, invoicesWithDetail, accountBillingI
             }
          }
          if(parent.billing_entity_id)await require('../../payments/receipt-finalize').append(trx,{accountId:accountID,customerId:parent.customer_id,entityId:parent.billing_entity_id},parent,detail,Number(userID));
-         await require('../../recurringCustomer/recurring-billing').markIssued(trx, plan.transactionIDs, parent.customer_invoice_id);
+         await require('../../recurringCustomer/recurring-billing').markIssued(trx, plan.transactionIDs, parent.customer_invoice_id, allowList?.occurrenceIds);
          await require('../sentInvoiceLocks').captureIssue(trx, parent, invoicesWithDetail.find(i => Number(i.customer_id) === Number(parent.customer_id)), Number(userID));
          stamped.push({
             customer_id: plan.customer_id,
@@ -157,10 +174,14 @@ const dataInsertionOrchestrator = async (db, invoicesWithDetail, accountBillingI
       }
 
       return stamped;
-   });
+   };
 };
 
-module.exports = dataInsertionOrchestrator;
+module.exports = async function dataInsertionOrchestrator(db, ...args) {
+   const commit = await prepareInsertion(...args);
+   return commit ? db.transaction(commit) : [];
+};
+module.exports.prepareInsertion = prepareInsertion;
 
 /**
  * Refuse to commit if the ledger inputs the statements were rendered from have
@@ -298,8 +319,11 @@ const newInvoiceObject = (invoice, pdfFileLocationsMap, userID, billingDate = da
       is_invoice_paid_in_full: amountDue === 0,
       fully_paid_date: amountDue === 0 ? billingDate : null,
       created_by_user_id: userID,
+      // start_date keeps its existing meaning (the previous statement date): it also
+      // bounds which payments and retainers the statement lists, so it must not move.
+      // The work-through date is stored only as end_date.
       start_date: lastInvoiceDate ? dayjs(lastInvoiceDate).format('YYYY-MM-DD') : billingDate,
-      end_date: billingDate,
+      end_date: invoice.workThroughDate || billingDate,
       invoice_file_location: pdfFileLocationsMap[customer_id],
       notes: null
    });

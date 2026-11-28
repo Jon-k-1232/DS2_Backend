@@ -34,6 +34,7 @@ async function append(trx,scope,parent,detail,actorId){
  // Issued credit already lowered B. Applying it only aligns obligations with
  // that signed balance. Held receipt use lowers the new statement exactly once.
  for(const lot of state.credits){
+  if(lot.kind==='held_receipt' && lot.receiptBlocked)continue;
   let available=lot.availableCents;
   if(lot.kind==='held_receipt')available=Math.min(available,heldLeft);
   for(const o of state.obligations){const amount=Math.min(available,o.openCents);if(amount<=0)continue;

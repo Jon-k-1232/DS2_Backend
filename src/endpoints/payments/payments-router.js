@@ -13,7 +13,7 @@ const { buildCreatePaymentInput, createPaymentCore, updatePaymentCore, deletePay
 const { positiveIntOrNull } = require('./ledger-helpers');
 const { clientSafeMessage } = require('../../utils/clientError');
 const {route}=require('../../utils/ledgerAction');
-const {requireAdmin}=require('../auth/jwt-auth');
+const {isAdmin,requireAdmin}=require('../auth/jwt-auth');
 const receipts=require('./receipts-service');
 const receiptArgs=req=>({accountId:Number(req.user.account_id),actorId:Number(req.user.user_id),body:req.body || {},query:req.query,receiptId:req.params.receiptID,applicationId:req.params.applicationID,key:req.get('Idempotency-Key')});
 paymentsRouter.get('/open-obligations',route(req=>receipts.open(req.app.get('db'),receiptArgs(req))));
@@ -136,9 +136,11 @@ paymentsRouter.route('/updatePayment/:accountID/:userID').put(jsonParser, async 
       return returnTablesWithSuccessResponse(db, res, paymentTableFields, message, async()=>({payments:await paymentsService.getSinglePayment(db,paymentTableFields.payment_id,paymentTableFields.account_id)}));
    } catch (err) {
       console.log(err);
-      res.status(err.code==='RECEIPT_APPLICATION_LOCKED'?409:err.inputValidation ? 400 : 200).send({
+      const conflict = err.code === 'RECEIPT_APPLICATION_LOCKED' || err.code === 'SPLIT_PAYMENT';
+      const status = conflict ? 409 : err.inputValidation ? 400 : 200;
+      res.status(status).send({
          message: err.message || 'An error occurred while updating the Payment.',
-         status: err.code==='RECEIPT_APPLICATION_LOCKED'?409:err.inputValidation ? 400 : 500
+         status: status === 200 ? 500 : status
       });
    }
 });
@@ -156,13 +158,14 @@ paymentsRouter.route('/deletePayment/:accountID/:userID').delete(jsonParser, asy
       // Trust the account from the (guard-verified) URL, never the request body.
       paymentTableFields.account_id = Number(req.params.accountID);
 
-      const { message } = await deletePaymentCore(db, { accountId: paymentTableFields.account_id, paymentId: paymentTableFields.payment_id });
+      const { message } = await deletePaymentCore(db, { accountId: paymentTableFields.account_id, paymentId: paymentTableFields.payment_id, allowReversal: isAdmin(req.user) });
       return returnTablesWithSuccessResponse(db, res, paymentTableFields, message, {deletedPayments:[paymentTableFields.payment_id]});
    } catch (err) {
       console.log(err);
-      res.status(err.code==='RECEIPT_APPLICATION_LOCKED'?409:200).send({
+      const status = err.statusCode === 403 ? 403 : err.code === 'RECEIPT_APPLICATION_LOCKED' ? 409 : 200;
+      res.status(status).send({
          message: err.message || 'An error occurred while deleting the Payment.',
-         status: err.code==='RECEIPT_APPLICATION_LOCKED'?409:500
+         status: status === 200 ? 500 : status
       });
    }
 });

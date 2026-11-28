@@ -83,7 +83,9 @@ async function detail(db,{accountId,receiptId}){return db.transaction(async trx=
  const applications=await trx('ar_applications as a').leftJoin('ar_obligations as o',function(){this.on('o.account_id','a.account_id').andOn('o.obligation_id','a.obligation_id');}).leftJoin('public.customer_invoices as i',function(){this.on('i.account_id','o.account_id').andOn('i.customer_invoice_id','o.original_invoice_id');}).leftJoin('client_credit_lots as c','c.credit_id','a.credit_id').where('a.account_id',accountId).where(q=>q.where('a.receipt_id',r.receipt_id).orWhere('c.origin_receipt_id',r.receipt_id)).select('a.*','i.invoice_number','o.original_invoice_id').orderBy('a.application_id');
  for(const app of applications)app.finalized=!!(app.compatibility_payment_id && await require('../invoice/sentInvoiceLocks').lockNumber(trx,accountId,'customer_payments',app.compatibility_payment_id));
  const credits=await trx('client_credit_lots as c').join('billing_entities as e','e.billing_entity_id','c.billing_entity_id').where({'c.account_id':accountId,'c.origin_receipt_id':r.receipt_id}).select('c.*','e.name as business');
- for(const c of credits){const sum=await trx('client_credit_events').where({account_id:accountId,credit_id:c.credit_id}).sum({amount:trx.raw('amount*direction')}).first();c.availableCents=v.cents(c.amount)+Math.round(Number(sum.amount || 0)*100);}
+ // Credit from a check flagged as bounced is shown as blocked until the flag is resolved.
+ const blocked=(await require('./receipt-exceptions').unresolvedReceiptIds(trx,accountId,[r.receipt_id])).size>0;
+ for(const c of credits){const sum=await trx('client_credit_events').where({account_id:accountId,credit_id:c.credit_id}).sum({amount:trx.raw('amount*direction')}).first();c.availableCents=v.cents(c.amount)+Math.round(Number(sum.amount || 0)*100);c.receiptBlocked=blocked && c.kind==='held_receipt';}
  const events=await trx('receipt_events').where({account_id:accountId,receipt_id:r.receipt_id}).orderBy('event_id');
  const scope={accountId,customerId:r.customer_id,entityId:r.billing_entity_id};
  const state=await ctx.run(scope.entityId,()=>ledger.read(trx,scope));

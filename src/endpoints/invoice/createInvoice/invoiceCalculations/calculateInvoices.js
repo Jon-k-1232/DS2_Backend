@@ -6,6 +6,8 @@ const { groupAndTotalOutstandingInvoices } = require('./outstandingInvoicesCalcu
 const { groupAndTotalTransactionRetainerPayments } = require('./transactionRetainerPaymentCalculations');
 const { totalInvoice } = require('./totalInvoice');
 
+const { availableHeldCents } = require('../../../payments/receipt-exceptions');
+
 const calculateInvoices = (invoicesToCreate, invoiceQueryData) => {
    try {
       return invoicesToCreate.map(customer => {
@@ -34,7 +36,7 @@ const calculateInvoices = (invoicesToCreate, invoiceQueryData) => {
 
          const invoiceTotal = totalInvoice(customer_id, invoiceInformation, showWriteOffs, hideRetainers);
 
-         const heldCredit=(invoiceQueryData.customerCreditLots?.[customer_id] || []).filter(c=>c.kind==='held_receipt').reduce((n,c)=>n+c.availableCents,0);
+         const heldCredit=availableHeldCents(invoiceQueryData.customerCreditLots?.[customer_id] || []);
          const heldCreditApplied=Math.min(Math.max(0,Math.round(invoiceTotal.invoiceTotal*100)),heldCredit)/100;
          return { customer_id, ...invoiceInformation, ...invoiceTotal,correctionSummary:invoiceQueryData.customerCorrections?.[customer_id] || [],receiptSummary:invoiceQueryData.customerReceipts?.[customer_id] || [],preCreditInvoiceTotal:invoiceTotal.invoiceTotal,heldCreditAvailable:heldCredit/100,heldCreditApplied,invoiceTotal:Math.round((invoiceTotal.invoiceTotal-heldCreditApplied)*100)/100 };
       });

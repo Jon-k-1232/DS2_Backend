@@ -26,23 +26,29 @@ describe('void and rebill application funding',()=>{
   }finally{Object.assign(service,{position,usable});}
  });
 
- for(const [kind,receiptId] of [['legacy_writeoff',null],['legacy_pending_payment',null],['receipt',9]]){
-  it(`reverses ${kind} and releases only receipt-backed funds`,async()=>{
-   const original={...app,source_kind:kind,receipt_id:receiptId};
+ // Write-offs are cancelled with the voided charge; every cash source still becomes credit.
+ for(const [kind,receiptId,expected] of [['legacy_writeoff',null,'cancelled'],['legacy_payment',null,'statement_credit'],['legacy_pending_payment',null,'statement_credit'],['retainer_draw',null,'statement_credit'],['receipt',9,'held_receipt']]){
+  it(`reverses ${kind} and ${expected==='cancelled'?'creates no credit':`keeps it as ${expected}`}`,async()=>{
+   const original={...app,source_kind:kind,receipt_id:receiptId,compatibility_writeoff_id:kind==='legacy_writeoff'?11:null};
    const child={...parent,customer_invoice_id:7,parent_invoice_id:4,remaining_balance_on_invoice:'2.50'};
    const db=buildStubDb({customer_invoices:[parent,child],ar_applications:[original],client_credit_lots:[]});
    const lot=await rebill.release(db,scope,original,{date,why:'Correct charge'},8,10);
    const rows=db._store;
    assert.deepEqual(rows.ar_applications.map(a=>a.direction),[1,-1]);
    assert.equal(rows.ar_applications[1].reversal_of,original.application_id);
-   assert.equal(rows.customer_invoices[2].remaining_balance_on_invoice,7.50);
-   assert.equal(rows.correction_postings[0].amount,'5.00');
-   if(receiptId){
-    assert.equal(lot.origin_receipt_id,receiptId);
-    assert.deepEqual(rows.client_credit_lots.map(l=>[l.kind,l.amount]),[['held_receipt','5.00']]);
-   }else{
+   if(expected==='cancelled'){
     assert.equal(lot,null);
     assert.deepEqual(rows.client_credit_lots,[]);
+    assert.equal(rows.correction_postings[0].amount,'5.00');
+    assert.equal(rows.customer_invoices[2].remaining_balance_on_invoice,7.50);
+   }else{
+    assert.deepEqual(rows.client_credit_lots.map(l=>[l.kind,l.amount]),[[expected,'5.00']]);
+    if(receiptId){
+     assert.equal(lot.origin_receipt_id,receiptId);
+     assert.equal(rows.correction_postings[0].amount,'5.00');
+    }else{
+     assert.equal((rows.correction_postings || []).length,0);
+    }
    }
   });
  }

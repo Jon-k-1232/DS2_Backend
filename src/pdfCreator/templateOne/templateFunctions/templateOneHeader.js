@@ -17,6 +17,10 @@ const createPdfHeader = (doc, invoiceDetails, preferenceSettings) => {
       .fontSize(12)
       .text(`${invoiceNumber}`, alignRight(`${invoiceNumber}`, 1), headerHeight + 25, doc.widthOfString('INVOICE'));
 
+   if (invoiceDetails.isApprovalDraft) {
+      const banner = 'DRAFT, not sent';
+      doc.font(boldFont).fontSize(14).text(banner, alignRight(banner, 0), headerHeight + 50);
+   }
    doc.lineCap('butt')
       .lineWidth(4)
       .moveTo(leftMargin, headerHeight + 90)

@@ -50,9 +50,9 @@ describe('Path matrix: defensive database and configuration failures', function 
          () => s.refused(() => s.put(`/billing-review/transaction/${w.transaction_id}/1/1`, { updates: { unit_cost: 110, total_transaction: 110 } }), 409, undefined, /statement.*could not be found/), { empty: true });
    });
    it('ingestion | failed historical-pattern query clears cached failure and holds the entry without charging', async () => {
-      const [e] = await s.db('timesheet_entries').insert({ account_id: 1, user_id: 3, timesheet_name: 'PM-patterns.xlsx', employee_name: 'Uma User', time_tracker_start_date: today(), time_tracker_end_date: today(), date: today(), duration: 6, notes: 'Local pattern read failure', company_name: 'Alice Anderson', entity: 'Clean Room CPA', category: 'General Consulting', is_processed: false, is_deleted: false }).returning('*');
+      const [e] = await s.db('timesheet_entries').insert({ account_id: 1, user_id: 3, timesheet_name: 'PM-patterns.xlsx', employee_name: 'Uma User', time_tracker_start_date: today(), time_tracker_end_date: today(), date: today(), duration: 6, notes: 'Local pattern read failure', first_name: 'Alice', last_name: 'Anderson', entity: 'Clean Room CPA', category: 'General Consulting', is_processed: false, is_deleted: false }).returning('*');
       const before = await s.db('customer_transactions').count('* as n').first();
-      const result = await s.queryFault(/from "customer_jobs" as "cj" left join/i, () => ingest.processEntries({ db: s.db, accountId: 1, userId: 1, entryIds: [e.timesheet_entry_id] }));
+      const result = await s.queryFault(/from "public"\."customer_jobs" as "j" inner join/i, () => ingest.processEntries({ db: s.db, accountId: 1, userId: 1, entryIds: [e.timesheet_entry_id] }));
       expect(result.autoInserted).eq(0);
       expect(result.perEntry[0].errorMessage).match(/path-matrix/);
       expect(await s.db('customer_transactions').count('* as n').first()).deep.eq(before);

@@ -64,6 +64,10 @@ const lockCustomerLedger = async (trx, accountId, customerId) => {
    if (!Number.isInteger(id) || id <= 0) throw ruleError('No customer selected.', 400);
    const row = await trx('customers').select('customer_id').where({ account_id: Number(accountId), customer_id: id }).forNoKeyUpdate().first();
    if (!row) throw ruleError('Customer not found for this account.', 404);
+   // Domino guard: every ledger writer takes this lock first, so this is the one place that
+   // knows which client a financial write touched. It only records the client; the integrity
+   // check is queued after the commit and never runs inside this transaction.
+   require('../../utils/integrityHook').noteFinancialWrite(trx, accountId, id);
    return id;
 };
 

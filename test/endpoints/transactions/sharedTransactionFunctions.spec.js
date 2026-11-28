@@ -882,4 +882,72 @@ describe('sharedTransactionFunctions.updateTransactionCore / deleteTransactionCo
       }
       expect(db._store).to.deep.equal(before);
    });
+
+   describe('tracker-sourced transactions', () => {
+      // Production code uses the schema-qualified names, and the fake DB keys
+      // tables by exact string — seed and assert under the same keys.
+      const ENTRIES = 'public.timesheet_entries';
+      const SUGGESTIONS = 'public.ai_time_tracker_transaction_suggestions';
+      const trackerFixture = (txnOverrides = {}) => {
+         const db = fixture();
+         db._store.customer_transactions.push({
+            transaction_id: 90,
+            account_id: 1,
+            customer_id: 100,
+            customer_job_id: 501,
+            retainer_id: null,
+            customer_invoice_id: null,
+            transaction_date: '2026-04-01',
+            total_transaction: 100,
+            is_transaction_billable: true,
+            source_timesheet_entry_id: 700,
+            ...txnOverrides
+         });
+         db._store[ENTRIES] = [{ account_id: 1, timesheet_entry_id: 700, is_processed: true, is_deleted: false, hold_reason: null, suggested_customer_id: 100 }];
+         db._store[SUGGESTIONS] = [{ account_id: 1, timesheet_entry_id: 700, status: 'applied' }];
+         return db;
+      };
+
+      it('deleting an unbilled tracker-sourced transaction returns the row to review and re-opens its suggestion', async () => {
+         const db = trackerFixture();
+         await remove(db, txnRow(db, 90));
+
+         expect(txnRow(db, 90)).to.equal(undefined);
+         const [entry] = db._store[ENTRIES];
+         expect(entry.is_processed).to.equal(false);
+         expect(entry.hold_reason).to.equal('transaction_deleted');
+         expect(entry.suggested_customer_id, 'customer data kept').to.equal(100);
+         expect(db._store[SUGGESTIONS][0].status).to.equal('pending_review');
+      });
+
+      it('an auto-ingested suggestion (auto_applied) also re-opens for review', async () => {
+         const db = trackerFixture();
+         db._store[SUGGESTIONS][0].status = 'auto_applied';
+         await remove(db, txnRow(db, 90));
+         expect(db._store[SUGGESTIONS][0].status).to.equal('pending_review');
+      });
+
+      it('a rejected suggestion is not re-opened by the delete', async () => {
+         const db = trackerFixture();
+         db._store[SUGGESTIONS][0].status = 'rejected';
+         await remove(db, txnRow(db, 90));
+         expect(db._store[SUGGESTIONS][0].status).to.equal('rejected');
+      });
+
+      it('a billed tracker-sourced transaction stays undeletable and its tracker row is untouched', async () => {
+         const db = trackerFixture({ customer_invoice_id: 7000 });
+         const before = snapshotStore(db);
+         const err = await rejection(remove(db, txnRow(db, 90)));
+         expect(err && err.message).to.match(/attached to an invoice/);
+         expect(db._store).to.deep.equal(before);
+      });
+
+      it('deleting a transaction with no tracker source leaves tracker tables alone', async () => {
+         const db = trackerFixture({ source_timesheet_entry_id: null });
+         const before = { entries: structuredClone(db._store[ENTRIES]), suggestions: structuredClone(db._store[SUGGESTIONS]) };
+         await remove(db, txnRow(db, 90));
+         expect(db._store[ENTRIES]).to.deep.equal(before.entries);
+         expect(db._store[SUGGESTIONS]).to.deep.equal(before.suggestions);
+      });
+   });
 });

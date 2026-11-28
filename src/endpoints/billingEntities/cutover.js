@@ -58,6 +58,8 @@ async function apply(db,{accountId,actorId,body,key}){
   const allocations=[];
   for(const p of positions){const source=sources.find(s=>Number(s.position_id)===p.positionId);for(const slice of p.slices){
    const [row]=await trx('billing_cutover_allocations').insert({account_id:accountId,customer_id:source.customer_id,billing_entity_id:slice.entityId,cutover_id:cutover.cutover_id,position_id:p.positionId,source_root_id:source.source_root_id,source_snapshot_id:source.source_snapshot_id,source_sha256:source.source_sha256,opening_amount:(slice.cents/100).toFixed(2)}).returning('*');allocations.push(row);
+   // Domino guard: a split opening balance may be the only activity in the destination business.
+   require('../../utils/integrityHook').noteFinancialWrite(trx,accountId,source.customer_id,[slice.entityId]);
   }}
   const response={cutoverId:cutover.cutover_id,manifestHash:hash,allocations,message:'Reviewed opening balances assigned. Original statements remain unchanged.'};
   await trx('financial_requests').insert({request_id:randomUUID(),account_id:accountId,customer_id:sources[0].customer_id,operation:'entity_cutover',idempotency_key:key,input_hash:hash,response});

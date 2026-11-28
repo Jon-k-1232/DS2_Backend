@@ -76,7 +76,7 @@ class PaymentHarness(unittest.TestCase):
             parse_filename_payments=lambda fp: [], parse_dollar_amount=lambda s: float(s) if s else None,
             PAYMENT_METHOD_NORMALIZED={'check':'Check'})
         module('reference_finder', ACCOUNT_ROUTING_RE=re.compile(r'never-matches'), find_reference_numbers=lambda *args,**kw: [])
-        module('ocr', extract_text=lambda fp:'', redact_check_pdf=lambda fp: None)
+        module('ocr', extract_text=lambda fp:'', redact_check_pdf=lambda fp: None, redact_check_image=lambda fp: None)
         module('pii', anonymize_text_keep_names=lambda s:s, redact_numeric_pii=lambda s:s)
         module('llm', bedrock_extract_payments=lambda *args: [])
         module('customer_matching', match_customers=lambda *args,**kw: None)

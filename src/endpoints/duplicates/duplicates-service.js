@@ -176,7 +176,7 @@ async function resolve(db,{accountId,actorId,duplicateId,body}) {
          before={flag:f,ledger:await ledgerSnapshot(trx,accountId,f.customer_id)};
          try {
             if(f.kind==='transaction') await require('../transactions/sharedTransactionFunctions').deleteTransactionCore(trx,{accountId,actorId,transaction:{transactionID:f.record_id,customerID:row.customer_id}});
-            if(f.kind==='payment') await require('../payments/payment-logic').deletePaymentCore(trx,{accountId,paymentId:f.record_id,actorId,reason:why});
+            if(f.kind==='payment') await require('../payments/payment-logic').deletePaymentCore(trx,{accountId,paymentId:f.record_id,allowReversal:true,actorId,reason:why});
             if(f.kind==='writeoff') await require('../writeOffs/writeOffs-logic').deleteWriteOffCore(trx,{accountId,writeoffId:f.record_id,actorId,reason:why});
             if(f.kind==='retainer') await require('../retainer/retainer-logic').deleteRetainerCore(trx,{accountId,retainerId:f.record_id,actorId,reason:why});
          } catch(error) { if(error.isLedgerRule || error.code==='P0409') error.statusCode=409; throw error; }

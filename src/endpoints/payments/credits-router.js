@@ -25,6 +25,8 @@ router.post('/transfers',requireAdmin,route(async req=>{
   await ctx.requireEntity(trx,scope.accountId,targetId);const state=await ledger.read(trx,scope);receipts.fingerprint(body,state);
   const source=state.credits.find(c=>Number(c.credit_id)===creditId);if(!source)throw ruleError('Credit not found in this client and business.',404);
   if(source.kind!=='held_receipt')throw ruleError('This credit is already on an issued statement. Use an invoice correction to move an issued balance.',409);
+  // Same rule as refunds: money from a check flagged as bounced stays put until the flag is resolved.
+  if(source.receiptBlocked)throw ruleError('Resolve the bounced-check exception before moving its credit.',409);
   if(amount>source.availableCents)throw ruleError('The credit does not have enough available funds.',409);
   const transferKey=require('crypto').randomUUID(),date=v.today();
   await trx('client_credit_events').insert({...ledger.base(scope),credit_id:source.credit_id,amount:v.dollars(amount),direction:-1,kind:'transfer',transfer_key:transferKey,effective_date:date,reason:why});

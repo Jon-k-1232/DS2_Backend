@@ -14,13 +14,13 @@ const paymentsService = require('../../payments/payments-service');
  * @param {*} accountID
  * @returns {}
  */
-const findCustomersNeedingInvoices = async (db, accountID, today = billingDateToday()) => {
+const findCustomersNeedingInvoices = async (db, accountID, today = billingDateToday(), period = { workThroughDate: today }) => {
    const scope=require('../../billingEntities/entity-context');
    if(require('../../../utils/auditContext').storage.getStore()?.billingScope && !scope.current()) {
-      const rows=[];for(const entity of await scope.entities(db,accountID)) rows.push(...await scope.run(entity.billing_entity_id,()=>findCustomersNeedingInvoices(db,accountID,today)));
+      const rows=[];for(const entity of await scope.entities(db,accountID)) rows.push(...await scope.run(entity.billing_entity_id,()=>findCustomersNeedingInvoices(db,accountID,today,period)));
       return rows;
    }
-   const [customers, invoices, transactions, retainers, writeOffs, payments, events] = await fetchData(db, accountID);
+   const [customers, invoices, transactions, retainers, writeOffs, payments, events] = await fetchData(db, accountID, period);
    const [invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer, eventsByCustomer] = groupDataByCustomerId([invoices, transactions, retainers, writeOffs, payments, events]);
    const rows=invoiceEligibilityPerCustomer(customers, invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer, today, eventsByCustomer);
    const eid=scope.current();if(!eid)return rows;
@@ -31,7 +31,7 @@ const findCustomersNeedingInvoices = async (db, accountID, today = billingDateTo
 module.exports = { findCustomersNeedingInvoices };
 
 // Fetch all data needed for the invoice eligibility page
-const fetchData = async (db, accountID) => {
+const fetchData = async (db, accountID, period) => {
    return Promise.all([
       customerService.getActiveCustomers(db, accountID),
       invoiceService.getInvoices(db, accountID),
@@ -40,7 +40,8 @@ const fetchData = async (db, accountID) => {
       // history and resolving unused business/lock/catalog display columns.
       transactionsService.getActiveTransactions(db, accountID)
          .clearSelect().select('customer_transactions.customer_id','customer_transactions.customer_invoice_id','customer_transactions.transaction_date','customer_transactions.is_transaction_billable','customer_transactions.total_transaction')
-         .whereNull('customer_transactions.customer_invoice_id'),
+         .whereNull('customer_transactions.customer_invoice_id')
+         .modify(require('../workPeriod').restrictWork, db, 'customer_transactions', period),
       retainerService.getActiveRetainers(db, accountID),
       writeOffsService.getActiveWriteOffs(db, accountID),
       paymentsService.getActivePayments(db, accountID),

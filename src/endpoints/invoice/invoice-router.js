@@ -3,6 +3,9 @@ const path = require('path');
 const { enforceAccountId } = require('../auth/account-scope');
 const invoiceRouter = express.Router();
 invoiceRouter.param('accountID', enforceAccountId);
+const { workPeriod } = require('./workPeriod');
+const { attachLateWork } = require('./lateWork');
+invoiceRouter.use('/drafts', require('./statementDrafts/router'));
 const invoiceService = require('./invoice-service');
 const accountService = require('../account/account-service');
 const transactionsService = require('../transactions/transactions-service');
@@ -12,6 +15,7 @@ const retainersService = require('../retainer/retainer-service');
 const jsonParser = express.json();
 const { sanitizeFields } = require('../../utils/sanitizeFields');
 const { findCustomersNeedingInvoices } = require('./invoiceEligibility/invoiceEligibility');
+const { loadInternalCustomerIds } = require('../timesheets/internal-customers');
 const { createGrid, filterGridByColumnName, generateTreeGridData } = require('../../utils/gridFunctions');
 const { fetchInitialQueryItems } = require('./createInvoice/createInvoiceQueries');
 const { readBillingSnapshot } = require('./createInvoice/billingSnapshot');
@@ -30,7 +34,7 @@ dayjs.extend(require('dayjs/plugin/utc'));
 dayjs.extend(require('dayjs/plugin/timezone'));
 const { randomUUID } = require('crypto');
 const { validateSelection } = require('./creditSelection');
-const { ruleError } = require('../payments/ledger-helpers');
+const { ruleError, lockCustomerLedger } = require('../payments/ledger-helpers');
 const { committedResponse } = require('../../utils/committedResponse');
 
 // The firm's billing calendar day (America/Phoenix by default) — see billingDate.js.
@@ -108,8 +112,13 @@ invoiceRouter
 
          await db.transaction(async trx => {
             // Re-check dependencies under the customer lock so a payment posted
-            // between the checks above and the delete cannot be orphaned.
-            await trx('customers').where({ account_id: accountID, customer_id: targetInvoice.customer_id }).forNoKeyUpdate();
+            // between the checks above and the delete cannot be orphaned. The
+            // ledger lock also records the financial write, so the domino guard
+            // checks this client (and the statement's business) after the commit.
+            await lockCustomerLedger(trx, accountID, targetInvoice.customer_id);
+            if (targetInvoice.billing_entity_id != null) {
+               require('../../utils/integrityHook').noteFinancialWrite(trx, accountID, targetInvoice.customer_id, [targetInvoice.billing_entity_id]);
+            }
             // The structural/history guards above ran unlocked: a finalize that
             // committed in between may have rolled this statement into a newer
             // one (zeroed + `[absorbed_by:…]`). Re-read the row under the lock
@@ -155,7 +164,27 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
    const { accountID } = req.params;
 
    const billingDate = billingDateToday();
-   const activeOutstandingBalances = await findCustomersNeedingInvoices(db, accountID, billingDate);
+   // The firm's own entities (timesheets/internal-customers.js) are never billed. Their
+   // internal time was historically saved as billable and cleared with write-offs, so the
+   // engine would otherwise offer the firm a credit statement to itself.
+   let period;
+   try { period = workPeriod(req.query.workThroughDate, billingDate); }
+   catch (err) { return res.status(400).send({ status: 400, message: err.message }); }
+   let internalIds;
+   try {
+      internalIds = await loadInternalCustomerIds(db, Number(accountID));
+   } catch (e) {
+      return res.status(500).send({ status: 500, message: 'Unable to identify internal clients. Refresh before selecting invoices.' });
+   }
+   let eligibleRows;
+   try {
+      eligibleRows = await attachLateWork(db, accountID,
+         await findCustomersNeedingInvoices(db, accountID, billingDate, period), billingDate);
+   } catch (err) {
+      return res.status(500).send({ status: 500, message: 'Unable to load billing eligibility.' });
+   }
+   const activeOutstandingBalances = eligibleRows.filter(c => !internalIds.has(Number(c.customer_id)));
+   const internalExcludedCount = new Set(eligibleRows.filter(c => internalIds.has(Number(c.customer_id))).map(c => Number(c.customer_id))).size;
 
    // Run the same invoice calculation engine used at submission time so the
    // frontend can show — and accurately filter on — the real invoice total for
@@ -167,7 +196,7 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
       const groups=[...new Set(activeOutstandingBalances.map(c=>c.billing_entity_id || null))];
       for(const entityId of groups) await scope.run(entityId,async()=>{
          const invoicesToCreate=activeOutstandingBalances.filter(c=>(c.billing_entity_id || null)===entityId).map(c=>({customer_id:c.customer_id,showWriteOffs:false}));
-         const invoiceQueryData=await fetchInitialQueryItems(db,Object.fromEntries(invoicesToCreate.map(c=>[c.customer_id,c])),accountID,{billingDate});
+         const invoiceQueryData=await fetchInitialQueryItems(db,Object.fromEntries(invoicesToCreate.map(c=>[c.customer_id,c])),accountID,{billingDate,...period});
          for(const inv of calculateInvoices(invoicesToCreate,invoiceQueryData)){const key=`${inv.customer_id}:${entityId || ''}`;invoiceTotalMap[key]=Number(inv.invoiceTotal || 0);creditMap[key]={held_credit_available:inv.heldCreditAvailable,held_credit_applied:inv.heldCreditApplied,pre_credit_total:inv.preCreditInvoiceTotal};}
       });
    } catch (e) {
@@ -199,6 +228,23 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
       console.warn('[AccountsWithBalance] audit lookup failed:', e.message);
    }
 
+   // Pre-bill checks: the detectors that change the NEXT statement, for every listed
+   // client from two set-based queries. A warning only; a failure here never hides the grid
+   // and never blocks submission. When the detectors cannot run, a clean result is NOT claimed:
+   // every row says status 'unavailable' and keeps the warnings its own row already proves.
+   let checksMap = new Map(), checksAvailable = true;
+   try {
+      checksMap = await require('../accountAudit/explain/explain-service').preBillChecks(db, accountID, balancesWithTotals, { period });
+   } catch (e) {
+      checksAvailable = false;
+      console.warn('[AccountsWithBalance] pre-bill checks failed:', e.message);
+   }
+   const known = row => [...(row.openDraftId != null ? ['open_draft'] : []), ...(Number(row.lateCount) > 0 ? ['late_work'] : [])];
+   const checksFor = row => {
+      if (!checksAvailable) { const codes = known(row); return { count: codes.length, codes, status: 'unavailable' }; }
+      return { ...(checksMap.get(`${row.customer_id}:${row.billing_entity_id ?? ''}`) || { count: 0, codes: [] }), status: 'ok' };
+   };
+
    const balancesWithAudits = balancesWithTotals.map(c => {
       const a = lastAuditMap[`${c.customer_id}:${c.billing_entity_id || ''}`];
       const passed =
@@ -208,7 +254,8 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
          Math.abs(Number(a.last_audit_balance) - Number(a.last_app_invoice_total)) < 0.01;
       return {
          ...c,
-         last_audit_at: passed ? a.last_audit_at : null
+         last_audit_at: passed ? a.last_audit_at : null,
+         checks: checksFor(c)
       };
    });
 
@@ -220,10 +267,12 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
    // Count columns (retainer/transaction/invoice) are dropped entirely.
    const activeOutstandingBalancesData = {
       activeOutstandingBalances: balancesWithAudits,
+      internalExcludedCount,
       grid: filterGridByColumnName(fullGrid, [
          'billing_entity_id', 'billing_entity_name', 'entity_key', 'customer_id', 'business_name', 'customer_name', 'display_name',
          'write_off_count', 'retainer_event_count', 'outstanding_invoice_total', 'billable_transactions_total',
-         'invoice_total', 'is_credit_statement', 'last_audit_at', 'last_invoice_number', 'last_invoice_date', 'billed_today'
+         'lastWorkThrough', 'lateCount', 'lateAmount', 'lateOldestDate', 'lateAlert', 'openDraftId',
+         'invoice_total', 'is_credit_statement', 'last_audit_at', 'last_invoice_number', 'last_invoice_date', 'billed_today', 'checks'
       ])
    };
 
@@ -250,14 +299,39 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
       const owned = await db('customers').where('account_id', accountID).whereIn('customer_id', requestedIDs).select('customer_id');
       if (owned.length !== requestedIDs.length) throw ruleError('Selected customer was not found in this account.', 404);
       const billingDate = billingDateToday();
+      const settings = req.body.invoiceConfiguration.invoiceCreationSettings || {};
+      const period = workPeriod(settings.workThroughDate === undefined ? req.body.workThroughDate : settings.workThroughDate, billingDate);
       const runID = randomUUID();
-      if (isFinalized) {
+
+      // Never bill the firm's own entities, in any mode (draft, CSV or finalize). Create
+      // Invoice no longer lists them; this also covers a stale page or a direct request.
+      const skippedCustomers = [];
+      const internalIds = await loadInternalCustomerIds(db, Number(accountID));
+      const billableRequests = requestedInvoices.filter(customer => {
+         if (!internalIds.has(Number(customer.customer_id))) return true;
+         skippedCustomers.push({
+            customer_id: Number(customer.customer_id),
+            display_name: customer.display_name || customer.customer_name || null,
+            code: 'INTERNAL_CLIENT',
+            reason: 'Internal client (the firm itself). Its time is internal and is never billed.'
+         });
+         return false;
+      });
+      const billableIDs = billableRequests.map(customer => Number(customer.customer_id));
+
+      // Domino guard: an open integrity flag for a client+business blocks finalize and CSV
+      // (409). The pre-bill "checks" chip is only a warning; this is the hard stop.
+      if ((isFinalized || isCsvOnly) && billableIDs.length) {
+         await require('../accountAudit/integrity/integrity-flags').assertNoOpenFlags(db, accountID, billableIDs, req.billingEntity?.billing_entity_id ?? null);
+      }
+
+      if (isFinalized && billableIDs.length) {
          const recurring = await require('../recurringCustomer/recurring-billing').prepareForFinalize(db, {
             accountId: Number(accountID), actorId: Number(userID), key: randomUUID(), source: 'finalize',
-            body: { billingDate, entityId: req.billingEntity?.billing_entity_id, customerIds: requestedIDs }
+            body: { billingDate, ...period, entityId: req.billingEntity?.billing_entity_id, customerIds: billableIDs }
          });
          if (recurring.generated || recurring.catchUpRequired) {
-            return res.status(409).send({ status: 409, code: 'RECURRING_REVIEW_REQUIRED', recurring,
+            return res.status(409).send({ status: 409, code: 'RECURRING_REVIEW_REQUIRED', recurring, skippedCustomers,
                message: recurring.generated ? 'Due recurring charges were prepared. Refresh Create Invoice and review them before finalizing.' : 'Recurring catch-up or plan review is required before finalizing this business.' });
          }
       }
@@ -269,12 +343,11 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
       // now skips customers who already have a statement dated today unless the
       // caller explicitly opts in with allowSameDayRebill (the second statement
       // then absorbs the first by chain identity instead of being summed with it).
-      const skippedCustomers = [];
-      let invoicesToCreate = requestedInvoices;
-      if (isFinalized && !allowSameDayRebill) {
-         const billedToday = await invoiceService.getParentsOnDate(db, accountID, requestedIDs, billingDate);
+      let invoicesToCreate = billableRequests;
+      if (isFinalized && !allowSameDayRebill && billableIDs.length) {
+         const billedToday = await invoiceService.getParentsOnDate(db, accountID, billableIDs, billingDate);
          const billedTodayByCustomer = billedToday.reduce((map, row) => ({ ...map, [row.customer_id]: row }), {});
-         invoicesToCreate = requestedInvoices.filter(customer => {
+         invoicesToCreate = billableRequests.filter(customer => {
             const existing = billedTodayByCustomer[Number(customer.customer_id)];
             if (!existing) return true;
             skippedCustomers.push({
@@ -307,9 +380,11 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
       // no longer leave an intermediate amount in the calculation. The
       // fingerprint is re-checked under the finalize lock and the commit is
       // refused when the ledger differs from what was priced.
-      const { runStartedAt, ledgerFingerprint, accountBillingInformation, invoiceQueryData } = await readBillingSnapshot(db, {
+      const { runStartedAt, ledgerFingerprint, accountBillingInformation, invoiceQueryData, lastWorkThrough } = await readBillingSnapshot(db, {
          accountID,
          invoicesToCreateMap,
+         guardOpen: isFinalized || isCsvOnly,
+         period,
          billingDate
       });
       let calculatedInvoices = calculateInvoices(invoicesToCreate, invoiceQueryData);
@@ -338,13 +413,13 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
                fileLocation: '',
                skippedCustomers,
                invoicesList: { activeInvoiceData: { activeInvoices, grid: createGrid(activeInvoices), treeGrid: generateTreeGridData(activeInvoices, 'customer_invoice_id', 'parent_invoice_id') } },
-               message: `No invoices created — ${skippedCustomers.length} customer(s) skipped (already finalized today or credit balance).`,
+               message: `No invoices created — ${skippedCustomers.length} customer(s) skipped (${skippedCustomers.some(c => c.code === 'INTERNAL_CLIENT') ? 'see details' : 'already finalized today or credit balance'}).`,
                status: 200
             });
          }
       }
 
-      const invoicesWithDetail = await addInvoiceDetails(calculatedInvoices, invoiceQueryData, invoicesToCreateMap, accountBillingInformation, globalInvoiceNote, billingDate);
+      const invoicesWithDetail = await addInvoiceDetails(calculatedInvoices, invoiceQueryData, invoicesToCreateMap, accountBillingInformation, globalInvoiceNote, billingDate, { lastWorkThrough });
 
       let fileLocation = '';
 
@@ -357,7 +432,7 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
             // Ledger first: if the run cannot be committed, no downloadable
             // "final" artifact must exist for it. The statements + CSV report go
             // into one zip under the run id.
-            const committedInvoices = await dataInsertionOrchestrator(db, invoicesWithDetail, accountBillingInformation, pdfBuffer, userID, { runStartedAt, billingDate, allowSameDayRebill, runID, ledgerFingerprint });
+            const committedInvoices = await dataInsertionOrchestrator(db, invoicesWithDetail, accountBillingInformation, pdfBuffer, userID, { runStartedAt, billingDate, period, allowSameDayRebill, runID, ledgerFingerprint });
             committedResult = { committed: true, committedInvoices, invoicesWithDetail, skippedCustomers, fileLocation: '', status: 200 };
             fileLocation = await createAndSaveZip(isCsvOnly ? filesToZip : pdfBuffer, accountBillingInformation, 'invoicing/final_invoices', 'zipped_files.zip', { runID });
             committedResult.fileLocation = fileLocation;
@@ -404,7 +479,8 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
          });
       }
       const status = error.statusCode || (/changed while|another run|another billing run|Nothing was finalized/.test(error.message) ? 409 : 500);
-      res.status(status).send({ message: error.message, status });
+      res.status(status).send({ message: error.message, status, ...(error.customerIds && { customerIds: error.customerIds }),
+         ...(error.code === 'INTEGRITY_FLAG_OPEN' && { code: error.code, flagCodes: error.flagCodes }) });
    }
 });
 

@@ -1,6 +1,6 @@
 const invoiceService = require('../invoice-service');
 const accountService = require('../../account/account-service');
-const { fetchInitialQueryItems } = require('./createInvoiceQueries');
+const { fetchStatementInputs } = require('./createInvoiceQueries');
 
 /**
  * Read everything a billing run needs in ONE consistent database snapshot.
@@ -24,7 +24,7 @@ const { fetchInitialQueryItems } = require('./createInvoiceQueries');
  * fingerprint read and the pricing reads so a spec can mutate the ledger from
  * another connection and prove the pricing reads still match the fingerprint.
  */
-const readBillingSnapshot = async (db, { accountID, invoicesToCreateMap, billingDate, hooks = {} }) => {
+const readBillingSnapshot = async (db, { accountID, invoicesToCreateMap, billingDate = require('../billingDate').billingDateToday(), period = { workThroughDate: billingDate }, guardOpen = false, hooks = {} }) => {
    const customerIDs = Object.keys(invoicesToCreateMap).map(Number);
    return db.transaction(async readTrx => {
       // Must be the first statement of the transaction.
@@ -34,12 +34,20 @@ const readBillingSnapshot = async (db, { accountID, invoicesToCreateMap, billing
       // it (a needless "ledger changed" refusal). The text form keeps the
       // microseconds and Postgres casts it back exactly in `created_at > ?`.
       const runStartedAt = (await readTrx.raw('SELECT now()::timestamp::text AS ts')).rows[0].ts;
-      const ledgerFingerprint = await invoiceService.getLedgerFingerprint(readTrx, accountID, customerIDs);
+      if (guardOpen) {
+         const entityId = require('../../billingEntities/entity-context').current();
+         await require('../statementDrafts/guards').assertNoOpen(readTrx, accountID, entityId, customerIDs);
+         // Domino guard, read from the SAME snapshot that prices this run: a flag committed after the
+         // request's first lookup but before this point is seen here, and one committed later is not
+         // part of the ledger state being exported or issued (finalize re-checks under its own lock).
+         await require('../../accountAudit/integrity/integrity-flags').assertNoOpenFlags(readTrx, accountID, customerIDs, entityId);
+      }
+      const ledgerFingerprint = await invoiceService.getLedgerFingerprint(readTrx, accountID, customerIDs, period);
       if (hooks.afterFingerprint) await hooks.afterFingerprint();
       let [accountBillingInformation] = await accountService.getAccount(readTrx, accountID);
       accountBillingInformation = await require('../../billingEntities/invoice-entity').letterhead(readTrx, accountID, accountBillingInformation);
-      const invoiceQueryData = await fetchInitialQueryItems(readTrx, invoicesToCreateMap, accountID, { billingDate });
-      return { runStartedAt, ledgerFingerprint, accountBillingInformation, invoiceQueryData };
+      const inputs = await fetchStatementInputs(readTrx, invoicesToCreateMap, accountID, { billingDate, ...period });
+      return { runStartedAt, ledgerFingerprint, accountBillingInformation, ...inputs };
    });
 };
 

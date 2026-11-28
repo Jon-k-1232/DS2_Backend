@@ -5,7 +5,12 @@ const v=require('../payments/receipt-values'),ledger=require('../payments/receip
 const {id,reason,text,record}=require('../../utils/ledgerAction'),{ruleError}=require('../payments/ledger-helpers');
 const invoices=require('../invoice/invoice-service'),locks=require('../invoice/sentInvoiceLocks');
 const {sha}=require('../billingEntities/entities-service');
+const {availableHeldCents}=require('../payments/receipt-exceptions');
 const base=ledger.base;
+// Only a write-off (or other non-cash adjustment) application is cancelled with the voided
+// charge. Legacy payments, pending payments and retainer draws are real money: they still
+// become client credit, exactly as before (statement credit, or held receipt credit).
+const isWriteOffApplication=app=>app.compatibility_writeoff_id!=null || app.source_kind==='legacy_writeoff';
 function input(body){
  const why=reason(body.reason),targetId=id(body.replacementEntityId),date=v.date(body.date || v.today());
  if(!Array.isArray(body.lines) || !body.lines.length || body.lines.length>100)throw ruleError('Provide 1 to 100 corrected charge lines.',400);
@@ -33,6 +38,7 @@ async function plan(trx,scope,parent,body){
  const remainingOpen=p.openCents+apps.reduce((n,a)=>n+v.cents(a.amount),0);
  const memoCredit=memoLots.reduce((n,l)=>n+l.availableCents,0);
  if(p.originalCents>0 && remainingOpen!==p.remainingCents+memoCredit)throw ruleError('Original obligations and prior credits cannot be reconciled safely.',409);
+ const cancelledCents=apps.filter(isWriteOffApplication).reduce((n,a)=>n+v.cents(a.amount),0);
  let releasedHeld=0;
  for(const a of apps){const lot=p.state.credits.find(c=>c.credit_id===a.credit_id);if(a.receipt_id || lot?.kind==='held_receipt')releasedHeld+=v.cents(a.amount);
   const rid=a.receipt_id || lot?.origin_receipt_id;if(rid){const events=await trx('receipt_events').where({account_id:scope.accountId,receipt_id:rid});if(events.some(e=>e.kind==='exception_flagged') && !events.some(e=>e.kind.startsWith('resolved_')))throw ruleError('Resolve the receipt bounced-check exception before rebilling.',409);}
@@ -40,12 +46,12 @@ async function plan(trx,scope,parent,body){
  if(spec.transfer && target.entityId===scope.entityId)throw ruleError('Choose another business to transfer released credit.',400);
  const movedHeld=spec.transfer?releasedHeld:0;
  const same=target.entityId===scope.entityId;
- const sourceAfter=p.state.billedCents+releasedHeld-p.remainingCents;
+ const sourceAfter=p.state.billedCents+releasedHeld+cancelledCents-p.remainingCents;
  const targetBefore=same?sourceAfter:targetState.billedCents;
- const held=targetState.credits.filter(c=>c.kind==='held_receipt').reduce((n,c)=>n+c.availableCents,0)+(same?releasedHeld:movedHeld);
+ const held=availableHeldCents(targetState.credits)+(same?releasedHeld:movedHeld);
  const use=Math.min(held,Math.max(0,targetBefore+spec.total));
  const impact={originalInvoiceId:parent.customer_invoice_id,originalNumber:parent.invoice_number,sourceEntityId:scope.entityId,replacementEntityId:target.entityId,chargesReversed:v.dollars(p.remainingCents),correctedCharges:v.dollars(spec.total),chargeDelta:v.dollars(spec.total-p.remainingCents),releasedReceiptCredit:v.dollars(releasedHeld),transferredCredit:v.dollars(movedHeld),sourceBalanceAfter:v.dollars(same?targetBefore+spec.total-use:sourceAfter),replacementBalance:v.dollars(targetBefore+spec.total-use),creditApplied:v.dollars(use),reason:spec.why,date:spec.date,lines:spec.lines};
- const fingerprint=sha(JSON.stringify({source:p.state.ledgerFingerprint,target:targetState.ledgerFingerprint,spec,voided:p.voided,memos:p.memos}));
+ const fingerprint=sha(JSON.stringify({source:p.state.ledgerFingerprint,target:targetState.ledgerFingerprint,spec,voided:p.voided,memos:p.memos,cancelledCents:cancelledCents || undefined}));
  return {p,target,targetState,spec,apps,memoLots,issueLots,impact,fingerprint};
 }
 async function preview(db,args){
@@ -53,9 +59,14 @@ async function preview(db,args){
  return ctx.run(scope.entityId,()=>db.transaction(async trx=>{await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');const p=await plan(trx,scope,parent,args.body);return {impact:p.impact,previewFingerprint:p.fingerprint};}));
 }
 async function release(trx,scope,app,{date,why},actorId,voidId){
- const lot=app.credit_id?(await ledger.creditLots(trx,scope)).find(c=>c.credit_id===app.credit_id):null;
  await ledger.reverseApplication(trx,scope,app,{date,actorId,reason:why,compatibility:false});
- if(lot){
+ if(isWriteOffApplication(app)){
+  await service.post(trx,scope,v.cents(app.amount),actorId,why,'rebill_adjustment_reversal',voidId,date,app.carrying_invoice_id);
+  return null;
+ }
+ if(app.credit_id){
+  const lot=(await ledger.creditLots(trx,scope)).find(c=>c.credit_id===app.credit_id);
+  if(!lot)throw ruleError('Credit application has no reversible funding lot.',409);
   const event=await trx('client_credit_events').where({credit_id:lot.credit_id,application_id:app.application_id,kind:'application'}).first();
   if(!event)throw ruleError('Credit application has no reversible funding event.',409);
   await trx('client_credit_events').insert({...base(scope),credit_id:lot.credit_id,amount:event.amount,direction:1,kind:'reversal',reversal_of:event.event_id,effective_date:date,reason:why});
@@ -73,7 +84,7 @@ async function replacement(trx,scope,original,spec,actorId,voidId){
  const map={[scope.customerId]:{customer_id:scope.customerId,invoiceNote:`Replacement of ${original.invoice_number}. Original preserved and marked void. ${spec.why}`,issueReason:spec.why,includeCreditStatement:true}};
  const query=await require('../invoice/createInvoice/createInvoiceQueries').fetchInitialQueryItems(trx,map,scope.accountId,{billingDate:spec.date});
  const account=await require('../billingEntities/invoice-entity').letterhead(trx,scope.accountId,(await invoices.getAccountPayToInfo(trx,scope.accountId)));
- const held=state.credits.filter(l=>l.kind==='held_receipt').reduce((n,l)=>n+l.availableCents,0),use=Math.min(held,Math.max(0,state.billedCents+spec.total));
+ const held=availableHeldCents(state.credits),use=Math.min(held,Math.max(0,state.billedCents+spec.total));
  const total=(state.billedCents+spec.total-use)/100;
  const calculated={customer_id:scope.customerId,lastInvoiceDate:null,invoiceTotal:total,preRetainerInvoiceTotal:total,retainerAppliedToInvoice:0,remainingRetainer:0,preCreditInvoiceTotal:(state.billedCents+spec.total)/100,heldCreditAvailable:held/100,heldCreditApplied:use/100,
   outstandingInvoices:{outstandingInvoiceTotal:state.billedCents/100,outstandingInvoiceRecords:targets.filter(t=>t.remaining!==0).map(t=>t.latestRow)},
@@ -97,7 +108,11 @@ async function commit(db,args){
   const {spec,target}=p,vid=await service.nextId(trx,'invoice_voids','void_id');
   const artifact=await service.document(trx,scope,{title:'Original invoice void',number:parent.invoice_number,amount:-p.p.remainingCents/100,date:spec.date,why:spec.why,details:[`Only new uncredited charges reversed: ${v.dollars(p.p.remainingCents)}. Balance forward retained.`,`Corrected charges: ${v.dollars(spec.total)}. No new received money.`]});
   const [voided]=await trx('invoice_voids').insert({...base(scope),void_id:vid,original_invoice_id:parent.customer_invoice_id,amount:v.dollars(p.p.remainingCents),reason:spec.why,actor_id:args.actorId,effective_date:spec.date,...artifact}).returning('*');
-  const released=[];for(const app of p.apps)released.push(await release(trx,scope,app,spec,args.actorId,vid));
+  const released=[];
+  for(const app of p.apps){
+   const lot=await release(trx,scope,app,spec,args.actorId,vid);
+   if(lot)released.push(lot);
+  }
   let left=Math.max(0,p.p.remainingCents),state=await ledger.read(trx,scope);
   for(const o of state.obligations.filter(o=>Number(o.original_invoice_id)===parent.customer_invoice_id)){const n=Math.min(left,o.openCents);if(n<=0)continue;left-=n;await ledger.application(trx,scope,{obligation:o,amountCents:n,date:spec.date,actorId:args.actorId,reason:spec.why,sourceKind:'invoice_void',sourceKey:`void/${vid}/${o.obligation_id}`,compatibility:false});}
   if(left)throw ruleError('The remaining original charges cannot be reversed safely.',409);
@@ -116,4 +131,4 @@ async function commit(db,args){
   return {void:voided,rebill:link,replacement:result.parent,impact:p.impact,message:'Original preserved and marked void. Corrected invoice finalized with a new number.'};
  });
 }
-module.exports={preview,commit};
+module.exports={preview,commit,release};
