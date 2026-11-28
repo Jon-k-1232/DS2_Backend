@@ -454,3 +454,45 @@ Local application was performed individually on ds2_local, ds2_clean and ds2_sce
 048 first introduced joined work/job views.049 is its required forward correction: joined projections live in `billing_reads`, and original single-table `billing_scope` definitions continue to support row locking. Apply048 immediately followed by049 before deploying H10; never leave writers on048 alone. Every file uses `psql -X -1 -v ON_ERROR_STOP=1 -f`, no file-level BEGIN/COMMIT. Both were manually applied to ds2_local, ds2_clean and ds2_scenarios. No source/audit rows or backfill change; no new index.
 
 Current inventory: **48 forward migrations002–049; next free050**. Scenario reset discovers both; `migration-H10.spec.js` tests reruns, exact view/source preservation and every row-lock mode with a competing physical-row lock. Local evidence and future rollout are in [H10 results](../docs/decisions/2026-09-26-run-H10-results.md) and [operations](../docs/platform/operations.md).
+
+## 051 — immutable uploaded tracker minutes (2026-11-27)
+
+`051.timesheet_uploaded_duration.sql` adds `timesheet_entries.uploaded_duration`: set once on insert, never changed, so re-uploading a tracker after a reviewer corrected its minutes is still recognised as a duplicate. It backfills every existing row from `duration` (rows corrected before 051 keep their corrected minutes as the baseline).
+
+**Apply it last, after the H2 cutover amendment and the legacy obligation derivation.** The backfill writes one audit event per tracker row (32,814 on the 2026-11-28 production copy). The amendment planner counts post-cutover `timesheet_entries` audit events as "financial decisions resumed", so applying 051 first makes the amendment refuse with *"Billing or financial decisions have resumed."* Rehearsed on a local production copy: 019 → 020–049 (044 before 043) → amendment → derivation → 051 succeeds with drift 0. The backfill took 77–173 s locally; include it in the maintenance window.
+
+## 052 — business billability rules
+
+Apply `052.billability_rules.sql` by hand in production after 051, in one transaction with `psql -X -1 -v ON_ERROR_STOP=1 -f`. It adds audited per-business rules, a default-true setting for unlisted work and an optional same-account business owner for job categories. It is safe to re-run. Starter values are applied separately.
+
+## 053 — statement drafts
+
+Apply `053.statement_drafts.sql` by hand in production after 052 and before enabling the new backend, in one transaction (`psql -X -1 -v ON_ERROR_STOP=1 -f`). It creates the audited `statement_drafts` table, its one-open-draft index and its status-transition and no-delete guards. It performs no backfill and is safe to re-run.
+
+Behavior that ships with it:
+- **No `workThroughDate`:** API calls without it keep today's billing-day selection.
+- **With a `workThroughDate`:** it limits **work lines** only. Recurring fees due by the billing day are always included, whatever the work-through date (owner decision 2026-11-28).
+- **UI default:** the end of the previous month.
+
+## 054 — client integrity flags (domino guard)
+
+Apply `054.client_integrity_flags.sql` by hand in production after 053 and before enabling the Phase 3b backend, in one transaction (`psql -X -1 -v ON_ERROR_STOP=1 -f`). It creates the audited `client_integrity_flags` table (columns `flag_id, account_id, billing_entity_id, customer_id, code, detail jsonb, detected_at, resolved_at, resolved_by_user_id, resolution_reason`), a **partial unique index that allows one open flag per account, business, client and code**, and a guard trigger: a flag is never deleted, and the only allowed change is the one-way open → resolved transition (customer and resolver must belong to the flag's account). It performs no backfill and is safe to re-run (`IF NOT EXISTS`, triggers dropped before they are recreated).
+
+Behavior that ships with it:
+- **After a committed financial write** for a client, an integrity check is queued in-process, debounced 2 s per client, one running check at a time per account. It never runs inside the request's transaction and a failure is logged, never thrown. It checks: Create invoices, Account audit and AR agree (the per-client form of `scripts/drift-check.js`); no unbilled billable line on a job its business may not bill; tracker-sourced work created after the branch keeps its source; statements issued by the new code have lines plus write-offs equal to charges.
+- **A failed check opens a flag.** Finalize, CSV and draft send refuse with 409 for a client+business with an open flag ("Integrity check failed: <code>. Open Explain this account to fix, or an admin can acknowledge with a reason."). An admin can acknowledge with `POST /accountAudit/flags/:flagId/acknowledge/:accountID/:userID` and a reason of 3–500 characters. A check that passes again clears its own open flag; a later failure after an acknowledgement opens a new flag.
+- **Daily check.** The whole-account check runs inside the existing 9 AM daily job, behind `RUN_SCHEDULED_AUTOMATIONS` (off unless `'true'` outside production), and sends one notification to the admins summarizing new flags.
+- **Activation boundary.** The same file creates the audited, append-only `client_integrity_activation` table (`activation_id, account_id, code, version, activated_at`) and, after its audit and immutability triggers are installed (so the seed is audited), seeds one row per existing account for each invariant (`three_view_drift`, `unbilled_wrong_business_job`, `tracker_source_lost`, `statement_lines_mismatch`). Each account and code is seeded once: a re-run moves no existing boundary and gives an account created since the first run the code's ORIGINAL boundary, which precedes all of that account's data, so a re-run never exempts work the guard already covers (`WHERE NOT EXISTS` on the account and code, plus `ON CONFLICT DO NOTHING`). That original time is kept in the append-only `client_integrity_installation` table (`code, installed_at`), written once on the first run whether or not any account exists yet (a database where an earlier version of 054 already seeded boundaries keeps their earliest `activated_at`), so a first run on an empty database still fixes the boundary that later accounts receive. The two event-based invariants judge only work created, and statements issued, at or after their row's `activated_at`: older history (including statements that already had a priced issue payload before this guard existed) stays visible in Explain as a record to review and can never open a flag that blocks billing. A statement issued at or after the boundary must carry its frozen issue record: one without it (other than a cutover source) is itself a `statement_lines_mismatch` and opens a flag. A row whose `created_at` is NULL is dated by its frozen issue's `issued_at` or its audited insert event; with neither it is undated history, shown in Explain for review and never a flag on that basis alone. The other two judge the current books and clear themselves once fixed. An account with no row has no boundary (a new account's data all counts). Before 054 is applied there is no boundary table at all, and Explain treats every statement without a frozen issue as history. Run 054 at the moment the guard is deployed: that moment is the boundary.
+- **Before 054 is applied** the flag lookup finds no table and does not block billing; nothing else changes.
+- Checks are off when `NODE_ENV=test` unless `DS2_INTEGRITY_CHECKS=true`.
+- `BILLING_LEGACY_WRITEOFF_GATE=true` (only while a deployment still runs the pre-fix write-off gate) makes a pending bill-day write-off count in the Create invoices "Checks" chip.
+
+## 055 — business default job type (2026-11-28)
+
+`055.business_default_job_type.sql` is a separate change; 054 is reserved for the explainer and domino guard. Apply it by hand in production after 052, in one transaction (`psql -X -1 -v ON_ERROR_STOP=1 -f`). It is safe to re-run and does no backfill.
+
+- **What it adds.** `billing_entities.default_job_type_id`, nullable, with a foreign key to `customer_job_types` (`ON DELETE SET NULL`).
+- **Guard trigger.** `ds2_entity_default_job_type` refuses a type from another account, or one whose category another business owns (P0400).
+- **Audit.** Changes go through the existing `billing_entities` audit capture.
+- **Behavior.** It is NULL everywhere after the migration, so nothing changes until an admin sets a default on Billing businesses.
+

@@ -106,9 +106,12 @@ describe('scripts/migrate.js — pure logic (no DB)', () => {
          const sql = 'DO $body$\nBEGIN\nPERFORM $nested$BEGIN;$nested$;\nEND;\n$body$;\nCOMMIT;\n';
          expect(() => assertPlainSql(sql, 'test')).to.throw(/plain SQL/);
       });
-      it('accepts every shipped numbered migration file (48 files, 002–049)', () => {
-         const migrations = listMigrations(path.join(__dirname, '..', '..', 'migrations'));
-         expect(migrations.length).to.equal(48);
+      it('accepts every shipped numbered migration file (002 onward; 48 files through 049 plus later additions)', () => {
+         const dir = path.join(__dirname, '..', '..', 'migrations');
+         const migrations = listMigrations(dir);
+         const numbered = fs.readdirSync(dir).filter(f => /^\d{3}\..+\.sql$/.test(f));
+         expect(migrations.length).to.be.at.least(48);
+         expect(migrations.length).to.equal(numbered.length);
          for (const m of migrations) {
             const sql = fs.readFileSync(m.file, 'utf8');
             expect(() => assertPlainSql(sql, m.name), m.name).to.not.throw();
