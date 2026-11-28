@@ -74,6 +74,8 @@ describe('H1 — isolated businesses, cutover, mistakes and transfers',function(
   const retainer=await s.retainer(client,80,{entityId:a});const body={customerId:client.id,sourceEntityId:a,destinationEntityId:b,retainerId:retainer.retainer_id,expectedSnapshotId:retainer.retainer_id,amount:'30.00',reason:'Owner requested advisory credit'};const key=randomUUID();
   await s.refused(()=>req('post','/transactions/createTransaction/1/1',{entityId:b,transaction:s.transaction(client,jobB,10,{selectedRetainerID:retainer.retainer_id})}),200,500,/retainer|matching/i);
   await s.refused(()=>req('post','/billing-entities/transfers',body,'staff',key),403,403,/unauthorized/i);
+  // Plain staff cannot list every client's credit transfers either (Trello: employee can read all transfers).
+  await s.refused(()=>req('get','/billing-entities/transfers',undefined,'staff'),403,403,/unauthorized/i);
   const first=ok(await req('post','/billing-entities/transfers',body,'admin',key));expect(first.sourceAvailable).to.equal(50);expect(first.destinationCredit).to.equal(30);
   const before=await s.allState();const again=ok(await req('post','/billing-entities/transfers',body,'admin',key));expect(again).to.deep.equal(first);expect(await s.allState()).to.deep.equal(before);
   const customer=await auditSvc.getCustomer(s.db,1,client.id);
