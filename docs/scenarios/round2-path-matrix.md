@@ -22,7 +22,7 @@ Feature proof filenames below are under `test/integration/`, with suffix `.integ
 | GET | `/billing-entities/balances` | Manager | H1 |
 | GET | `/billing-entities/review` | Admin | H1 |
 | POST | `/billing-entities/review/:entryID/resolve` | Admin | H1 |
-| GET | `/billing-entities/transfers` | Employee (history) | H1 |
+| GET | `/billing-entities/transfers` | Manager or admin (history) | H1 |
 | POST | `/billing-entities/transfers` | Admin | H1 |
 | GET | `/billing-entities/work/:transactionID` | Admin | H1 |
 | POST | `/billing-entities/work/:transactionID` | Admin | H1 |

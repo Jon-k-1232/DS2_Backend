@@ -30,7 +30,7 @@ H2 adds true original-debt aging under these business scopes. Revised analytics 
 
 **Transactions → Credit transfers** moves unused legacy retainer/prepayment funds between businesses for the same client. It appends a source balance snapshot and destination prepayment with one immutable transfer, reason and idempotency record. No customer-payment row or new cash receipt is created. The source and destination remain linked. Transfer-marked roots must not be re-imported as cash receipts by H2.
 
-Only `admin` and `super admin`, case-insensitively through `requireAdmin`, can post a transfer, alone. Managers and employees can read its history. Validate two different businesses, source ownership, current snapshot, available cents and active destination. Same UUID key and input returns the committed response; changed input with that key or a stale new request returns409. H2 extends the screen with unused receipt-credit lots through `/credits/transfers`, preserving origin receipt lineage. Issued statement credit cannot be transferred as held cash.
+Only `admin` and `super admin`, case-insensitively through `requireAdmin`, can post a transfer, alone. Reading its history (`GET /transfers`) requires a manager or admin (`requireManagerOrAdmin`: `manager`, `admin`, `super admin`, `owner`); employees get 403. Validate two different businesses, source ownership, current snapshot, available cents and active destination. Same UUID key and input returns the committed response; changed input with that key or a stale new request returns409. H2 extends the screen with unused receipt-credit lots through `/credits/transfers`, preserving origin receipt lineage. Issued statement credit cannot be transferred as held cash.
 
 No period close or approval workflow exists. H3 owns enforcement of the addendum on existing write-offs, refunds/adjustments, bounced-check exceptions and money-bearing duplicate removal. H1 applies it to new transfers from introduction.
 
@@ -45,7 +45,7 @@ All paths are under `/billing-entities`; account and actor come from the verifie
 | GET | `/balances?customerId=` | Financial operator | Per-business B, next statement and held funds; aggregate totals |
 | GET | `/review?limit=&offset=` | Admin | Unresolved evidence, source and sourceHash; paginated count |
 | POST | `/review/:entryID/resolve` | Admin | entityId, expectedSourceHash, reason |
-| GET | `/transfers` | Authenticated | Account transfer history |
+| GET | `/transfers` | Manager or admin | Account transfer history |
 | POST | `/transfers` | Admin | customerId, sourceEntityId, destinationEntityId, retainerId, expectedSnapshotId, amount, reason; UUID Idempotency-Key |
 | GET | `/work/:transactionID` | Admin | Reclassification evidence and source_hash |
 | POST | `/work/:transactionID` | Admin | entityId, expectedSourceHash, reason; unissued/unfunded only |

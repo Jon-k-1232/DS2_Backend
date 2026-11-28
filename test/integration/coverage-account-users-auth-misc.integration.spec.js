@@ -311,7 +311,8 @@ describe('integration: coverage — account / user / auth / notifications / heal
             is_account_active: account9001Before.is_account_active,
             account_statement: newStatement,
             account_interest_statement: account9001Before.account_interest_statement,
-            account_invoice_template_option: account9001Before.account_invoice_template_option,
+            // A stored NULL template is sent as "" (the router refuses a non-string; "" clears to NULL).
+            account_invoice_template_option: account9001Before.account_invoice_template_option ?? '',
             account_info_id: accountInfo9001Before.account_info_id,
             account_street: accountInfo9001Before.account_street,
             account_city: accountInfo9001Before.account_city,
@@ -370,7 +371,8 @@ describe('integration: coverage — account / user / auth / notifications / heal
             is_account_active: account9001Before.is_account_active,
             account_statement: newStatement,
             account_interest_statement: account9001Before.account_interest_statement,
-            account_invoice_template_option: account9001Before.account_invoice_template_option,
+            // A stored NULL template is sent as "" (the router refuses a non-string; "" clears to NULL).
+            account_invoice_template_option: account9001Before.account_invoice_template_option ?? '',
             account_info_id: accountInfo9001Before.account_info_id,
             account_street: accountInfo9001Before.account_street,
             account_city: accountInfo9001Before.account_city,
@@ -397,11 +399,12 @@ describe('integration: coverage — account / user / auth / notifications / heal
          expect(after9001.account_statement).to.equal(newStatement);
       });
 
-      it('validation failure: an explicit null for a required field (account_type) raises a real 500 (no NOT NULL guard before the DB)', async () => {
+      it('validation failure: an explicit null for a required field (account_type) is refused with a 400 before the DB', async () => {
          // Note: knex's .update() silently DROPS undefined-valued keys from the
          // SET clause (the column is simply left untouched), so merely omitting
-         // account_type from the body is not a validation failure — it has to be
-         // sent as an explicit null to reach the NOT NULL constraint.
+         // account_type from the body is not a validation failure. An explicit
+         // null used to reach the NOT NULL constraint and 500; the router now
+         // refuses a blank/null type up front.
          const body = {
             account_id: A,
             account_name: account9001Before.account_name,
@@ -414,7 +417,8 @@ describe('integration: coverage — account / user / auth / notifications / heal
             is_account_mailing_address: true
          };
          const res = await h.as('admin').put('/account/updateAccount').send({ account: body });
-         expect(res.status).to.equal(500);
+         expect(res.status).to.equal(400);
+         expect(res.body.message).to.equal('Account type must be Business or Individual.');
       });
 
       itRejectsUnauthenticated('put', () => '/account/updateAccount');
@@ -445,7 +449,8 @@ describe('integration: coverage — account / user / auth / notifications / heal
                account_type: before.account_type,
                account_statement: newStatement,
                account_interest_statement: before.account_interest_statement,
-               account_invoice_template_option: before.account_invoice_template_option
+               // A stored NULL template is sent as "" (the router refuses a non-string; "" clears to NULL).
+               account_invoice_template_option: before.account_invoice_template_option ?? ''
                // No is_account_active, created_at, or account_information field —
                // exactly what the business-settings form sends.
             };
@@ -528,7 +533,8 @@ describe('integration: coverage — account / user / auth / notifications / heal
                account_type: before.account_type,
                account_statement: newStatement,
                account_interest_statement: before.account_interest_statement,
-               account_invoice_template_option: before.account_invoice_template_option,
+               // A stored NULL template is sent as "" so validation passes and the request reaches the transaction.
+               account_invoice_template_option: before.account_invoice_template_option ?? '',
                account_info_id: 999999999, // passes the >0-integer check but matches no real row
                account_street: uniqueName('COV-should-not-persist-either'),
                is_this_address_active: true,

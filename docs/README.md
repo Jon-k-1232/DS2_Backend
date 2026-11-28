@@ -383,7 +383,7 @@ All account IDs and actors come from the verified session. `A` means Admin or Su
 | GET | `/billing-entities/balances` | M | [Business entities](platform/billing-entities.md#api) |
 | GET | `/billing-entities/review` | A | [Business entities](platform/billing-entities.md#api) |
 | POST | `/billing-entities/review/:entryID/resolve` | A | [Business entities](platform/billing-entities.md#api) |
-| GET | `/billing-entities/transfers` | Authenticated | [Business entities](platform/billing-entities.md#api) |
+| GET | `/billing-entities/transfers` | Manager or admin | [Business entities](platform/billing-entities.md#api) |
 | POST | `/billing-entities/transfers` | A | [Business entities](platform/billing-entities.md#api) |
 | GET | `/billing-entities/work/:transactionID` | A | [Business entities](platform/billing-entities.md#api) |
 | POST | `/billing-entities/work/:transactionID` | A | [Business entities](platform/billing-entities.md#api) |

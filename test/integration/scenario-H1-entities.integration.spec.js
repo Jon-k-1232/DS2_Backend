@@ -77,6 +77,14 @@ describe('H1 — isolated businesses, cutover, mistakes and transfers',function(
   // Plain staff cannot list every client's credit transfers either (Trello: employee can read all transfers).
   await s.refused(()=>req('get','/billing-entities/transfers',undefined,'staff'),403,403,/unauthorized/i);
   const first=ok(await req('post','/billing-entities/transfers',body,'admin',key));expect(first.sourceAvailable).to.equal(50);expect(first.destinationCredit).to.equal(30);
+  // A manager can list transfers, and the one just created is there. The clean-room fixture has no
+  // manager user, so the staff user (user_id 3) is promoted for this request only (same pattern as H7);
+  // its seeded access_level is captured first and restored afterwards.
+  const {access_level:staffLevel}=await s.db('users').where({user_id:3}).first('access_level');
+  await s.db('users').where({user_id:3}).update({access_level:'Manager'});
+  try{const listed=await req('get','/billing-entities/transfers',undefined,'staff');expect(listed.status,JSON.stringify(listed.body)).to.equal(200);
+   expect(listed.body.transfers.some(t=>t.transfer_id===first.transfer.transfer_id)).to.equal(true);}
+  finally{await s.db('users').where({user_id:3}).update({access_level:staffLevel});}
   const before=await s.allState();const again=ok(await req('post','/billing-entities/transfers',body,'admin',key));expect(again).to.deep.equal(first);expect(await s.allState()).to.deep.equal(before);
   const customer=await auditSvc.getCustomer(s.db,1,client.id);
   for(const [entity,available,prepaid,transferredIn,transferredOut] of [[a,50,80,0,30],[b,30,0,30,0],[null,80,80,30,30]]){

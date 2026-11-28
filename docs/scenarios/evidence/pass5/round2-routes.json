@@ -33,7 +33,7 @@
     "method": "GET",
     "path": "/billing-entities/transfers",
     "feature": "H1",
-    "role": "Employee (history)"
+    "role": "Manager"
   },
   {
     "method": "POST",

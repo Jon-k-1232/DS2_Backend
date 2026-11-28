@@ -273,7 +273,7 @@ Customer/recurring, job, catalog, quote and user mutations in this guide preserv
 
 ## H1 business scope (2026-09-26)
 
-Business settings, tracker assignment and opening allocation are Admin/Super Admin only. New cross-business credit transfers use the existing case-insensitive `requireAdmin`; any one admin can act, with no second approver. Managers/employees can read transfer history. H3 now enforces the same admin-only rule on write-off CRUD, retainer events, corrections, bounced-check actions and monetary duplicate removal, with role checks before business/form validation. Existing entry/payment/finalize/read permissions are unchanged.
+Business settings, tracker assignment and opening allocation are Admin/Super Admin only. New cross-business credit transfers use the existing case-insensitive `requireAdmin`; any one admin can act, with no second approver. Managers can read transfer history (`GET /billing-entities/transfers` requires Manager or Admin); employees cannot. H3 now enforces the same admin-only rule on write-off CRUD, retainer events, corrections, bounced-check actions and monetary duplicate removal, with role checks before business/form validation. Existing entry/payment/finalize/read permissions are unchanged.
 
 [Business entity contracts and rules](../platform/billing-entities.md) and [H1 results](../decisions/2026-09-26-run-H1-results.md) supersede earlier account-wide scope descriptions.
 

@@ -220,7 +220,7 @@ Migration026 captures changes to this feature's audited customer/financial recor
 
 ## H1 business scope (2026-09-26)
 
-Retainer/prepayment roots and children belong to one business. Funds cannot pay another business’s work. `/payments/transfers` appends equal source/destination retainer evidence and one immutable transfer without a new cash-payment row. Only Admin/Super Admin can transfer, alone; managers/employees can read history. Transfer roots/evidence cannot be edited or deleted in place. H3 now enforces the owner addendum on existing refund/adjustment APIs and screens: admin and super admin may act alone; other roles have no posting controls and receive HTTP 403.
+Retainer/prepayment roots and children belong to one business. Funds cannot pay another business’s work. `/payments/transfers` appends equal source/destination retainer evidence and one immutable transfer without a new cash-payment row. Only Admin/Super Admin can transfer, alone; managers can read history, employees cannot. Transfer roots/evidence cannot be edited or deleted in place. H3 now enforces the owner addendum on existing refund/adjustment APIs and screens: admin and super admin may act alone; other roles have no posting controls and receive HTTP 403.
 
 [Business entity contracts and rules](../platform/billing-entities.md) and [H1 results](../decisions/2026-09-26-run-H1-results.md) supersede earlier account-wide scope descriptions.
 

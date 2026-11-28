@@ -7,7 +7,7 @@ function add(router,prefix,feature,role,filter=()=>true){
   for(const method of Object.keys(layer.route.methods))routes.push({method,path:prefix+(layer.route.path==='/'?'':layer.route.path),feature,role:typeof role==='function'?role(layer.route.path,method):role});
  }
 }
-add(require('../../src/endpoints/billingEntities/entities-router'),'/billing-entities','H1',(p,m)=>m!=='get'?'admin':p==='/transfers'?'employee':['/','/balances','/cutover/candidates'].includes(p)?'manager':'admin');
+add(require('../../src/endpoints/billingEntities/entities-router'),'/billing-entities','H1',(p,m)=>m!=='get'?'admin':['/','/balances','/cutover/candidates','/transfers'].includes(p)?'manager':'admin');
 add(require('../../src/endpoints/payments/payments-router'),'/payments','H2',(p,m)=>m==='get' || p==='/receipts'?'manager':'admin',p=>p==='/open-obligations' || p.startsWith('/receipts'));
 add(require('../../src/endpoints/payments/credits-router'),'/credits','H2',(p,m)=>m==='get'?'manager':'admin');
 const corrections=require('../../src/endpoints/corrections/corrections-router');

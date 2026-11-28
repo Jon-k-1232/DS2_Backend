@@ -165,28 +165,62 @@ accountRouter
       // name and statements and stored the text "null" in the pickers (Trello #28). Refuse those values
       // here too: a business name is required, pickers take only their known values, and the interest
       // rate is a percentage from 0 to 100 (or empty to clear it).
-      const textValue = value => (typeof value === 'string' ? value.trim() : value);
-      if (Object.prototype.hasOwnProperty.call(accountTableFields, 'account_name')) {
-         const name = textValue(accountTableFields.account_name);
-         if (!name || name === 'null' || name === 'undefined') return res.status(400).send({ status: 400, message: 'Business name is required.' });
+      // Text fields must arrive as strings: `true` or `["Business"]` used to slip through the checks.
+      const hasAccountField = key => Object.prototype.hasOwnProperty.call(accountTableFields, key);
+      const refuse = message => res.status(400).send({ status: 400, message });
+      // The current row is read at most once (account_type legacy check and the logo check below).
+      let currentAccountPromise;
+      const loadCurrentAccount = () => {
+         if (!currentAccountPromise) {
+            currentAccountPromise = db('accounts').where('account_id', req.user.account_id).first('account_type', 'storage_slug');
+         }
+         return currentAccountPromise;
+      };
+      if (hasAccountField('account_name')) {
+         const name = typeof accountTableFields.account_name === 'string' ? accountTableFields.account_name.trim() : '';
+         if (!name || name === 'null' || name === 'undefined') return refuse('Business name is required.');
          accountTableFields.account_name = name;
       }
-      if (Object.prototype.hasOwnProperty.call(accountTableFields, 'account_type')) {
-         const type = String(textValue(accountTableFields.account_type) ?? '').toLowerCase();
-         if (type !== '' && !['business', 'individual'].includes(type)) return res.status(400).send({ status: 400, message: 'Account type must be Business or Individual.' });
-         accountTableFields.account_type = type === '' ? null : type;
+      if (hasAccountField('account_type')) {
+         // account_type is NOT NULL: a blank or null type is refused here instead of failing in SQL.
+         const rawType = accountTableFields.account_type;
+         const type = typeof rawType === 'string' ? rawType.trim() : '';
+         if (!type) return refuse('Account type must be Business or Individual.');
+         if (['business', 'individual'].includes(type.toLowerCase())) {
+            accountTableFields.account_type = type.toLowerCase();
+         } else {
+            // Account creation accepts any type, so a settings save may echo a stored legacy value
+            // (e.g. "Partnership"). Accept that echo, but leave the column out of the UPDATE: this read
+            // is outside the write transaction, so writing the stored value back could undo a
+            // concurrent change to Business/Individual.
+            const currentAccount = await loadCurrentAccount();
+            const storedType = typeof currentAccount?.account_type === 'string' ? currentAccount.account_type : null;
+            if (storedType === null || storedType.trim().toLowerCase() !== type.toLowerCase()) {
+               return refuse('Account type must be Business or Individual.');
+            }
+            delete accountTableFields.account_type;
+         }
       }
-      if (Object.prototype.hasOwnProperty.call(accountTableFields, 'account_invoice_template_option')) {
-         const template = textValue(accountTableFields.account_invoice_template_option) ?? '';
-         if (template !== '' && template !== 'template_one') return res.status(400).send({ status: 400, message: 'Choose an invoice template.' });
+      if (hasAccountField('account_invoice_template_option')) {
+         // Strings only (null included is refused); "" clears the template.
+         const rawTemplate = accountTableFields.account_invoice_template_option;
+         if (typeof rawTemplate !== 'string') return refuse('Choose an invoice template.');
+         const template = rawTemplate.trim();
+         if (template !== '' && template !== 'template_one') return refuse('Choose an invoice template.');
          accountTableFields.account_invoice_template_option = template === '' ? null : template;
       }
-      if (Object.prototype.hasOwnProperty.call(accountTableFields, 'account_invoice_interest_rate')) {
-         const raw = textValue(accountTableFields.account_invoice_interest_rate);
-         if (raw === null || raw === '') accountTableFields.account_invoice_interest_rate = null;
-         else {
-            const rate = Number(raw);
-            if (!Number.isFinite(rate) || rate < 0 || rate > 100) return res.status(400).send({ status: 400, message: 'Interest rate must be a percentage from 0 to 100.' });
+      if (hasAccountField('account_invoice_interest_rate')) {
+         // Only a JS number or a numeric string; `true` used to save 1% and `[]` 0%.
+         const rawRate = accountTableFields.account_invoice_interest_rate;
+         const rateText = typeof rawRate === 'string' ? rawRate.trim() : null;
+         if (rawRate === null || rateText === '') {
+            accountTableFields.account_invoice_interest_rate = null;
+         } else {
+            // Any string Number() accepts ("1e1" saves 10, "0x10" saves 16), then the finite 0–100 check.
+            let rate = NaN;
+            if (typeof rawRate === 'number') rate = rawRate;
+            else if (rateText !== null) rate = Number(rateText);
+            if (!Number.isFinite(rate) || rate < 0 || rate > 100) return refuse('Interest rate must be a percentage from 0 to 100.');
             accountTableFields.account_invoice_interest_rate = rate;
          }
       }
@@ -207,7 +241,7 @@ accountRouter
          const rawLogo = accountTableFields.account_company_logo;
          const trimmedLogo = typeof rawLogo === 'string' ? rawLogo.trim() : rawLogo;
          if (trimmedLogo !== null && trimmedLogo !== undefined && trimmedLogo !== '') {
-            const [currentAccount] = await accountService.getAccount(db, req.user.account_id);
+            const currentAccount = await loadCurrentAccount();
             const allowedLogoPrefixes = resolveOwnLogoPrefixes({ storageSlug: currentAccount?.storage_slug });
             if (!isAuthorizedDownloadKey(trimmedLogo, allowedLogoPrefixes)) {
                return res.status(400).send({ status: 400, message: 'Invalid logo file key.' });
