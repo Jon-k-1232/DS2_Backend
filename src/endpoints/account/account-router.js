@@ -161,6 +161,36 @@ accountRouter
       accountTableFields.account_id = req.user.account_id;
       accountInfoTableFields.account_id = req.user.account_id;
 
+      // The settings form used to post every field from an empty form, so one change blanked the firm
+      // name and statements and stored the text "null" in the pickers (Trello #28). Refuse those values
+      // here too: a business name is required, pickers take only their known values, and the interest
+      // rate is a percentage from 0 to 100 (or empty to clear it).
+      const textValue = value => (typeof value === 'string' ? value.trim() : value);
+      if (Object.prototype.hasOwnProperty.call(accountTableFields, 'account_name')) {
+         const name = textValue(accountTableFields.account_name);
+         if (!name || name === 'null' || name === 'undefined') return res.status(400).send({ status: 400, message: 'Business name is required.' });
+         accountTableFields.account_name = name;
+      }
+      if (Object.prototype.hasOwnProperty.call(accountTableFields, 'account_type')) {
+         const type = String(textValue(accountTableFields.account_type) ?? '').toLowerCase();
+         if (type !== '' && !['business', 'individual'].includes(type)) return res.status(400).send({ status: 400, message: 'Account type must be Business or Individual.' });
+         accountTableFields.account_type = type === '' ? null : type;
+      }
+      if (Object.prototype.hasOwnProperty.call(accountTableFields, 'account_invoice_template_option')) {
+         const template = textValue(accountTableFields.account_invoice_template_option) ?? '';
+         if (template !== '' && template !== 'template_one') return res.status(400).send({ status: 400, message: 'Choose an invoice template.' });
+         accountTableFields.account_invoice_template_option = template === '' ? null : template;
+      }
+      if (Object.prototype.hasOwnProperty.call(accountTableFields, 'account_invoice_interest_rate')) {
+         const raw = textValue(accountTableFields.account_invoice_interest_rate);
+         if (raw === null || raw === '') accountTableFields.account_invoice_interest_rate = null;
+         else {
+            const rate = Number(raw);
+            if (!Number.isFinite(rate) || rate < 0 || rate > 100) return res.status(400).send({ status: 400, message: 'Interest rate must be a percentage from 0 to 100.' });
+            accountTableFields.account_invoice_interest_rate = rate;
+         }
+      }
+
       // review/full-audit-2026-09 finding 2: account_company_logo was written
       // completely unvalidated and later flows straight into getObject()
       // (fetchAccountLogo above, and addInvoiceDetail.js's loadCompanyLogo) —

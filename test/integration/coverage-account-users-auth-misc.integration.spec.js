@@ -332,6 +332,34 @@ describe('integration: coverage — account / user / auth / notifications / heal
          expect(row.account_statement).to.equal(newStatement);
       });
 
+      it('#28: saving only the interest rate leaves the name, type, statements and template untouched', async () => {
+         const before = await db('accounts').where({ account_id: A }).first();
+         const res = await h.as('admin').put('/account/updateAccount').send({ account: { account_invoice_interest_rate: '1.5' } });
+         expect(res.status).to.equal(200);
+         const after = await db('accounts').where({ account_id: A }).first();
+         expect(Number(after.account_invoice_interest_rate)).to.equal(1.5);
+         for (const k of ['account_name', 'account_type', 'account_statement', 'account_interest_statement', 'account_invoice_template_option']) expect(after[k]).to.equal(before[k]);
+         await db('accounts').where({ account_id: A }).update({ account_invoice_interest_rate: before.account_invoice_interest_rate });
+      });
+
+      it('#28: a blank name, "null" pickers and an out-of-range rate are refused and nothing changes', async () => {
+         const before = await db('accounts').where({ account_id: A }).first();
+         for (const [body, message] of [
+            [{ account_name: '   ' }, /Business name is required/],
+            [{ account_name: 'null' }, /Business name is required/],
+            [{ account_type: 'null' }, /Business or Individual/],
+            [{ account_invoice_template_option: 'null' }, /invoice template/],
+            [{ account_invoice_interest_rate: '150' }, /0 to 100/],
+            [{ account_invoice_interest_rate: 'abc' }, /0 to 100/]
+         ]) {
+            const res = await h.as('admin').put('/account/updateAccount').send({ account: body });
+            expect(res.status, JSON.stringify(body)).to.equal(400);
+            expect(res.body.message).to.match(message);
+         }
+         const after = await db('accounts').where({ account_id: A }).first();
+         expect(after).to.deep.equal(before);
+      });
+
       it('account-1-untouchable: account_id:1 injected in the body is ignored — account_id is taken from the caller\'s own session (9001), never the body', async () => {
          const before1 = await db('accounts').where({ account_id: 1 }).first();
          const newStatement = uniqueName('COV-injection-statement');

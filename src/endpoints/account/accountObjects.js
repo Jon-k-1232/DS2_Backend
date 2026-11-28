@@ -68,6 +68,7 @@ const restoreDataTypesAccountOnUpdate = newAccount => {
   if (hasField(newAccount, 'account_statement')) accountFields.account_statement = newAccount.account_statement;
   if (hasField(newAccount, 'account_interest_statement')) accountFields.account_interest_statement = newAccount.account_interest_statement;
   if (hasField(newAccount, 'account_invoice_template_option')) accountFields.account_invoice_template_option = newAccount.account_invoice_template_option;
+  if (hasField(newAccount, 'account_invoice_interest_rate')) accountFields.account_invoice_interest_rate = newAccount.account_invoice_interest_rate;
   if (hasField(newAccount, 'account_company_logo')) accountFields.account_company_logo = newAccount.account_company_logo;
   // created_at is intentionally never written by an update — only
   // restoreDataTypesAccountOnCreate (a real creation) should ever set it.
