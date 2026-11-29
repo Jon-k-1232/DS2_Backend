@@ -226,8 +226,8 @@ const timesheetsService = {
                .where('te.account_id', accountID)
                .andWhere('te.user_id', userId)
                .andWhere('te.is_deleted', false)
-               .andWhere('te.time_tracker_start_date', '>=', monthQuery.start)
-               .andWhere('te.time_tracker_end_date', '<=', monthQuery.end);
+               .andWhere('te.time_tracker_start_date', '<=', monthQuery.end)
+               .andWhere('te.time_tracker_end_date', '>=', monthQuery.start);
          })
          .select('*')
          .from('ranked_entries')
@@ -242,8 +242,8 @@ const timesheetsService = {
          .where('account_id', accountID)
          .andWhere('user_id', userId)
          .andWhere('is_deleted', false)
-         .andWhere('time_tracker_start_date', '>=', monthQuery.start)
-         .andWhere('time_tracker_end_date', '<=', monthQuery.end)
+         .andWhere('time_tracker_start_date', '<=', monthQuery.end)
+         .andWhere('time_tracker_end_date', '>=', monthQuery.start)
          .countDistinct('timesheet_name as count')
          .first()
          .then(result => parseInt((result && result.count) || 0, 10));
