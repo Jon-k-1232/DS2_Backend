@@ -20,7 +20,8 @@ async function getAging(db,accountId,options={},legacyAging){
   const customers=await trx('public.customers').where({account_id:accountId});
   const rows=[];
   for(const entity of entities)await context.run(entity.billing_entity_id,async()=>{
-   const old=await legacyAging(trx,accountId,{limit:2147483647,offset:0,excludeIds:options.excludeIds});
+   const old=await legacyAging(trx,accountId,{limit:2147483647,offset:0,excludeIds:options.excludeIds,
+    cutoff:options.asOf || options.recordedThrough ? cutoff : null});
    const excluded=new Set((options.excludeIds || []).map(Number));
    const selectedCustomers=customers.filter(c=>!excluded.has(c.customer_id));
    const states=await require('../payments/receipt-balances').readMany(trx,{accountId:Number(accountId),entityId:entity.billing_entity_id,customerIds:selectedCustomers.map(c=>c.customer_id)},cutoff);

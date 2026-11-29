@@ -130,15 +130,15 @@ const customerAgingCtes = excludeFragment => `
          )`;
 
 const accountsReceivableService = {
-   async getAging(db, accountId, { search = '', limit = 50, offset = 0, filter = null, sort = null, direction = 'desc', excludeIds = [] } = {}) {
+   async getAging(db, accountId, { search = '', limit = 50, offset = 0, filter = null, sort = null, direction = 'desc', excludeIds = [], cutoff = null } = {}) {
       const scope=require('../billingEntities/entity-context');
       if(!db.isTransaction && typeof db.transaction==='function')return db.transaction(async trx=>{
          await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-         return accountsReceivableService.getAging(trx,accountId,{search,limit,offset,filter,sort,direction,excludeIds});
+         return accountsReceivableService.getAging(trx,accountId,{search,limit,offset,filter,sort,direction,excludeIds,cutoff});
       });
       if(require('../../utils/auditContext').storage.getStore()?.billingScope && !scope.current()) {
          const rows=[];for(const entity of await scope.entities(db,accountId)) {
-            const result=await scope.run(entity.billing_entity_id,()=>accountsReceivableService.getAging(db,accountId,{search,limit:1000000,offset:0,filter,sort,direction,excludeIds}));
+            const result=await scope.run(entity.billing_entity_id,()=>accountsReceivableService.getAging(db,accountId,{search,limit:1000000,offset:0,filter,sort,direction,excludeIds,cutoff}));
             rows.push(...result.rows.map(r=>({...r,billing_entity_id:entity.billing_entity_id,billing_entity_name:entity.name,entity_key:`${r.customer_id}:${entity.billing_entity_id}`})));
          }
          const key=sort || 'oldest_days',sign=direction==='asc'?1:-1;
@@ -176,6 +176,53 @@ const accountsReceivableService = {
             : `${sortConfig.expr} ${dir}, c.customer_id ASC`
          : 'ca.oldest_days DESC NULLS LAST, ca.total_outstanding DESC, c.customer_id ASC';
 
+      const visible = (date, saved = 'created_at') => cutoff
+         ? `AND ${date} <= :asOf AND ${saved} <= :recordedThrough`
+         : '';
+      const lastPaymentCte = `last_payment AS (
+            SELECT DISTINCT ON (customer_id)
+               customer_id,
+               payment_date,
+               ABS(payment_amount) AS payment_amount
+            FROM customer_payments
+            WHERE account_id = :accountId
+              ${visible('payment_date')}
+            ORDER BY customer_id, payment_date DESC, payment_id DESC
+         )`;
+      const workSincePayment = `EXISTS (
+               SELECT 1 FROM customer_transactions ct
+               WHERE ct.customer_id = c.customer_id
+                 AND ct.account_id = :accountId
+                 AND ct.is_transaction_billable = true
+                 ${visible('ct.transaction_date', 'ct.created_at')}
+                 AND (lp.payment_date IS NULL OR ct.transaction_date > lp.payment_date)
+            )`;
+
+      // Historical row membership, balances and ages come from the obligation
+      // ledger. A customer may owe money then even if their balance is zero now.
+      if (cutoff) {
+         return db.raw(`
+            WITH ${lastPaymentCte},
+            statements AS (
+               SELECT DISTINCT ON (customer_id) customer_id, invoice_date, COUNT(*)::int AS statement_count
+               FROM customer_invoices
+               WHERE account_id = :accountId AND parent_invoice_id IS NULL
+                 ${visible('invoice_date')}
+               GROUP BY customer_id, invoice_date
+               ORDER BY customer_id, invoice_date DESC
+            )
+            SELECT c.customer_id, c.is_commercial_customer,
+                   s.invoice_date AS statement_date, s.invoice_date AS most_recent_invoice_date,
+                   COALESCE(s.statement_count, 0) AS statement_count,
+                   lp.payment_date AS last_payment_date, lp.payment_amount::float8 AS last_payment_amount,
+                   ${workSincePayment} AS has_work_since_last_payment
+            FROM customers c
+            LEFT JOIN statements s ON s.customer_id = c.customer_id
+            LEFT JOIN last_payment lp ON lp.customer_id = c.customer_id
+            WHERE c.account_id = :accountId
+         `, { accountId, ...cutoff });
+      }
+
       const dataSql = `
          WITH ${customerAgingCtes(excludeFragment)},
          billed_charges AS (
@@ -205,15 +252,7 @@ const accountsReceivableService = {
             WHERE bc.this_and_newer - bc.amount < ca1.total_outstanding
             GROUP BY bc.customer_id
          ),
-         last_payment AS (
-            SELECT DISTINCT ON (customer_id)
-               customer_id,
-               payment_date,
-               ABS(payment_amount) AS payment_amount
-            FROM customer_payments
-            WHERE account_id = :accountId
-            ORDER BY customer_id, payment_date DESC, payment_id DESC
-         )
+         ${lastPaymentCte}
          SELECT
             c.customer_id,
             c.display_name,
@@ -236,13 +275,7 @@ const accountsReceivableService = {
             END AS oldest_open_charge_days,
             lp.payment_date AS last_payment_date,
             lp.payment_amount AS last_payment_amount,
-            EXISTS (
-               SELECT 1 FROM customer_transactions ct
-               WHERE ct.customer_id = c.customer_id
-                 AND ct.account_id = :accountId
-                 AND ct.is_transaction_billable = true
-                 AND (lp.payment_date IS NULL OR ct.transaction_date > lp.payment_date)
-            ) AS has_work_since_last_payment
+            ${workSincePayment} AS has_work_since_last_payment
          FROM customers c
          JOIN customer_aging ca ON ca.customer_id = c.customer_id
          LEFT JOIN oldest_open oo ON oo.customer_id = c.customer_id
