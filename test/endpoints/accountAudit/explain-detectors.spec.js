@@ -1048,8 +1048,12 @@ describe('explainer: priced like Create invoices, diagnosed like the guard', () 
       const rows = [{ customer_id: 7, billing_entity_id: 1, lastWorkThrough: '2026-10-31', openDraftId: null }];
       const loaded = await queries.loadPreBillRows(db, 9001, rows, { period });
       expect(calls).to.have.length(2);
-      expect(calls[0].sql).to.include("jj.billing_entity_id IS NULL OR public.ds2_effective_entity(jj.account_id,'customer_jobs',jj.customer_job_id,jj.billing_entity_id)");
-      expect(calls[0].sql).to.include("= public.ds2_effective_entity(x.account_id,'customer_transactions',x.transaction_id,x.billing_entity_id)");
+      // Set-based: the job's stored business (non-null here, so it is its effective business) against the line's
+      // effective business, computed from the same sidecars public.ds2_effective_entity reads (migration 037).
+      expect(calls[0].sql).to.include('jj.billing_entity_id IS NULL OR jj.billing_entity_id = xe.entity_id');
+      expect(calls[0].sql).to.include('CROSS JOIN LATERAL (SELECT COALESCE(x.billing_entity_id, xe_s.billing_entity_id, xe_a.billing_entity_id, xe_r.billing_entity_id) AS entity_id) xe');
+      for (const sidecar of ['public.legacy_billing_scopes xe_s', 'public.legacy_financial_entity_attributions xe_a',
+         'public.billing_entity_reviews xe_v JOIN public.billing_entity_resolutions xe_r']) expect(calls[0].sql).to.include(sidecar);
       expect(calls[0].sql).to.include('FROM public.customer_jobs jj');
       expect(loaded.lines.map(l => l.transaction_id)).to.deep.equal([2]);
       expect(logic.preBillChecks({ rows, ...loaded }).get('7:1')).to.deep.equal({ count: 0, codes: [] });

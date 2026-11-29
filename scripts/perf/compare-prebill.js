@@ -1,0 +1,562 @@
+'use strict';
+/* eslint-disable no-console */
+// Pre-bill checks (Create invoices grid): proves the set-based grid load and the codes-only logic pass return
+// EXACTLY what the previous implementation returned, and times both.
+//
+//    node scripts/perf/compare-prebill.js
+//
+// It runs, in order:
+//   1. dataset validation: account 1 has EXPECTED_CLIENTS clients, the grid lists rows and its lines query returns
+//      lines (an empty account would otherwise compare "identical" with zero scopes);
+//   2. equality, old vs new, inside one repeatable-read snapshot: the grid's rows, then every client x business,
+//      lines + statements + checks for BOTH legacy-gate settings;
+//   3. a plan check of the new grid lines query (EXPLAIN ANALYZE VERBOSE, read as JSON, never printed): no
+//      ds2_effective_entity call at all, and ds2_entity_match evaluated only inside the materialized names CTE,
+//      in a single loop over the distinct names;
+//   4. timings: the COMPLETE route GET /invoices/createInvoice/AccountsWithBalance/1/:id, called in-process
+//      (the real router handler, no socket), 3 warm runs each with the old and the new pre-bill phase swapped
+//      in; plus the pre-bill phase alone. The new route must answer 200 in < ROUTE_BUDGET_MS with checks
+//      available ('ok') on every row, and its response must deep-equal the old one.
+//
+// Target: ONLY the local test database 127.0.0.1:5433/ds2_local (account 1 production copy). Host, port and
+// database are fixed below and verified on the connection before any other query; the session is read-only
+// (default_transaction_read_only=on) and the database user and password are read from the worktree's .env.local
+// at run time. The server reports 5432 when Docker maps host port 5433 to container port 5432, or 5433 when listening there directly.
+// Output is counts, booleans and timings only: no client names, notes, record ids, scope keys,
+// query plans or credentials.
+//
+// "old" = verbatim copies (below) of the code as of commit 1df9fbc: loadLines' grid path (with the general
+// eligibility it used), loadPreBillRows and preBillChecks with its four line detectors. detectOpenDrafts and
+// detectBilldayWriteoffDoubleCredit were not changed and are shared. "new" = the modules in src/.
+const fs = require('fs');
+const path = require('path');
+const util = require('util');
+const { performance } = require('perf_hooks');
+
+const root = path.resolve(__dirname, '../..');
+const TARGET = Object.freeze({ host: '127.0.0.1', port: 5433, database: 'ds2_local' });
+const ACCOUNT = 1;
+const RUNS = 3;
+const EXPECTED_CLIENTS = 339; // account 1 of the production copy loaded into ds2_local
+const ROUTE_BUDGET_MS = 1000;
+
+process.env.NODE_ENV = 'test';
+require('../../test/setup'); // test mode, no outbound switches; refuses any non-local socket
+require('../../src/utils/auditContext'); // entity scope + search path per query, as in the server
+
+const rules = require('../../src/endpoints/billingRules/line-rules');
+const { TRACKER_BUSINESS, TRACKER_RULES, TRACKER_REASON } = require('../../src/endpoints/billingRules/recheck').fragments;
+const scope = require('../../src/endpoints/billingEntities/entity-context');
+const { billingDateToday } = require('../../src/endpoints/invoice/billingDate');
+const { workPeriod } = require('../../src/endpoints/invoice/workPeriod');
+const { attachLateWork } = require('../../src/endpoints/invoice/lateWork');
+const { findCustomersNeedingInvoices } = require('../../src/endpoints/invoice/invoiceEligibility/invoiceEligibility');
+const { loadInternalCustomerIds } = require('../../src/endpoints/timesheets/internal-customers');
+const { allowedJob } = require('../../src/endpoints/job/tracker-job-patterns');
+const queries = require('../../src/endpoints/accountAudit/explain/explain-queries');
+const logic = require('../../src/endpoints/accountAudit/explain/explain-logic');
+
+// ════════════════════════════════════════════════════════════════════════════════════════════════
+// OLD IMPLEMENTATION (verbatim copy, commit 1df9fbc) — explain-queries.js
+// ════════════════════════════════════════════════════════════════════════════════════════════════
+const old = {};
+{
+   const ids = list => [...new Set((list || []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
+   const asHistory = (rows, column) => rows.map(r => ({ ...r, [column]: false }));
+
+   function eligibility(period, { jobs = 'public.customer_jobs', lineBusiness = false } = {}) {
+      if (period === 'any') return { sql: 'true', bindings: [], test: () => true };
+      const billingDate = period?.billingDate || billingDateToday();
+      const workThroughDate = period?.workThroughDate || billingDate;
+      const occurrence = 'EXISTS (SELECT 1 FROM public.recurring_charge_occurrences o WHERE o.transaction_id=x.transaction_id)';
+      const date = workThroughDate < billingDate
+         ? { sql: `x.transaction_date <= ? AND (x.transaction_date <= ? OR ${occurrence})`, bindings: [billingDate, workThroughDate] }
+         : { sql: 'x.transaction_date <= ?', bindings: [workThroughDate] };
+      const visible = lineBusiness ? `
+                  AND (jj.billing_entity_id IS NULL OR public.ds2_effective_entity(jj.account_id,'customer_jobs',jj.customer_job_id,jj.billing_entity_id)
+                     = public.ds2_effective_entity(x.account_id,'customer_transactions',x.transaction_id,x.billing_entity_id))` : '';
+      return {
+         sql: `(${date.sql}
+         AND NOT EXISTS (SELECT 1 FROM public.recurring_charge_occurrences o WHERE o.transaction_id=x.transaction_id AND o.state='skipped')
+         AND (EXISTS (SELECT 1 FROM ${jobs} jj JOIN public.customer_job_types jt ON jt.account_id=jj.account_id AND jt.job_type_id=jj.job_type_id
+                WHERE jj.account_id=x.account_id AND jj.customer_job_id=x.customer_job_id${visible}) OR ${occurrence}))`,
+         bindings: date.bindings
+      };
+   }
+
+   async function loadLines(db, accountId, customerIds, { entityId = null, unbilledOnly = false, period = null, trackerSince = null, pricePeriod = null, installed = true } = {}) {
+      const list = ids(customerIds);
+      if (!list.length) return [];
+      const eligible = eligibility(period, { lineBusiness: unbilledOnly });
+      const priced = period === 'any' && pricePeriod ? eligibility(pricePeriod, { jobs: 'customer_jobs' }) : null;
+      const withAudit = !unbilledOnly;
+      const { rows } = await db.raw(`
+      WITH ${withAudit ? `audited AS (
+         SELECT v.entity_id::integer AS transaction_id, (v.after_value->>'source_timesheet_entry_id')::integer AS entry_id
+         FROM public.audit_events v
+         WHERE v.account_id=? AND v.customer_id = ANY(?::int[]) AND v.entity='customer_transactions' AND v.action='insert'
+           AND v.after_value->>'source_timesheet_entry_id' IS NOT NULL
+      ), ` : ''}lines AS (
+         SELECT x.*, public.ds2_effective_entity(x.account_id,'customer_transactions',
+            x.transaction_id,x.billing_entity_id) AS entity_id, src.tracker_entity,
+            ${withAudit ? `(SELECT array_agg(DISTINCT e.entry_id ORDER BY e.entry_id) FROM (
+               SELECT a.timesheet_entry_id AS entry_id FROM public.ai_category_training_examples a
+                  JOIN public.timesheet_entries te ON te.account_id=a.account_id AND te.timesheet_entry_id=a.timesheet_entry_id
+                  WHERE a.account_id=x.account_id AND a.transaction_id=x.transaction_id AND a.timesheet_entry_id IS NOT NULL
+               UNION SELECT au.entry_id FROM audited au WHERE au.transaction_id=x.transaction_id) e) AS tracker_link_entry_ids`
+               : 'NULL::integer[] AS tracker_link_entry_ids'},
+            ${withAudit ? `(SELECT CASE WHEN b.since IS NULL THEN true WHEN x.created_at IS NOT NULL THEN x.created_at >= b.since
+               ELSE (SELECT bool_or(v.occurred_at >= b.since) FROM public.audit_events v WHERE v.account_id=x.account_id AND v.customer_id=x.customer_id
+                  AND v.entity='customer_transactions' AND v.entity_id=x.transaction_id::text AND v.action='insert') END
+               FROM (SELECT ?::timestamp AS since) b)` : 'NULL::boolean'} AS after_branch${priced ? `,
+            ${priced.sql} AS in_period` : ''}
+         FROM public.customer_transactions x ${TRACKER_BUSINESS}
+         WHERE x.account_id=? AND x.customer_id = ANY(?::int[])
+         ${unbilledOnly ? 'AND x.customer_invoice_id IS NULL AND x.is_transaction_billable AND ' + eligible.sql
+            : 'AND (x.customer_invoice_id IS NOT NULL OR ' + eligible.sql + ')'}
+      )
+      SELECT l.transaction_id, l.customer_id, l.entity_id, l.customer_invoice_id, l.is_transaction_billable,
+         l.total_transaction, l.quantity, l.transaction_type, l.transaction_date::date::text AS transaction_date,
+         concat_ws(' ', l.detailed_work_description, l.note) AS notes, l.customer_job_id,
+         j.billing_entity_id AS job_entity_id, c.billing_entity_id AS category_entity_id, t.job_description AS job_label,
+         ${rules.reasons} AS rule_reasons, array_remove(ARRAY[${TRACKER_REASON}], NULL) AS tracker_reasons,
+         l.source_timesheet_entry_id, l.tracker_link_entry_ids, l.after_branch${priced ? ', l.in_period' : ''}
+      FROM lines l ${rules.joins} ${TRACKER_RULES}
+      WHERE true ${entityId == null ? '' : 'AND l.entity_id=?'}
+      ORDER BY l.customer_id, l.transaction_date, l.transaction_id`,
+      [...(withAudit ? [Number(accountId), list, trackerSince] : []), ...(priced ? priced.bindings : []), Number(accountId), list, ...eligible.bindings, ...(entityId == null ? [] : [Number(entityId)])]);
+      return installed ? rows : asHistory(rows, 'after_branch');
+   }
+
+   async function loadPreBillRows(db, accountId, rows, { period = null } = {}) {
+      const scopes = [...new Map(rows.map(r => [`${r.customer_id}:${r.billing_entity_id ?? ''}`,
+         { customer_id: Number(r.customer_id), entity_id: r.billing_entity_id == null ? null : Number(r.billing_entity_id) }])).values()];
+      if (!scopes.length) return { lines: [], statements: [], writeoffs: [] };
+      return scope.run(null, async () => {
+         const lines = await loadLines(db, accountId, scopes.map(s => s.customer_id), { unbilledOnly: true, period });
+         const { rows: newest } = await db.raw(`
+         SELECT k.customer_id, k.entity_id, s.customer_invoice_id, s.invoice_number, s.invoice_date::text AS invoice_date,
+            s.end_date::text AS end_date, s.created_at::text AS created_at_exact, s.total_charges, s.total_write_offs,
+            (SELECT COALESCE(sum(t.total_transaction),0) FROM public.customer_transactions t WHERE t.account_id=s.account_id
+               AND t.customer_invoice_id=s.customer_invoice_id AND t.is_transaction_billable) AS stamped_lines_total,
+            COALESCE((SELECT jsonb_agg(jsonb_build_object('writeoff_id', w.writeoff_id, 'writeoff_amount', w.writeoff_amount,
+                  'writeoff_date', w.writeoff_date::text, 'created_at_exact', w.created_at::text))
+               FROM customer_writeoffs w WHERE w.account_id=? AND w.customer_id=k.customer_id
+                 AND w.billing_entity_id IS NOT DISTINCT FROM k.entity_id
+                 AND w.created_at >= s.invoice_date::timestamp AND w.created_at < s.created_at), '[]'::jsonb) AS billday
+         FROM jsonb_to_recordset(?::jsonb) AS k(customer_id integer, entity_id integer)
+         JOIN LATERAL (
+            SELECT i.* FROM customer_invoices i
+            WHERE i.account_id=? AND i.customer_id=k.customer_id AND i.billing_entity_id IS NOT DISTINCT FROM k.entity_id
+              AND (i.parent_invoice_id IS NULL OR i.parent_invoice_id=i.customer_invoice_id)
+            ORDER BY i.invoice_date DESC, i.created_at DESC NULLS LAST, i.customer_invoice_id DESC LIMIT 1
+         ) s ON true`, [Number(accountId), JSON.stringify(scopes), Number(accountId)]);
+         const statements = newest.map(({ billday, ...s }) => s);
+         const writeoffs = newest.flatMap(n => (n.billday || []).map(w => ({ ...w, customer_id: n.customer_id, entity_id: n.entity_id })));
+         return { lines, statements, writeoffs };
+      });
+   }
+   Object.assign(old, { loadLines, loadPreBillRows });
+}
+
+// ════════════════════════════════════════════════════════════════════════════════════════════════
+// OLD IMPLEMENTATION (verbatim copy, commit 1df9fbc) — explain-logic.js preBillChecks and its line detectors
+// ════════════════════════════════════════════════════════════════════════════════════════════════
+{
+   const round2 = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+   const num = n => Number(n) || 0;
+   const day = d => {
+      if (!d) return null;
+      if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}/.test(d)) return d.slice(0, 10);
+      const dt = d instanceof Date ? d : new Date(d);
+      return Number.isNaN(dt.getTime()) ? null : dt.toISOString().slice(0, 10);
+   };
+   const scopeOf = r => `${r.customer_id}:${r.entity_id ?? r.billing_entity_id ?? ''}`;
+   const scopeParts = r => ({ customerId: Number(r.customer_id), entityId: r.entity_id ?? r.billing_entity_id ?? null });
+   const money = n => `$${round2(n).toFixed(2)}`;
+   const MAX_REFS = 25;
+   const PRE_BILL_CODES = Object.freeze(['unbilled_not_billable_type', 'wrong_business_job', 'wrong_year_job', 'late_work',
+      'open_draft', 'billday_writeoff_double_credit']);
+   const q = (s, extra = {}) => new URLSearchParams(Object.entries({ customerId: s.customerId,
+      ...(s.entityId != null ? { entityId: s.entityId } : {}), ...extra }).map(([k, v]) => [k, String(v)])).toString();
+   const FIX = {
+      recheck: s => ({ action: 'recheck_not_billable', label: 'Re-check against the billing rules (admin only); it sets these lines not billable', route: `/billing-rules/recheck?${q(s)}` }),
+      moveJob: (s, ids) => ({ action: 'move_to_allowed_job', label: 'Move these lines to a job this business may bill', route: `/billing-review?${q(s, { transactionIds: ids.join(',') })}` }),
+      voidRebill: (s, ids) => ({ action: 'void_and_rebill', label: 'Void the statement line and rebill it on an allowed job (admin only)', route: `/invoices/corrections?${q(s, { transactionIds: ids.join(',') })}` }),
+      yearJob: (s, ids) => ({ action: 'move_to_year_job', label: "Move to the right year's job, or create it", route: `/billing-review?${q(s, { transactionIds: ids.join(',') })}` }),
+      lateWork: s => ({ action: 'include_or_write_off', label: 'Include these entries on the next statement or write them off', route: `/work-entries?${q(s, { late: 'true' })}` })
+   };
+   const build = ({ code, severity, scope: sc, title, explanation, amount = 0, refs = [], fix, stage, affectsNextStatement = false, lines = null }) => {
+      const issue = { code, severity, title, explanation, amount: round2(amount), refs: refs.slice(0, MAX_REFS), refCount: refs.length,
+         suggestedFix: fix, customerId: sc.customerId, entityId: sc.entityId, ...(stage ? { stage } : {}), affectsNextStatement };
+      if (lines) Object.defineProperty(issue, 'groupLines', { value: lines, enumerable: false });
+      return issue;
+   };
+   const groupBy = (rows, keyFn) => {
+      const map = new Map();
+      for (const r of rows) {
+         const k = keyFn(r);
+         if (!map.has(k)) map.set(k, []);
+         map.get(k).push(r);
+      }
+      return map;
+   };
+   const isBilled = l => l.customer_invoice_id != null;
+   const isBillable = l => l.is_transaction_billable === true || l.is_transaction_billable === 't' || l.is_transaction_billable === 'true';
+   const list = v => (Array.isArray(v) ? v : []);
+   const lineRefs = lines => lines.map(l => ({ kind: 'transaction', id: l.transaction_id }));
+   const sum = (rows, f) => round2(rows.reduce((n, r) => n + f(r), 0));
+   const nextStatementOf = rows => {
+      const current = list(rows).filter(l => l.in_period !== false);
+      return { lines: current.length, amount: sum(current, l => num(l.total_transaction)) };
+   };
+   const nextWording = rows => {
+      const next = nextStatementOf(rows), total = sum(rows, l => num(l.total_transaction));
+      if (next.lines === rows.length) return `would go on the next statement (${money(total)})`;
+      if (!next.lines) return `are not on the next statement: none would be priced for the current billing period (${money(total)} in all, billed later)`;
+      return `include ${next.lines} that would go on the next statement (${money(next.amount)}); the other ${rows.length - next.lines} (${money(total - next.amount)}) would not be priced for the current billing period`;
+   };
+
+   function detectUnbilledNotBillableType(lines) {
+      const bad = lines.filter(l => !isBilled(l) && isBillable(l) && (list(l.rule_reasons).length || list(l.tracker_reasons).length));
+      return [...groupBy(bad, scopeOf).values()].map(rows => {
+         const sc = scopeParts(rows[0]);
+         const reasons = [...new Set(rows.flatMap(r => [...list(r.rule_reasons), ...list(r.tracker_reasons)]))].slice(0, 3).join('; ');
+         return build({ code: 'unbilled_not_billable_type', severity: 'money', scope: sc, amount: sum(rows, r => num(r.total_transaction)),
+            title: `${rows.length} unbilled line(s) are marked billable but the rules say they are not`,
+            explanation: `These lines ${nextWording(rows)}, although the business rules say they are not billable (${reasons}).`,
+            refs: lineRefs(rows), fix: FIX.recheck(sc), stage: 'unbilled', affectsNextStatement: true, lines: rows });
+      });
+   }
+   function detectWrongBusinessJob(lines) {
+      const bad = lines.filter(l => isBillable(l) && l.customer_job_id != null &&
+         !allowedJob({ billing_entity_id: l.job_entity_id, category_entity_id: l.category_entity_id }, l.entity_id));
+      const out = [];
+      for (const rows of groupBy(bad, scopeOf).values()) {
+         const sc = scopeParts(rows[0]);
+         const unbilled = rows.filter(r => !isBilled(r)), issued = rows.filter(isBilled);
+         if (unbilled.length) out.push(build({ code: 'wrong_business_job', severity: 'money', scope: sc, amount: sum(unbilled, r => num(r.total_transaction)),
+            title: `${unbilled.length} unbilled line(s) sit on a job that belongs to another business`,
+            explanation: `The job (or its category) is owned by a different business than the line, so a statement would show the work under the wrong business. These lines ${nextWording(unbilled)}. Move them to a job this business may bill.`,
+            refs: lineRefs(unbilled), fix: FIX.moveJob(sc, unbilled.map(r => r.transaction_id).slice(0, MAX_REFS)), stage: 'unbilled', affectsNextStatement: true, lines: unbilled }));
+         if (issued.length) out.push(build({ code: 'wrong_business_job', severity: 'money', scope: sc, amount: sum(issued, r => num(r.total_transaction)),
+            title: `${issued.length} billed line(s) were issued on a job that belongs to another business`,
+            explanation: 'These lines are already on an issued statement under a job owned by a different business. They cannot be moved; void the line and rebill it on an allowed job.',
+            refs: lineRefs(issued), fix: FIX.voidRebill(sc, issued.map(r => r.transaction_id).slice(0, MAX_REFS)), stage: 'issued' }));
+      }
+      return out;
+   }
+   const YEAR_IN_TEXT = /\b20\d{2}\b/g;
+   const jobYear = label => { const m = /^(\d{4})\b/.exec(label || ''); return m ? m[1] : null; };
+   function detectWrongYearJob(lines) {
+      const bad = lines.filter(l => {
+         if (!isBillable(l) || l.customer_job_id == null) return false;
+         const year = jobYear(l.job_label);
+         const named = [...new Set(String(l.notes || '').match(YEAR_IN_TEXT) || [])];
+         return year && named.length === 1 && named[0] !== year;
+      });
+      const out = [];
+      for (const rows of groupBy(bad, scopeOf).values()) {
+         const sc = scopeParts(rows[0]);
+         for (const [stage, subset] of [['unbilled', rows.filter(r => !isBilled(r))], ['issued', rows.filter(isBilled)]]) {
+            if (!subset.length) continue;
+            out.push(build({ code: 'wrong_year_job', severity: stage === 'issued' ? 'record' : 'money', scope: sc, amount: sum(subset, r => num(r.total_transaction)),
+               title: `${subset.length} ${stage === 'issued' ? 'billed' : 'unbilled'} line(s) name a different tax year than their job`,
+               explanation: 'The notes mention one tax year while the job is for another, so the work may be filed under the wrong year\'s return. Move it to the right year\'s job, or create that job first.',
+               refs: lineRefs(subset), fix: FIX.yearJob(sc, subset.map(r => r.transaction_id).slice(0, MAX_REFS)), stage, affectsNextStatement: stage === 'unbilled',
+               lines: stage === 'unbilled' ? subset : null }));
+         }
+      }
+      return out;
+   }
+   function detectLateWork(lines) {
+      const late = lines.filter(l => !isBilled(l) && isBillable(l) && l.last_through && day(l.transaction_date) && day(l.transaction_date) <= day(l.last_through));
+      return [...groupBy(late, scopeOf).values()].map(rows => {
+         const sc = scopeParts(rows[0]);
+         const oldest = rows.map(r => day(r.transaction_date)).sort()[0];
+         return build({ code: 'late_work', severity: 'money', scope: sc, amount: sum(rows, r => num(r.total_transaction)),
+            title: `${rows.length} entr${rows.length === 1 ? 'y' : 'ies'} dated before the last statement's work-through date`,
+            explanation: `Work entered after the last statement (through ${day(rows[0].last_through)}; oldest ${oldest}) worth ${money(sum(rows, r => num(r.total_transaction)))} was never billed. Include it on the next statement or write it off.`,
+            refs: lineRefs(rows), fix: FIX.lateWork(sc), stage: 'unbilled', affectsNextStatement: true, lines: rows });
+      });
+   }
+   // Unchanged by this change: shared with the current module.
+   const { detectOpenDrafts, detectBilldayWriteoffDoubleCredit } = logic;
+
+   function preBillChecks({ rows, lines, statements = [], writeoffs = [], legacyGate = false }) {
+      const throughByScope = new Map(rows.map(r => [`${r.customer_id}:${r.billing_entity_id ?? ''}`, r.lastWorkThrough]));
+      const withThrough = lines.map(l => ({ ...l, last_through: l.last_through ?? throughByScope.get(scopeOf(l)) ?? null }));
+      const drafts = rows.filter(r => r.openDraftId != null).map(r => ({ draft_id: r.openDraftId, customer_id: r.customer_id, billing_entity_id: r.billing_entity_id }));
+      const issues = [...detectUnbilledNotBillableType(withThrough), ...detectWrongBusinessJob(withThrough), ...detectWrongYearJob(withThrough),
+         ...detectLateWork(withThrough), ...detectOpenDrafts(drafts), ...detectBilldayWriteoffDoubleCredit({ statements, writeoffs, legacyGate })]
+         .filter(i => i.affectsNextStatement && PRE_BILL_CODES.includes(i.code));
+      const byScope = groupBy(issues, i => `${i.customerId}:${i.entityId ?? ''}`);
+      return new Map(rows.map(r => {
+         const mine = byScope.get(`${r.customer_id}:${r.billing_entity_id ?? ''}`) || [];
+         const codes = PRE_BILL_CODES.filter(c => mine.some(i => i.code === c));
+         return [`${r.customer_id}:${r.billing_entity_id ?? ''}`, { count: codes.length, codes }];
+      }));
+   }
+   old.preBillChecks = preBillChecks;
+}
+
+// ════════════════════════════════════════════════════════════════════════════════════════════════
+// harness
+// ════════════════════════════════════════════════════════════════════════════════════════════════
+// The current module functions, captured before useForRoute() swaps the module exports.
+const NEW = Object.freeze({ loadPreBillRows: queries.loadPreBillRows, preBillChecks: logic.preBillChecks, loadLines: queries.loadLines });
+const impl = {
+   old: { load: (db, rows, period) => old.loadPreBillRows(db, ACCOUNT, rows, { period }), checks: old.preBillChecks,
+      lines: (db, ids, period) => old.loadLines(db, ACCOUNT, ids, { unbilledOnly: true, period }) },
+   new: { load: (db, rows, period) => NEW.loadPreBillRows(db, ACCOUNT, rows, { period }), checks: NEW.preBillChecks,
+      lines: (db, ids, period) => NEW.loadLines(db, ACCOUNT, ids, { unbilledOnly: true, period }) }
+};
+
+// explain-service.preBillChecks calls queries.loadPreBillRows and logic.preBillChecks through the module objects, so
+// the route runs the old or the new pre-bill phase depending on what these exports hold. Everything else in the
+// route (eligibility, late work, engine, audits, grid) is the current code in both cases: only this phase changed.
+function useForRoute(which) {
+   queries.loadPreBillRows = which === 'old' ? old.loadPreBillRows : NEW.loadPreBillRows;
+   logic.preBillChecks = which === 'old' ? old.preBillChecks : NEW.preBillChecks;
+}
+
+function connect() {
+   const envPath = path.join(root, '.env.local');
+   if (!fs.existsSync(envPath)) throw new Error('.env.local is missing from the worktree root.');
+   const env = require('dotenv').parse(fs.readFileSync(envPath));
+   if (!env.DATABASE_USER) throw new Error('.env.local defines no DATABASE_USER.');
+   return require('knex')({ client: 'pg', pool: { min: 0, max: 4 },
+      connection: { ...TARGET, user: env.DATABASE_USER, password: env.DATABASE_PASSWORD, ssl: false,
+         options: '-c default_transaction_read_only=on' } });
+}
+
+async function verifyTarget(db) {
+   const c = db.client.config.connection;
+   if (c.host !== TARGET.host || Number(c.port) !== TARGET.port || c.database !== TARGET.database) throw new Error('Refusing: connection is not the local test database.');
+   const { rows: [s] } = await db.raw("SELECT current_database() AS db, inet_server_port() AS port, current_setting('default_transaction_read_only') AS ro");
+   if (s.db !== TARGET.database || ![5432, 5433].includes(Number(s.port)) || s.ro !== 'on') throw new Error('Refusing: server reports an unexpected database, port or a writable session.');
+}
+
+const same = (a, b) => util.isDeepStrictEqual(a, b);
+const mapPairs = m => [...m.entries()];
+
+/** Compare old vs new on one set of grid rows inside ONE repeatable-read snapshot (the DB is shared). */
+async function compare(db, label, rows, period) {
+   return db.transaction(async trx => {
+      const loaded = { old: await impl.old.load(trx, rows, period), new: await impl.new.load(trx, rows, period) };
+      const out = { label, scopes: new Set(rows.map(r => `${r.customer_id}:${r.billing_entity_id ?? ''}`)).size, lines: {}, statements: {}, checks: {} };
+      // Lines: same rows, same columns and values, same order.
+      const a = loaded.old.lines, b = loaded.new.lines;
+      let lineMismatches = 0; const columns = new Set();
+      for (let i = 0; i < Math.max(a.length, b.length); i++) {
+         if (same(a[i], b[i])) continue;
+         lineMismatches++;
+         // Column NAMES only (schema, not data): which output column differs, never which record.
+         for (const k of new Set([...Object.keys(a[i] || {}), ...Object.keys(b[i] || {})])) if (!same(a[i] && a[i][k], b[i] && b[i][k])) columns.add(k);
+      }
+      out.lines = { old: a.length, new: b.length, mismatches: lineMismatches, ...(lineMismatches ? { mismatchedColumns: [...columns] } : {}) };
+      out.statements = { old: loaded.old.statements.length, new: loaded.new.statements.length,
+         equal: same(loaded.old.statements, loaded.new.statements) && same(loaded.old.writeoffs, loaded.new.writeoffs) };
+      // Checks per row, both legacy-gate settings: full old (old lines + old logic) vs full new, plus each half alone.
+      for (const legacyGate of [false, true]) {
+         const oldChecks = impl.old.checks({ rows, ...loaded.old, legacyGate });
+         const newChecks = impl.new.checks({ rows, ...loaded.new, legacyGate });
+         const logicOnly = impl.new.checks({ rows, ...loaded.old, legacyGate });
+         const mismatchedKeys = [...new Set([...oldChecks.keys(), ...newChecks.keys()])].filter(k => !same(oldChecks.get(k), newChecks.get(k)));
+         const codes = {};
+         for (const v of newChecks.values()) for (const c of v.codes) codes[c] = (codes[c] || 0) + 1;
+         out.checks[`legacyGate=${legacyGate}`] = { scopesCompared: oldChecks.size, keys: newChecks.size, mismatches: mismatchedKeys.length,
+            sameOrder: same(mapPairs(oldChecks), mapPairs(newChecks)), logicOnlyEqual: same(mapPairs(oldChecks), mapPairs(logicOnly)),
+            scopesWithCodes: [...newChecks.values()].filter(v => v.count).length, codes };
+      }
+      return out;
+   }, { isolationLevel: 'repeatable read' });
+}
+
+/** Warm timings of the pre-bill checks phase (load + logic) on the plain pool, as the route runs it. */
+async function time(db, which, rows, period) {
+   const runOnce = async () => {
+      const t0 = performance.now();
+      const data = await impl[which].load(db, rows, period);
+      const t1 = performance.now();
+      impl[which].checks({ rows, ...data, legacyGate: false });
+      const t2 = performance.now();
+      return { totalMs: +(t2 - t0).toFixed(1), queryMs: +(t1 - t0).toFixed(1), logicMs: +(t2 - t1).toFixed(1), lines: data.lines.length };
+   };
+   await runOnce(); // warm-up, not reported
+   const runs = [];
+   for (let i = 0; i < RUNS; i++) runs.push(await runOnce());
+   return runs;
+}
+
+/**
+ * Plan check of the new grid lines query: EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON), read here and reduced to counts;
+ * the plan itself is never printed. Passes when no node evaluates ds2_effective_entity, every node that evaluates
+ * ds2_entity_match sits inside the "CTE names" subplan, and that subplan ran at most once (one pass over the
+ * distinct names; 0 loops = never needed).
+ */
+async function planCheck(db, gridRows, period) {
+   const ids = [...new Set(gridRows.map(r => Number(r.customer_id)))];
+   const explain = { raw: (sql, bindings) => db.raw(`EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) ${sql}`, bindings) };
+   const rows = await scope.run(null, () => impl.new.lines(explain, ids, period));
+   let doc = rows[0] && rows[0]['QUERY PLAN'];
+   if (typeof doc === 'string') doc = JSON.parse(doc);
+   const check = { namesCteFound: false, namesCteLoops: null, distinctTrackerNames: null,
+      entityMatchNodesInNamesCte: 0, entityMatchNodesElsewhere: 0, effectiveEntityNodes: 0 };
+   const mentions = (node, fn) => JSON.stringify(Object.fromEntries(Object.entries(node).filter(([k]) => k !== 'Plans'))).includes(fn);
+   const walk = (node, inNames) => {
+      const isNames = node['Subplan Name'] === 'CTE names';
+      if (isNames) Object.assign(check, { namesCteFound: true, namesCteLoops: node['Actual Loops'], distinctTrackerNames: node['Actual Rows'] });
+      const here = inNames || isNames;
+      if (mentions(node, 'ds2_entity_match')) { if (here) check.entityMatchNodesInNamesCte++; else check.entityMatchNodesElsewhere++; }
+      if (mentions(node, 'ds2_effective_entity')) check.effectiveEntityNodes++;
+      for (const child of node.Plans || []) walk(child, here);
+   };
+   if (doc && doc[0] && doc[0].Plan) walk(doc[0].Plan, false);
+   check.ok = check.namesCteFound && check.namesCteLoops != null && check.namesCteLoops <= 1 && check.entityMatchNodesInNamesCte > 0
+      && check.entityMatchNodesElsewhere === 0 && check.effectiveEntityNodes === 0;
+   return check;
+}
+
+// ─── the complete route, in-process ───────────────────────────────────────────────────────────────
+// The real handler of GET /invoices/createInvoice/AccountsWithBalance/:accountID/:invoiceID, behind the same
+// per-request middleware app.js puts in front of it (auditContext, the account guard, entityContext). Only
+// authentication is replaced, by an admin user of account 1. No socket is opened.
+const ROUTE = '/createInvoice/AccountsWithBalance/:accountID/:invoiceID';
+function routeHandler() {
+   const router = require('../../src/endpoints/invoice/invoice-router');
+   const layer = router.stack.find(l => l.route && l.route.path === ROUTE && l.route.methods.get);
+   if (!layer) throw new Error('The AccountsWithBalance route is not registered.');
+   return layer.route.stack[layer.route.stack.length - 1].handle;
+}
+async function callRoute(handler, db) {
+   const auditContext = require('../../src/utils/auditContext');
+   const { enforceAccountId } = require('../../src/endpoints/auth/account-scope');
+   const urlPath = `/createInvoice/AccountsWithBalance/${ACCOUNT}/0`;
+   // The route logs a warning when a phase fails (it never prints data here: the logger is replaced by a counter).
+   const warn = console.warn, error = console.error;
+   let warnings = 0;
+   console.warn = () => { warnings++; }; console.error = () => { warnings++; };
+   try {
+      const t0 = performance.now();
+      const { status, body } = await new Promise((resolve, reject) => {
+         let code = 200;
+         const res = { headersSent: false, status(c) { code = c; return res; }, send(b) { res.headersSent = true; resolve({ status: code, body: b }); return res; },
+            json(b) { return res.send(b); }, setHeader() {}, set() { return res; }, on() { return res; } };
+         const req = { method: 'GET', path: urlPath, url: urlPath, originalUrl: `/invoices${urlPath}`, params: { accountID: String(ACCOUNT), invoiceID: '0' },
+            query: {}, body: {}, headers: {}, user: { user_id: 0, account_id: ACCOUNT, access_level: 'admin' }, app: { get: k => (k === 'db' ? db : undefined) } };
+         const fail = err => reject(err || new Error('the route called next()'));
+         try {
+            auditContext.middleware(req, res, () => enforceAccountId(req, res, () =>
+               Promise.resolve(scope.middleware(req, res, () => Promise.resolve(handler(req, res, fail)).catch(reject))).catch(reject), req.params.accountID));
+         } catch (err) { reject(err); }
+      });
+      return { ms: performance.now() - t0, status, body, warnings };
+   } finally {
+      console.warn = warn; console.error = error;
+   }
+}
+const routeRows = body => (body && body.outstandingBalanceList && body.outstandingBalanceList.activeOutstandingBalancesData
+   && body.outstandingBalanceList.activeOutstandingBalancesData.activeOutstandingBalances) || [];
+const summarize = r => {
+   const rows = routeRows(r.body);
+   return { ms: +r.ms.toFixed(1), status: r.status, rows: rows.length, rowsWithChecksOk: rows.filter(x => x.checks && x.checks.status === 'ok').length, warnings: r.warnings };
+};
+
+/** Warm timings of the complete route: one warm-up each, then RUNS rounds alternating old and new. */
+async function timeRoute(db) {
+   const handler = routeHandler();
+   const runs = { old: [], new: [] }, last = {};
+   try {
+      for (const which of ['old', 'new']) { useForRoute(which); await callRoute(handler, db); } // warm-up, not reported
+      for (let i = 0; i < RUNS; i++) {
+         for (const which of ['old', 'new']) {
+            useForRoute(which);
+            const r = await callRoute(handler, db);
+            runs[which].push(summarize(r));
+            last[which] = r.body;
+         }
+      }
+   } finally {
+      useForRoute('new');
+   }
+   const a = routeRows(last.old), b = routeRows(last.new);
+   let rowChecksMismatches = 0;
+   for (let i = 0; i < Math.max(a.length, b.length); i++) if (!same(a[i] && a[i].checks, b[i] && b[i].checks)) rowChecksMismatches++;
+   const newOk = runs.new.every(r => r.status === 200 && r.rows > 0 && r.rowsWithChecksOk === r.rows && r.warnings === 0 && r.ms < ROUTE_BUDGET_MS);
+   return { note: `complete route, in-process, warm, ms (budget ${ROUTE_BUDGET_MS})`, old: runs.old, new: runs.new,
+      responseRows: { old: a.length, new: b.length }, rowChecksMismatches, responsesDeepEqual: same(last.old, last.new),
+      newUnderBudgetWithChecks: newOk, ok: newOk && rowChecksMismatches === 0 && same(last.old, last.new) };
+}
+
+async function main() {
+   const db = connect();
+   const result = { target: `${TARGET.host}:${TARGET.port}/${TARGET.database}`, account: ACCOUNT };
+   try {
+      await verifyTarget(db);
+      const billingDate = billingDateToday();
+      const period = workPeriod(undefined, billingDate);
+      result.period = period;
+
+      // A) The rows the route actually checks: eligibility + late work, internal clients left out (invoice-router).
+      const gridRows = await scope.run(null, async () => {
+         const internal = await loadInternalCustomerIds(db, ACCOUNT);
+         const eligible = await attachLateWork(db, ACCOUNT, await findCustomersNeedingInvoices(db, ACCOUNT, billingDate, period), billingDate);
+         return eligible.filter(c => !internal.has(Number(c.customer_id)));
+      });
+
+      // B) Every client x every business of the account (and "no business"), whether or not it is eligible today.
+      // A scope the grid lists keeps its own work-through date and draft; any other gets a fixed earlier date so the
+      // late-work detector is exercised everywhere.
+      const customers = (await db.raw('SELECT customer_id FROM public.customers WHERE account_id=? ORDER BY customer_id', [ACCOUNT])).rows.map(r => r.customer_id);
+      const entities = (await db.raw('SELECT billing_entity_id FROM public.billing_entities WHERE account_id=? ORDER BY billing_entity_id', [ACCOUNT])).rows.map(r => r.billing_entity_id);
+      const byKey = new Map(gridRows.map(r => [`${r.customer_id}:${r.billing_entity_id ?? ''}`, r]));
+      const fallback = new Date(Date.parse(billingDate + 'T00:00:00Z') - 45 * 864e5).toISOString().slice(0, 10);
+      const everyRows = customers.flatMap(c => [...entities, null].map(e => {
+         const g = byKey.get(`${c}:${e ?? ''}`);
+         return { customer_id: c, billing_entity_id: e, lastWorkThrough: g ? g.lastWorkThrough : fallback, openDraftId: g ? g.openDraftId : null };
+      }));
+      result.counts = { clients: customers.length, businesses: entities.length, gridRows: gridRows.length, everyScopeRows: everyRows.length };
+
+      // 1) The dataset must be the one the proof is about: zero scopes would compare "identical" trivially.
+      const datasetProblems = [];
+      if (customers.length !== EXPECTED_CLIENTS) datasetProblems.push(`expected ${EXPECTED_CLIENTS} clients for account ${ACCOUNT}, found ${customers.length}`);
+      if (!gridRows.length) datasetProblems.push('the grid lists no rows for account 1 today');
+      if (datasetProblems.length) throw new Error(`Refusing: not the expected dataset (${datasetProblems.join('; ')}).`);
+
+      // 2) Equality, both legacy-gate settings.
+      result.equality = [await compare(db, 'grid rows (route input)', gridRows, period), await compare(db, 'every client x business', everyRows, period)];
+      if (!result.equality[0].lines.old) throw new Error('Refusing: the grid lines query returned no lines for account 1 (nothing to compare).');
+
+      // 3) The new grid lines query's plan, reduced to counts.
+      result.planCheck = await planCheck(db, gridRows, period);
+
+      // 4) Timings: the complete route (the endpoint budget), then the pre-bill phase alone (breakdown).
+      result.routeTimings = await timeRoute(db);
+      result.preBillPhaseTimings = { note: 'pre-bill checks phase only = loadPreBillRows + preBillChecks, grid rows, warm, ms',
+         old: await time(db, 'old', gridRows, period), new: await time(db, 'new', gridRows, period) };
+   } finally {
+      useForRoute('new');
+      await db.destroy();
+   }
+   const failures = [
+      ...result.equality.flatMap(e => [e.lines.mismatches, e.lines.old !== e.lines.new ? 1 : 0, e.statements.equal ? 0 : 1,
+         ...Object.values(e.checks).flatMap(c => [c.mismatches, c.scopesCompared > 0 ? 0 : 1, c.sameOrder ? 0 : 1, c.logicOnlyEqual ? 0 : 1])]),
+      result.planCheck.ok ? 0 : 1,
+      result.routeTimings.ok ? 0 : 1
+   ].reduce((n, x) => n + x, 0);
+   result.summary = {
+      scopesCompared: Object.fromEntries(result.equality.map(e => [e.label, Object.fromEntries(Object.entries(e.checks).map(([g, c]) => [g, { scopes: c.scopesCompared, mismatches: c.mismatches }]))])),
+      lineMismatches: result.equality.reduce((n, e) => n + e.lines.mismatches, 0),
+      planCheck: result.planCheck.ok, route: result.routeTimings.ok
+   };
+   result.verdict = failures ? `FAIL (${failures} failing checks)` : 'IDENTICAL, plan ok, route under budget';
+   console.log(JSON.stringify(result, null, 2));
+   if (failures) process.exitCode = 1;
+}
+
+main().then(() => process.exit(), err => {
+   // The message only: an error object from the driver may carry query text and bound values.
+   console.error(`compare-prebill failed: ${err && err.message}`);
+   process.exit(1);
+});

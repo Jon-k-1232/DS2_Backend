@@ -30,8 +30,11 @@ const ids = list => [...new Set((list || []).map(Number).filter(n => Number.isIn
  * `lineBusiness: true` applies that view's visibility rule per line, for a load that spans every business
  * (the pre-bill grid, entity scope "all", where the view hides nothing): the job is visible when it has no
  * stored business (shared) or its effective business is the line's own (migration 049 billing_scope.customer_jobs).
+ * `lineEntity` (SQL) names a column already holding the line's effective business (the grid's set-based load,
+ * see gridLines). The job side is then its stored business: the visibility test only reaches it when that is
+ * NOT NULL, and ds2_effective_entity returns a non-null stored id unchanged (COALESCE(eid, ...)).
  */
-function eligibility(period, { jobs = 'public.customer_jobs', lineBusiness = false } = {}) {
+function eligibility(period, { jobs = 'public.customer_jobs', lineBusiness = false, lineEntity = null } = {}) {
    // 'any': every unbilled line, whatever its date. The domino guard checks the whole ledger, so a line
    // that only becomes billable next week is already held to its invariants.
    if (period === 'any') return { sql: 'true', bindings: [], test: () => true };
@@ -41,9 +44,10 @@ function eligibility(period, { jobs = 'public.customer_jobs', lineBusiness = fal
    const date = workThroughDate < billingDate
       ? { sql: `x.transaction_date <= ? AND (x.transaction_date <= ? OR ${occurrence})`, bindings: [billingDate, workThroughDate] }
       : { sql: 'x.transaction_date <= ?', bindings: [workThroughDate] };
-   const visible = lineBusiness ? `
+   const visible = !lineBusiness ? '' : lineEntity ? `
+                  AND (jj.billing_entity_id IS NULL OR jj.billing_entity_id = ${lineEntity})` : `
                   AND (jj.billing_entity_id IS NULL OR public.ds2_effective_entity(jj.account_id,'customer_jobs',jj.customer_job_id,jj.billing_entity_id)
-                     = public.ds2_effective_entity(x.account_id,'customer_transactions',x.transaction_id,x.billing_entity_id))` : '';
+                     = public.ds2_effective_entity(x.account_id,'customer_transactions',x.transaction_id,x.billing_entity_id))`;
    return {
       sql: `(${date.sql}
          AND NOT EXISTS (SELECT 1 FROM public.recurring_charge_occurrences o WHERE o.transaction_id=x.transaction_id AND o.state='skipped')
@@ -80,6 +84,9 @@ function eligibility(period, { jobs = 'public.customer_jobs', lineBusiness = fal
 async function loadLines(db, accountId, customerIds, { entityId = null, unbilledOnly = false, period = null, trackerSince = null, pricePeriod = null, installed = true } = {}) {
    const list = ids(customerIds);
    if (!list.length) return [];
+   // The grid (unbilledOnly) has its own set-based query: same rows, same columns, same order (gridLines).
+   // Explain and the domino guard keep the query below unchanged.
+   if (unbilledOnly) return gridLines(db, accountId, list, { entityId, period, pricePeriod, installed });
    // The grid load spans every business, so it applies the pricing view's job visibility per line: a line on a
    // job its business cannot see is not priced and raises no chip (Explain and the guard still load it).
    const eligible = eligibility(period, { lineBusiness: unbilledOnly });
@@ -126,6 +133,78 @@ async function loadLines(db, accountId, customerIds, { entityId = null, unbilled
       WHERE true ${entityId == null ? '' : 'AND l.entity_id=?'}
       ORDER BY l.customer_id, l.transaction_date, l.transaction_id`,
    [...(withAudit ? [Number(accountId), list, trackerSince] : []), ...(priced ? priced.bindings : []), Number(accountId), list, ...eligible.bindings, ...(entityId == null ? [] : [Number(entityId)])]);
+   return installed ? rows : asHistory(rows, 'after_branch');
+}
+
+// public.ds2_effective_entity (migration 037, the current definition) as set-based joins:
+//    COALESCE(eid, legacy_billing_scopes, legacy_financial_entity_attributions, billing_entity_reviews ⋈ billing_entity_resolutions)
+// Each lookup is unique on (account_id, table_name, record_id) and a review has at most one resolution
+// (review_id UNIQUE), so these LEFT JOINs never add a row, and the COALESCE below picks what the function returns.
+// The function is not inlinable (SET search_path), so calling it per row costs three index probes and a function
+// call each time. If its definition changes, change this too (scripts/perf/compare-prebill.js proves equality).
+const effectiveJoins = (alias, table, key, p) => `
+   LEFT JOIN public.legacy_billing_scopes ${p}s ON ${p}s.account_id=${alias}.account_id AND ${p}s.table_name='${table}' AND ${p}s.record_id=${alias}.${key}
+   LEFT JOIN public.legacy_financial_entity_attributions ${p}a ON ${p}a.account_id=${alias}.account_id AND ${p}a.table_name='${table}' AND ${p}a.record_id=${alias}.${key}
+   LEFT JOIN (public.billing_entity_reviews ${p}v JOIN public.billing_entity_resolutions ${p}r ON ${p}r.review_id=${p}v.review_id AND ${p}r.account_id=${p}v.account_id)
+      ON ${p}v.account_id=${alias}.account_id AND ${p}v.table_name='${table}' AND ${p}v.record_id=${alias}.${key}`;
+const effectiveEntity = (alias, p) => `COALESCE(${alias}.billing_entity_id, ${p}s.billing_entity_id, ${p}a.billing_entity_id, ${p}r.billing_entity_id)`;
+
+/**
+ * The pre-bill grid's lines (loadLines with unbilledOnly): the rows, columns and order of the general query, but
+ * set-based. Per row the general query calls ds2_effective_entity three times (the line, and twice in the job
+ * visibility rule) plus ds2_effective_entity and ds2_entity_match for the tracker business (recheck TRACKER_BUSINESS).
+ * Here:
+ *   - the line's and the tracker entry's effective business are joins to the same sidecars (effectiveJoins);
+ *   - the job visibility rule compares the job's stored business with the line's (eligibility lineEntity);
+ *   - the tracker entry is the same one TRACKER_BUSINESS picks (source_timesheet_entry_id, else the first training
+ *     example by training_id), and ds2_entity_match runs once per distinct tracker business name, not per line
+ *     (the names CTE is MATERIALIZED, so the planner cannot inline it back onto individual lines);
+ *   - only the columns the output and the rule joins read are carried through.
+ * The rule joins (line-rules), the tracker rules and the output expressions are the shared fragments, unchanged.
+ */
+async function gridLines(db, accountId, list, { entityId = null, period = null, pricePeriod = null, installed = true } = {}) {
+   const eligible = eligibility(period, { lineBusiness: true, lineEntity: 'xe.entity_id' });
+   const priced = period === 'any' && pricePeriod ? eligibility(pricePeriod, { jobs: 'customer_jobs' }) : null;
+   const { rows } = await db.raw(`
+      WITH lines AS (
+         SELECT x.transaction_id, x.account_id, x.customer_id, x.customer_invoice_id, x.is_transaction_billable,
+            x.total_transaction, x.quantity, x.transaction_type, x.transaction_date, x.detailed_work_description, x.note,
+            x.customer_job_id, x.general_work_description_id, x.source_timesheet_entry_id, xe.entity_id,
+            COALESCE(x.source_timesheet_entry_id, (SELECT a.timesheet_entry_id FROM public.ai_category_training_examples a
+               WHERE a.account_id = x.account_id AND a.transaction_id = x.transaction_id
+               ORDER BY a.training_id LIMIT 1)) AS tracker_entry_id${priced ? `,
+            ${priced.sql} AS in_period` : ''}
+         FROM public.customer_transactions x ${effectiveJoins('x', 'customer_transactions', 'transaction_id', 'xe_')}
+         CROSS JOIN LATERAL (SELECT ${effectiveEntity('x', 'xe_')} AS entity_id) xe
+         WHERE x.account_id=? AND x.customer_id = ANY(?::int[])
+         AND x.customer_invoice_id IS NULL AND x.is_transaction_billable AND ${eligible.sql}
+      ), tracked AS (
+         SELECT l.*, te.timesheet_entry_id AS te_id, te.account_id AS te_account_id, COALESCE(te.entity,'') AS te_name,
+            ${effectiveEntity('te', 'te_')} AS te_entity
+         FROM lines l
+         LEFT JOIN public.timesheet_entries te ON te.account_id = l.account_id AND te.timesheet_entry_id = l.tracker_entry_id
+         ${effectiveJoins('te', 'timesheet_entries', 'timesheet_entry_id', 'te_')}
+      ), names AS MATERIALIZED (
+         -- MATERIALIZED: an evaluation boundary. A single-use CTE is otherwise inlined, and a parameterized nested
+         -- loop could then rescan it, calling ds2_entity_match per line again. Here it runs once per distinct name.
+         SELECT n.te_account_id, n.te_name, public.ds2_entity_match(n.te_account_id, n.te_name) AS ids
+         FROM (SELECT DISTINCT te_account_id, te_name FROM tracked WHERE te_id IS NOT NULL) n
+      ), resolved AS (
+         SELECT k.*, CASE WHEN k.te_id IS NULL THEN NULL
+               ELSE COALESCE(CASE WHEN cardinality(m.ids) = 1 THEN m.ids[1] END, k.te_entity) END AS tracker_entity
+         FROM tracked k
+         LEFT JOIN names m ON k.te_id IS NOT NULL AND m.te_account_id = k.te_account_id AND m.te_name = k.te_name
+      )
+      SELECT l.transaction_id, l.customer_id, l.entity_id, l.customer_invoice_id, l.is_transaction_billable,
+         l.total_transaction, l.quantity, l.transaction_type, l.transaction_date::date::text AS transaction_date,
+         concat_ws(' ', l.detailed_work_description, l.note) AS notes, l.customer_job_id,
+         j.billing_entity_id AS job_entity_id, c.billing_entity_id AS category_entity_id, t.job_description AS job_label,
+         ${rules.reasons} AS rule_reasons, array_remove(ARRAY[${TRACKER_REASON}], NULL) AS tracker_reasons,
+         l.source_timesheet_entry_id, NULL::integer[] AS tracker_link_entry_ids, NULL::boolean AS after_branch${priced ? ', l.in_period' : ''}
+      FROM resolved l ${rules.joins} ${TRACKER_RULES}
+      WHERE true ${entityId == null ? '' : 'AND l.entity_id=?'}
+      ORDER BY l.customer_id, l.transaction_date, l.transaction_id`,
+   [...(priced ? priced.bindings : []), Number(accountId), list, ...eligible.bindings, ...(entityId == null ? [] : [Number(entityId)])]);
    return installed ? rows : asHistory(rows, 'after_branch');
 }
 

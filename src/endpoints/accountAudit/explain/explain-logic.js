@@ -103,6 +103,11 @@ const nextWording = rows => {
 };
 
 // ── detectors over lines ────────────────────────────────────────────────────
+// The line tests of the detectors below. preBillChecks applies the same tests (it only needs which codes a
+// scope has, not the issues' wording), so each test is written once.
+const unbilledNotBillableLine = l => !isBilled(l) && isBillable(l) && (list(l.rule_reasons).length || list(l.tracker_reasons).length);
+const wrongBusinessLine = l => isBillable(l) && l.customer_job_id != null &&
+   !allowedJob({ billing_entity_id: l.job_entity_id, category_entity_id: l.category_entity_id }, l.entity_id);
 
 /** billed_not_billable_type: an issued line the current rules (or its tracker's business) say is not billable. */
 function detectBilledNotBillableType(lines) {
@@ -120,7 +125,7 @@ function detectBilledNotBillableType(lines) {
 
 /** unbilled_not_billable_type: an unbilled billable line the rules say is not billable. */
 function detectUnbilledNotBillableType(lines) {
-   const bad = lines.filter(l => !isBilled(l) && isBillable(l) && (list(l.rule_reasons).length || list(l.tracker_reasons).length));
+   const bad = lines.filter(l => unbilledNotBillableLine(l));
    return [...groupBy(bad, scopeOf).values()].map(rows => {
       const scope = scopeParts(rows[0]);
       const reasons = [...new Set(rows.flatMap(r => [...list(r.rule_reasons), ...list(r.tracker_reasons)]))].slice(0, 3).join('; ');
@@ -133,8 +138,7 @@ function detectUnbilledNotBillableType(lines) {
 
 /** wrong_business_job: a billable line on a job (or job category) not allowed for the line's business. */
 function detectWrongBusinessJob(lines) {
-   const bad = lines.filter(l => isBillable(l) && l.customer_job_id != null &&
-      !allowedJob({ billing_entity_id: l.job_entity_id, category_entity_id: l.category_entity_id }, l.entity_id));
+   const bad = lines.filter(l => wrongBusinessLine(l));
    const out = [];
    for (const rows of groupBy(bad, scopeOf).values()) {
       const scope = scopeParts(rows[0]);
@@ -156,13 +160,14 @@ const YEAR_IN_TEXT = /\b20\d{2}\b/g;
 const jobYear = label => { const m = /^(\d{4})\b/.exec(label || ''); return m ? m[1] : null; };
 
 /** wrong_year_job: the notes name exactly one tax year and the job is for a different year. */
+const wrongYearLine = l => {
+   if (!isBillable(l) || l.customer_job_id == null) return false;
+   const year = jobYear(l.job_label);
+   const named = [...new Set(String(l.notes || '').match(YEAR_IN_TEXT) || [])];
+   return year && named.length === 1 && named[0] !== year;
+};
 function detectWrongYearJob(lines) {
-   const bad = lines.filter(l => {
-      if (!isBillable(l) || l.customer_job_id == null) return false;
-      const year = jobYear(l.job_label);
-      const named = [...new Set(String(l.notes || '').match(YEAR_IN_TEXT) || [])];
-      return year && named.length === 1 && named[0] !== year;
-   });
+   const bad = lines.filter(l => wrongYearLine(l));
    const out = [];
    for (const rows of groupBy(bad, scopeOf).values()) {
       const scope = scopeParts(rows[0]);
@@ -179,8 +184,10 @@ function detectWrongYearJob(lines) {
 }
 
 /** late_work: unbilled billable lines dated on or before the last statement's work-through date. */
+// `through`: the last statement's work-through date for the line's scope (the line's own last_through).
+const lateAgainst = (l, through) => !isBilled(l) && isBillable(l) && through && day(l.transaction_date) && day(l.transaction_date) <= day(through);
 function detectLateWork(lines) {
-   const late = lines.filter(l => !isBilled(l) && isBillable(l) && l.last_through && day(l.transaction_date) && day(l.transaction_date) <= day(l.last_through));
+   const late = lines.filter(l => lateAgainst(l, l.last_through));
    return [...groupBy(late, scopeOf).values()].map(rows => {
       const scope = scopeParts(rows[0]);
       const oldest = rows.map(r => day(r.transaction_date)).sort()[0];
@@ -776,16 +783,30 @@ function buildNowEntry({ unbilled, heldCredit = 0, balance, preCreditBalance = n
  */
 function preBillChecks({ rows, lines, statements = [], writeoffs = [], legacyGate = false }) {
    const throughByScope = new Map(rows.map(r => [`${r.customer_id}:${r.billing_entity_id ?? ''}`, r.lastWorkThrough]));
-   const withThrough = lines.map(l => ({ ...l, last_through: l.last_through ?? throughByScope.get(scopeOf(l)) ?? null }));
    const drafts = rows.filter(r => r.openDraftId != null).map(r => ({ draft_id: r.openDraftId, customer_id: r.customer_id, billing_entity_id: r.billing_entity_id }));
-   const issues = [...detectUnbilledNotBillableType(withThrough), ...detectWrongBusinessJob(withThrough), ...detectWrongYearJob(withThrough),
-      ...detectLateWork(withThrough), ...detectOpenDrafts(drafts), ...detectBilldayWriteoffDoubleCredit({ statements, writeoffs, legacyGate })]
-      .filter(i => i.affectsNextStatement && PRE_BILL_CODES.includes(i.code));
-   const byScope = groupBy(issues, i => `${i.customerId}:${i.entityId ?? ''}`);
+   // Codes found per scope, keyed like an issue (`${customerId}:${entityId}`, customerId a number: scopeParts).
+   const found = new Map();
+   const has = (key, code) => { const s = found.get(key); return s !== undefined && s.has(code); };
+   const mark = (key, code) => { let s = found.get(key); if (s === undefined) found.set(key, s = new Set()); s.add(code); };
+   // The line detectors only change what the next statement says through their UNBILLED issues: one per scope with
+   // at least one matching line, all affectsNextStatement. So a scope has the code exactly when one of its lines
+   // passes the detector's own test (and is unbilled); the issues' wording and refs are not needed for the chip.
+   // detectUnbilledNotBillableType, detectWrongBusinessJob (unbilled stage), detectWrongYearJob (unbilled stage),
+   // detectLateWork (with the grid row's work-through date). A scope stops testing a code once it has it.
+   for (const l of lines) {
+      const key = `${Number(l.customer_id)}:${l.entity_id ?? l.billing_entity_id ?? ''}`;
+      if (!has(key, 'unbilled_not_billable_type') && unbilledNotBillableLine(l)) mark(key, 'unbilled_not_billable_type');
+      if (!has(key, 'wrong_business_job') && !isBilled(l) && wrongBusinessLine(l)) mark(key, 'wrong_business_job');
+      if (!has(key, 'wrong_year_job') && !isBilled(l) && wrongYearLine(l)) mark(key, 'wrong_year_job');
+      if (!has(key, 'late_work') && lateAgainst(l, l.last_through ?? throughByScope.get(scopeOf(l)) ?? null)) mark(key, 'late_work');
+   }
+   for (const i of [...detectOpenDrafts(drafts), ...detectBilldayWriteoffDoubleCredit({ statements, writeoffs, legacyGate })]) {
+      if (i.affectsNextStatement && PRE_BILL_CODES.includes(i.code)) mark(`${i.customerId}:${i.entityId ?? ''}`, i.code);
+   }
    return new Map(rows.map(r => {
-      const mine = byScope.get(`${r.customer_id}:${r.billing_entity_id ?? ''}`) || [];
-      const codes = PRE_BILL_CODES.filter(c => mine.some(i => i.code === c));
-      return [`${r.customer_id}:${r.billing_entity_id ?? ''}`, { count: codes.length, codes }];
+      const key = `${r.customer_id}:${r.billing_entity_id ?? ''}`;
+      const codes = PRE_BILL_CODES.filter(c => has(key, c));
+      return [key, { count: codes.length, codes }];
    }));
 }
 
