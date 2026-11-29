@@ -36,12 +36,51 @@ async function hasOpenBalance(trx,accountId,entityId) {
       return held.rows.length>0;
    });
 }
+// Receipt credit lots (held receipt credit and issued statement credit) live in
+// client_credit_lots/events. The billed-balance and retainer checks in
+// hasOpenBalance do not read them. Transfers and Receive payment require an
+// active source business, so credit left behind in a deactivated business
+// would be stranded. Same arithmetic as receipt-ledger.creditLotsMany:
+// available = lot amount + Σ(event amount × direction).
+const cents=value=>Math.round(Number(value || 0)*100);
+const money=c=>`$${(c/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`;
+async function heldClientCredit(trx,accountId,entityId) {
+   const lots=await trx('public.client_credit_lots').where({account_id:accountId,billing_entity_id:entityId}).orderBy([{column:'customer_id'},{column:'credit_id'}]);
+   if(!lots.length)return [];
+   const events=await trx('public.client_credit_events').where({account_id:accountId,billing_entity_id:entityId});
+   const deltas=new Map();
+   for(const e of events)deltas.set(String(e.credit_id),(deltas.get(String(e.credit_id)) || 0)+cents(e.amount)*Number(e.direction));
+   const byClient=new Map();
+   for(const lot of lots){
+      const available=cents(lot.amount)+(deltas.get(String(lot.credit_id)) || 0);
+      if(available<=0)continue;
+      const row=byClient.get(Number(lot.customer_id)) || {customerId:Number(lot.customer_id),heldReceiptCents:0,statementCreditCents:0};
+      if(lot.kind==='statement_credit')row.statementCreditCents+=available;else row.heldReceiptCents+=available;
+      byClient.set(row.customerId,row);
+   }
+   if(!byClient.size)return [];
+   const names=new Map((await trx('public.customers').where({account_id:accountId}).whereIn('customer_id',[...byClient.keys()]).select('customer_id','display_name'))
+      .map(c=>[Number(c.customer_id),c.display_name]));
+   return [...byClient.values()].map(r=>({...r,name:names.get(r.customerId) || `Client #${r.customerId}`}));
+}
+function heldCreditMessage(rows) {
+   const held=rows.reduce((n,r)=>n+r.heldReceiptCents,0),issued=rows.reduce((n,r)=>n+r.statementCreditCents,0);
+   const describe=r=>`${r.name} ${[r.heldReceiptCents?`${money(r.heldReceiptCents)} held receipt credit`:null,r.statementCreditCents?`${money(r.statementCreditCents)} issued statement credit`:null].filter(Boolean).join(' and ')}`;
+   const listed=rows.slice(0,10).map(describe).join('; ')+(rows.length>10?`; and ${rows.length-10} more client(s)`:'');
+   const steps=[held?'transfer held receipt credit to another business (Payments & Credits → Credit transfers) or refund it to the client':null,
+      issued?'refund issued statement credit or correct the invoice that created it':null].filter(Boolean).join(', and ');
+   return `This business still holds ${money(held+issued)} of client credit: ${listed}. Before deactivating, ${steps}. An inactive business cannot transfer or receive this credit.`;
+}
 async function update(db,{accountId,actorId,entityId,body}) {
    const input=validate(body),why=reason(body.reason),expected=id(body.expectedVersion);
    return db.transaction(async trx=>{
       await lockAccount(trx,accountId,actorId,why);
       const row=await context.requireEntity(trx,accountId,entityId,{active:false});
       if(row.version!==expected)throw ruleError('This business changed. Reload before saving.',409);
+      if(input.active===false){
+         const credit=await heldClientCredit(trx,accountId,row.billing_entity_id);
+         if(credit.length)throw ruleError(heldCreditMessage(credit),409,'ENTITY_HOLDS_CLIENT_CREDIT');
+      }
       if(input.active===false && await hasOpenBalance(trx,accountId,row.billing_entity_id))throw ruleError('This business has open balances or held funds. Settle or transfer them before deactivating.',409);
       if(input.active===false && row.is_default || input.is_default===false && row.is_default)throw ruleError('Choose another active default business first.',409);
       if(input.invoice_prefix && input.invoice_prefix!==row.invoice_prefix && await trx('public.billing_entity_invoice_sequences').where({account_id:accountId,billing_entity_id:row.billing_entity_id}).first())throw ruleError('An invoice prefix cannot change after numbering has started.',409);
@@ -99,4 +138,4 @@ async function classifyTracker(db,rows) {
 async function captureTrackerReviews(db,rows) {
    for(const row of rows)if(!row.billing_entity_id){const ids=(await db.raw('SELECT public.ds2_entity_match(?,?) AS ids',[row.account_id,row.entity])).rows[0].ids;await db('public.billing_entity_reviews').insert({account_id:row.account_id,customer_id:row.suggested_customer_id,table_name:'timesheet_entries',record_id:row.timesheet_entry_id,raw_entity:row.entity,candidate_ids:ids,source_sha256:sha(JSON.stringify(row)),reason_code:ids.length?'entity_ambiguous':'entity_unknown'}).onConflict(['account_id','table_name','record_id']).ignore();}
 }
-module.exports={validate,create,update,addAlias,removeAlias,reviews,resolve,classifyTracker,captureTrackerReviews,lockAccount,hasOpenBalance,sha};
+module.exports={validate,create,update,addAlias,removeAlias,reviews,resolve,classifyTracker,captureTrackerReviews,lockAccount,hasOpenBalance,heldClientCredit,sha};

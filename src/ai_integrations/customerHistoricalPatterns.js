@@ -10,7 +10,7 @@
 // IMPORTANT: detailed_work_description is the real notes column on
 // customer_transactions. The `note` column is empty legacy.
 
-const { parentJobs } = require('../endpoints/job/tracker-job-patterns');
+const { parentJobs, allowedJob } = require('../endpoints/job/tracker-job-patterns');
 const { detectAndRedact } = require('../utils/comprehend');
 
 const FEW_SHOT_LIMIT = Number(process.env.CUSTOMER_FEWSHOT_LIMIT || 8);
@@ -21,11 +21,8 @@ const _isRealText = s => typeof s === 'string' && s.trim().length > 0 && s.trim(
 
 const _loadParentJobs = (db, accountId, customerId) => parentJobs(db, accountId, customerId).where('j.is_job_complete', false);
 
-// For each (work_desc_id), find the customer_job_id that's been paired with
-// it most often historically. Returns a map keyed by work_desc_id with the
-// top job and its count. Counts give us a confidence proxy.
-const _loadWorkDescToJobMap = async (db, accountId, customerId) => {
-   const rows = await db('customer_transactions')
+const _loadWorkDescJobCounts = (db, accountId, customerId) =>
+   db('customer_transactions')
       .where({ account_id: accountId, customer_id: customerId })
       .whereNotNull('general_work_description_id')
       .whereNotNull('customer_job_id')
@@ -33,8 +30,12 @@ const _loadWorkDescToJobMap = async (db, accountId, customerId) => {
       .select('general_work_description_id', 'customer_job_id')
       .count({ n: '*' });
 
+// A more frequent job in another business must not displace an eligible job.
+const _topJobs = (rows, jobs) => {
+   const eligible = new Set(jobs.map(job => job.customer_job_id));
    const top = new Map();
    for (const r of rows) {
+      if (!eligible.has(r.customer_job_id)) continue;
       const wdId = r.general_work_description_id;
       const n = Number(r.n);
       const cur = top.get(wdId);
@@ -113,20 +114,31 @@ const _loadCustomerFewShots = async (db, accountId, customerId, gwdMap, knownNam
    );
 };
 
-/**
- * @param {{ gwdMap?: *, knownNames?: string[] }} [options]
- *   knownNames — customer / employee names to redact from the few-shot notes
- *   (the orchestrator passes the account's full catalog).
- */
-const loadCustomerHistoricalPatterns = async (db, accountId, customerId, { gwdMap = null, knownNames = [] } = {}) => {
-   if (!customerId) return null;
-   const [parentJobs, workDescToJobMap, workDescToBillableMap, fewShots] = await Promise.all([
+const _loadCustomerHistory = async (db, accountId, customerId, gwdMap, knownNames) => {
+   const [jobs, counts, workDescToBillableMap, fewShots] = await Promise.all([
       _loadParentJobs(db, accountId, customerId),
-      _loadWorkDescToJobMap(db, accountId, customerId),
+      _loadWorkDescJobCounts(db, accountId, customerId),
       _loadWorkDescToBillableMap(db, accountId, customerId),
       _loadCustomerFewShots(db, accountId, customerId, gwdMap, knownNames)
    ]);
-   return { parentJobs, workDescToJobMap, workDescToBillableMap, fewShots };
+   return { jobs, counts, workDescToBillableMap, fewShots };
+};
+
+const loadCustomerHistoricalPatterns = async (db, accountId, customerId, { entityId, cache, gwdMap = null, knownNames = [] } = {}) => {
+   if (!customerId) return null;
+   // The batch cache belongs to one account. Share reads and few-shot redaction
+   // across its rows, then rank jobs for each row's resolved business.
+   let pending = cache?.get(customerId);
+   if (!pending) {
+      pending = _loadCustomerHistory(db, accountId, customerId, gwdMap, knownNames).catch(err => {
+         cache?.delete(customerId);
+         throw err;
+      });
+      cache?.set(customerId, pending);
+   }
+   const { jobs, counts, workDescToBillableMap, fewShots } = await pending;
+   const parentJobs = jobs.filter(job => allowedJob(job, entityId));
+   return { parentJobs, workDescToJobMap: _topJobs(counts, parentJobs), workDescToBillableMap, fewShots };
 };
 
 // Pick the customer_job_id for a given (customer, work_desc) using historical

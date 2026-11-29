@@ -91,5 +91,67 @@ describe('H5 reporting identities and attribution',()=>{
   d.issues=[{...base,invoice_id:2,issued_at:'2025-02-02',payload:{transactions:{allTransactionRecords:[{is_transaction_billable:true,total_transaction:320}]}}}];
   expect(model.report(model.prepare(d)).totals).to.include({net_billed:320,recurring_fees:300,fixed_fees:300,labor_cost:60,cohort_hours:2});
  });
+ it('keeps covered effort in its recurring period cohort when a later statement also lists it',()=>{
+  const d=empty(),base={account_id:1,customer_id:1,billing_entity_id:1};
+  d.invoices=[{...base,customer_invoice_id:1,created_at:'2025-02-01',invoice_date:'2025-02-01',invoice_file_location:'jan.pdf',total_charges:300},{...base,customer_invoice_id:2,created_at:'2025-03-01',invoice_date:'2025-03-01',invoice_file_location:'feb.pdf',total_charges:100}];
+  d.work=[{...base,transaction_id:1,customer_invoice_id:1,transaction_type:'Charge',transaction_date:'2025-02-01',quantity:1,unit_cost:300,total_transaction:300,is_transaction_billable:true},
+   // January covered work, stamped on the March statement.
+   {...base,transaction_id:2,customer_invoice_id:2,transaction_type:'Time',transaction_date:'2025-01-15',quantity:2,unit_cost:100,total_transaction:200,is_transaction_billable:false,is_excess_to_subscription:false,cost_rate_snapshot:30,cost_rate_source:'recorded',cost_snapshot_at:'2025-01-15',actual_duration_minutes:120,duration_source:'tracker actual'},
+   {...base,transaction_id:3,customer_invoice_id:2,transaction_type:'Charge',transaction_date:'2025-03-01',quantity:1,unit_cost:100,total_transaction:100,is_transaction_billable:true}];
+  d.occurrences=[{transaction_id:1,period_start:'2025-01-01',period_end:'2025-01-31'},{transaction_id:3,period_start:'2025-02-01',period_end:'2025-02-28'}];
+  const r=model.report(model.prepare(d)),cohort=n=>r.cohorts.find(c=>c.invoice_id===n);
+  expect(cohort(1)).to.include({net_billed:300,standard_value:200,actual_hours:2,labor_cost:60});
+  expect(cohort(2)).to.include({net_billed:100,standard_value:100,actual_hours:0,labor_cost:0});
+  expect(r.attribution.filter(a=>a.work_id===2).map(a=>[a.invoice_id,a.net_billed])).to.deep.equal([[1,300]]);
+  expect(r.totals).to.include({cohort_net_billed:400,cohort_standard_value:300,cohort_hours:2,labor_cost:60,recurring_fees:400});
+ });
+ // January covered work is stamped on the March statement; the January fee
+ // statement is voided and rebilled.
+ const rebillFixture=({replacementEntity=1,refs=false}={})=>{
+  const d=empty(),base={account_id:1,customer_id:1,billing_entity_id:1};
+  d.invoices=[{...base,customer_invoice_id:1,created_at:'2025-02-01',invoice_date:'2025-02-01',invoice_file_location:'jan.pdf',total_charges:300},
+   {...base,customer_invoice_id:2,billing_entity_id:replacementEntity,created_at:'2025-02-02',invoice_date:'2025-02-02',invoice_file_location:'rebill.pdf',total_charges:320},
+   {...base,customer_invoice_id:3,created_at:'2025-03-01',invoice_date:'2025-03-01',invoice_file_location:'feb.pdf',total_charges:100}];
+  d.work=[{...base,transaction_id:1,customer_invoice_id:1,transaction_type:'Charge',transaction_date:'2025-02-01',quantity:1,unit_cost:300,total_transaction:300,is_transaction_billable:true},
+   {...base,transaction_id:2,customer_invoice_id:3,transaction_type:'Time',transaction_date:'2025-01-15',quantity:2,unit_cost:100,total_transaction:200,is_transaction_billable:false,is_excess_to_subscription:false,cost_rate_snapshot:30,cost_rate_source:'recorded',cost_snapshot_at:'2025-01-15',actual_duration_minutes:120,duration_source:'tracker actual'},
+   {...base,transaction_id:3,customer_invoice_id:3,transaction_type:'Charge',transaction_date:'2025-03-01',quantity:1,unit_cost:100,total_transaction:100,is_transaction_billable:true}];
+  d.occurrences=[{...base,transaction_id:1,period_start:'2025-01-01',period_end:'2025-01-31'},{...base,transaction_id:3,period_start:'2025-02-01',period_end:'2025-02-28'}];
+  d.voids=[{...base,void_id:1,original_invoice_id:1,amount:300,effective_date:'2025-02-02'}];
+  d.rebills=[{...base,original_invoice_id:1,replacement_invoice_id:2,lines:[{amount:320,description:'Corrected recurring fee',...(refs?{originalTransactionId:1}:{})}]}];
+  d.issues=[{...base,billing_entity_id:replacementEntity,invoice_id:2,issued_at:'2025-02-02',payload:{transactions:{allTransactionRecords:[{is_transaction_billable:true,total_transaction:320}]}}}];
+  return d;
+ };
+ const ownership=r=>({cohorts:[...r.cohorts].sort((a,b)=>a.invoice_id-b.invoice_id),attribution:r.attribution.map(a=>[a.invoice_id,a.work_id,a.net_billed,a.hours,a.labor_cost]).sort((a,b)=>a[0]-b[0]||a[1]-b[1])});
+ it('a replacement without line references inherits its original covered work regardless of invoice row order',()=>{
+  const forward=model.report(model.prepare(rebillFixture())),reversedInput=rebillFixture();reversedInput.invoices.reverse();
+  const reversed=model.report(model.prepare(reversedInput));
+  expect(ownership(reversed)).to.deep.equal(ownership(forward));
+  for(const r of [forward,reversed]){
+   const cohort=n=>r.cohorts.find(c=>c.invoice_id===n);
+   expect(cohort(2)).to.include({net_billed:320,standard_value:200,actual_hours:2,labor_cost:60});
+   expect(cohort(3)).to.include({net_billed:100,standard_value:100,actual_hours:0,labor_cost:0});
+   expect(r.attribution.filter(a=>a.work_id===2).map(a=>a.invoice_id)).to.deep.equal([2]);
+  }
+ });
+ it('a cross-business rebill keeps covered work matched to the recurring occurrence business and moves it to the replacement',()=>{
+  const p=model.prepare(rebillFixture({replacementEntity:2,refs:true})),r=model.report(p),cohort=n=>r.cohorts.find(c=>c.invoice_id===n);
+  expect(cohort(2)).to.include({billing_entity_id:2,net_billed:320,standard_value:200,actual_hours:2,labor_cost:60});
+  expect(cohort(3)).to.include({billing_entity_id:1,net_billed:100,standard_value:100,actual_hours:0,labor_cost:0});
+  expect(r.attribution.filter(a=>a.work_id===2).map(a=>[a.invoice_id,a.worked_for_entity_id,a.billed_by_entity_id,a.labor_cost])).to.deep.equal([[2,1,2,60]]);
+  expect(model.summarize(p,{entityId:2})).to.include({cohort_hours:2,known_labor_cost:60,recurring_fees:300});
+  expect(model.summarize(p,{entityId:1})).to.include({cohort_hours:0,known_labor_cost:0,recurring_fees:100});
+ });
+ it('client rates keep a next-year credit memo with the corrected statement, never as charges in two years',async()=>{
+  const d=empty(),base={account_id:1,customer_id:1,billing_entity_id:1};d.customers=[{customer_id:1,display_name:'Client'}];
+  d.invoices=[{...base,customer_invoice_id:1,created_at:'2024-06-01',invoice_date:'2024-06-01',invoice_file_location:'sent.pdf',total_charges:100}];
+  d.work=[{...base,transaction_id:1,customer_invoice_id:1,transaction_type:'Time',transaction_date:'2024-05-15',quantity:1,unit_cost:100,total_transaction:100,is_transaction_billable:true,cost_rate_snapshot:30,cost_rate_source:'recorded',cost_snapshot_at:'2024-05-15',actual_duration_minutes:60,duration_source:'tracker actual'}];
+  d.memos=[{...base,memo_id:1,original_invoice_id:1,amount:20,effective_date:'2025-02-01'}];
+  const q={where:()=>q,then:resolve=>resolve([])};
+  const result=await require('../../../src/endpoints/analytics/analytics-service').getClientRates(()=>q,1,{year:2025,yearsBack:2,asOf:'2025-12-31',recordedThrough:'2026-09-26T12:00:00Z'},model.prepare(d));
+  const years=result.clients[0].years;
+  expect(years[2024]).to.include({cohort_net_billed:80,time_billed:80,charges_billed:0,effective_rate:80,net_billed:100});
+  // The memo's effective year still reports period net billed, but no charges.
+  expect(years[2025]).to.include({cohort_net_billed:0,time_billed:0,charges_billed:0,credit_memos:20,net_billed:-20});
+ });
 
 });

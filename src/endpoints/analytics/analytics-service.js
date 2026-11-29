@@ -27,7 +27,9 @@ const service={
     const docs=d.documents.filter(r=>r.customer_id===c.customer_id && (d.options.entityId==null || r.billing_entity_id===d.options.entityId) && r.date.startsWith(String(y)));
     const timeBilled=sum(docs,r=>r.standard?Math.round(r.net_after_corrections*sum(r.support.filter(w=>w.isTime),w=>w.standard)/r.standard):0)/100;
     const rate=s.cohort_hours>0?round(timeBilled/s.cohort_hours):null;
-    client.years[y]={...s,hours:s.cohort_hours,billed_hours:s.cohort_hours,time_billed:round(timeBilled),charges_billed:round(s.total_billed-timeBilled),effective_rate:rate,realization_pct:s.billing_realization_pct};
+    // Time and charges split the issued cohort's net. A later-dated memo stays
+    // with the statement it corrects, not a charge in its own effective year.
+    client.years[y]={...s,hours:s.cohort_hours,billed_hours:s.cohort_hours,time_billed:round(timeBilled),charges_billed:round(s.cohort_net_billed-timeBilled),effective_rate:rate,realization_pct:s.billing_realization_pct};
     if(rate!=null && s.cohort_hours>=1){if(!ratesByYear.has(y))ratesByYear.set(y,[]);ratesByYear.get(y).push({customer_id:c.customer_id,rate});}
    }
    if(Object.keys(client.years).length)clients.push(client);

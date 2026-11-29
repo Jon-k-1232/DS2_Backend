@@ -46,7 +46,7 @@ describe('tracker judge posting boundary', () => {
          return 7;
       };
       transactions.addNewTransaction = async () => { posts++; return { is_transaction_billable: billable }; };
-      const patterns = { parentJobs: [{ customer_job_id: 7 }], workDescToJobMap: new Map(), workDescToBillableMap: new Map() };
+      const patterns = { jobs: [{ customer_job_id: 7 }], counts: [], workDescToBillableMap: new Map(), fewShots: [] };
       const catalogs = { customers: [{ customer_id: 5, display_name: 'Fixture Firm', is_business: true }], employees: [{ user_id: 3 }], patternsCache: new Map([[5, patterns]]),
          refData: { general_work_descriptions: [{ id: 6, label: 'Accounting' }] } };
       const result = await processEntry({ db, entry, accountId: 1, userId: 3, catalogs,

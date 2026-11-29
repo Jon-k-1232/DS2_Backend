@@ -252,7 +252,7 @@ const _resolveCustomerJob = async (db, accountId, customerId, entry = null, { wo
       return { jobId: null, holdReason: HOLD_REASONS.MISSING_REQUIRED_FIELD, holdDetail: { reason: 'no_customer' } };
    }
 
-   const cached = patterns || await loadCustomerHistoricalPatterns(db, accountId, customerId);
+   const cached = patterns || await loadCustomerHistoricalPatterns(db, accountId, customerId, { entityId: entry?.billing_entity_id });
    const parentJobs = (cached?.parentJobs || []).filter(j => allowedJob(j, entry?.billing_entity_id));
    const ids = new Set(parentJobs.map(j => j.customer_job_id));
    const effectivePatterns = { ...cached, parentJobs,
@@ -529,7 +529,7 @@ const _holdEntry = async (db, { entryId, accountId, holdReason, suggestion, sugg
             ai_attempted_at: new Date(),
             ai_payload: _safePayload(suggestion, suggestedCustomer, holdDetail, evidence),
             suggested_customer_id: suggestedCustomer ? suggestedCustomer.customerId : null,
-            matched_user_id: employeeMatch ? employeeMatch.userId : null
+            ...(employeeMatch && { matched_user_id: trx.raw('coalesce(matched_user_id, ?)', [employeeMatch.userId]) })
          })
          .returning('timesheet_entry_id');
       if (!updated.length) return;
@@ -616,21 +616,12 @@ const _computeTimeAmounts = (minutes, rate) => {
    return require('../../utils/timeAmounts').computeTimeAmounts(minutes, rate);
 };
 
-// Resolve which employee a row should be billed to. Order: (1) an explicit
-// reviewer override always wins; (2) the VALIDATED entry.user_id — the
-// tracker owner, set at upload time from the authenticated/authorized owner,
-// never from free-text — is the source of truth whenever present; (3) only a
-// legacy pre-validation row with no user_id at all falls back to matching the
-// free-text employee_name string, which is unsafe when two employees share a
-// display name (matchEmployee itself refuses that case rather than guessing
-// — see src/utils/employeeMatching.js).
+// A reviewer can correct the employee while the tracker owner stays the same.
+// Only legacy rows with neither ID fall back to the free-text name.
 const _resolveEmployeeMatch = (entry, catalogs, ov = {}) => {
-   if (ov && ov.logged_for_user_id) {
-      const emp = catalogs.employees.find(e => e.user_id === Number(ov.logged_for_user_id));
-      return emp ? { userId: emp.user_id, displayName: emp.display_name } : null;
-   }
-   if (entry && entry.user_id != null) {
-      const emp = catalogs.employees.find(e => Number(e.user_id) === Number(entry.user_id));
+   const employeeId = ov?.logged_for_user_id || (entry?.matched_user_id ?? entry?.user_id);
+   if (employeeId != null) {
+      const emp = catalogs.employees.find(e => Number(e.user_id) === Number(employeeId));
       return emp ? { userId: emp.user_id, displayName: emp.display_name } : null;
    }
    return matchEmployee(entry && entry.employee_name, catalogs.employees);
@@ -794,25 +785,6 @@ const _gateDecision = ({ employeeMatch, customerMatch, suggestion }) => {
 
 const _skipped = (entryId, costUsd = 0) => ({ entryId, decision: 'skip', reason: 'already_processed', costUsd });
 
-// Customer patterns (parent jobs, history, redacted few-shots) are loaded once
-// per customer per batch — the few-shot redaction calls Comprehend, so this
-// keeps that cost proportional to distinct customers, not rows.
-const _customerPatternsFor = (db, accountId, customerId, catalogs) => {
-   const load = () => loadCustomerHistoricalPatterns(db, accountId, customerId, { knownNames: catalogs.knownNames || [] });
-   const cache = catalogs.patternsCache;
-   if (!cache) return load();
-   if (!cache.has(customerId)) {
-      cache.set(
-         customerId,
-         load().catch(err => {
-            cache.delete(customerId);
-            throw err;
-         })
-      );
-   }
-   return cache.get(customerId);
-};
-
 const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, costSoFarUsd = 0, overrides = null, config = judgeConfig, bedrockInvoker }) => {
    // Company attribution is deterministic and precedes every AI/customer decision.
    const { entityId, matches } = await trackerJobs.trackerEntity(db, accountId, entry);
@@ -904,7 +876,9 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
       // In particular, Create and post must not redact few-shots or invoke a model.
       customerPatterns = ov.customer_job_id && ov.general_work_description_id
          ? { workDescToBillableMap: await loadWorkDescToBillableMap(db, accountId, customerMatch.customerId) }
-         : await _customerPatternsFor(db, accountId, customerMatch.customerId, catalogs);
+         : await loadCustomerHistoricalPatterns(db, accountId, customerMatch.customerId, {
+            entityId, cache: catalogs.patternsCache, knownNames: catalogs.knownNames
+         });
 
       if (ov.general_work_description_id) {
          // Reviewer hand-picked the work description — skip the AI call entirely.

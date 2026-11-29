@@ -4,7 +4,7 @@
 
 Transfers preserve total held funds. Account Audit derives transfer amounts from the immutable transfer ledger: outgoing credit is not a draw for work, incoming credit is not a new receipt, and the combined lifetime prepaid total is not duplicated. Transfer entries are explicitly noncash.
 
-One account may operate several legal businesses. Customers and staff stay account-wide; work, plans, money and statements belong to a billing business. An administrator manages **Settings → Billing businesses**, including legal/contact details, invoice prefix, default, activity, logo and exact tracker spellings. Prefixes cannot change after numbering starts. Deactivation refuses open billed balances or unused funds. Existing inactive records remain readable; new work and receipts require an active choice.
+One account may operate several legal businesses. Customers and staff stay account-wide; work, plans, money and statements belong to a billing business. An administrator manages **Settings → Billing businesses**, including legal/contact details, invoice prefix, default, activity, logo and exact tracker spellings. Prefixes cannot change after numbering starts. Deactivation refuses open billed balances, unused retainer funds and any available receipt credit (see [Deactivation and client credit](#deactivation-and-client-credit-2026-11-28)). Existing inactive records remain readable; new work and receipts require an active choice.
 
 ## Selection and ownership
 
@@ -106,6 +106,15 @@ H9 also applies the profile projection to active payment record editors and pend
 
 H10 forward migration049 separates `billing_reads` (the two joined nonlocking projections) from the original `billing_scope` views used by all row-lock modes. Writes still use public tables. Exact column order and attribution precedence are preserved; four physical-contention tests enforce the lock contract. Apply048 and049 together before H10 backend deployment; next migration050.
 
+
+## Deactivation and client credit (2026-11-28)
+
+`PATCH /billing-entities/:entityID` with `active:false` now also checks receipt credit lots in that business (`client_credit_lots` plus `client_credit_events`, available = lot amount + Σ amount × direction). This includes held receipt credit and issued statement credit, for every client. If any client still has available credit, the request returns HTTP 409 `ENTITY_HOLDS_CLIENT_CREDIT` and changes nothing. The message gives the total and each client's amount, by kind (up to 10 clients, then a count). It also names the next step:
+
+- Held receipt credit: transfer it to another business (Payments & Credits → Credit transfers) or refund it.
+- Issued statement credit: refund it or correct the invoice that created it.
+
+Without this check the credit was stranded. Credit transfers (`POST /credits/transfers`) and Receive payment require an active source business, so nothing could move or use credit in a deactivated business. Credit that is fully applied, transferred, refunded or cancelled does not block. Neither does credit in other businesses or accounts. The existing open-balance and retainer check (`hasOpenBalance`) runs afterwards and is unchanged. Businesses that were deactivated before this rule are not reactivated automatically. An admin can reactivate one to move its credit. Source: `src/endpoints/billingEntities/entities-service.js` (`heldClientCredit`). Test: `test/endpoints/billingEntities/deactivate-held-credit.spec.js`.
 
 ## H8 assignment-review presentation
 

@@ -163,18 +163,32 @@ function prepare(d) {
  });
  // Assign supporting effort once. Replacement documents reuse original work
  // identity; they never create extra hours or a second cost for the same work.
- for(const doc of d.documents) {
+ // A replacement without line references inherits its original's resolved
+ // work, so originals resolve first regardless of database row order.
+ const resolved=new Set();
+ const resolve=doc=>{
+  if(resolved.has(doc.id))return doc.work;
+  resolved.add(doc.id);
   doc.work=[...(workByDocument.get(doc.id) || [])];
   const linked=d.rebills.find(r=>r.replacement_invoice_id===doc.id);
   if(linked){
    const refs=[...new Set((linked.lines || []).map(l=>id(l.originalTransactionId)).filter(Boolean))];
    const original=docs.get(String(linked.original_invoice_id));
-   doc.work=refs.length?refs.map(i=>workMap.get(String(i))).filter(Boolean):(original?.work || []);
+   doc.work=refs.length?refs.map(i=>workMap.get(String(i))).filter(Boolean):(original?[...resolve(original)]:[]);
   }
   // Covered work can have no invoice link. Bind it to the unique generated
-  // period (same client, business and inclusive service dates).
+  // period (the occurrence's own client, business and inclusive service
+  // dates), even when a rebill moved the fee to another business.
   const periods=d.occurrences.filter(p=>doc.work.some(w=>w.transaction_id===p.transaction_id));
-  for(const p of periods)for(const w of d.work)if(w.isTime && !w.is_transaction_billable && !w.is_excess_to_subscription && w.customer_id===doc.customer_id && w.billing_entity_id===doc.billing_entity_id && w.date>=day(p.period_start) && w.date<=day(p.period_end) && !doc.work.some(x=>x.transaction_id===w.transaction_id))doc.work.push(w);
+  doc.covered=new Set();
+  for(const p of periods){
+   const fee=workMap.get(String(p.transaction_id)),customer=p.customer_id ?? fee?.customer_id ?? doc.customer_id,entity=p.billing_entity_id ?? fee?.billing_entity_id ?? doc.billing_entity_id;
+   for(const w of d.work)if(w.isTime && !w.is_transaction_billable && !w.is_excess_to_subscription && w.customer_id===customer && w.billing_entity_id===entity && w.date>=day(p.period_start) && w.date<=day(p.period_end)){doc.covered.add(w.transaction_id);if(!doc.work.some(x=>x.transaction_id===w.transaction_id))doc.work.push(w);}
+  }
+  return doc.work;
+ };
+ for(const doc of d.documents) {
+  resolve(doc);
   const payloadRows=doc.payload.transactions?.allTransactionRecords;
   const raw=payloadRows || doc.work;
   doc.gross=sum(raw.filter(w=>w.is_transaction_billable),w=>cents(w.total_transaction));
@@ -187,7 +201,6 @@ function prepare(d) {
   doc.net=doc.gross-doc.prebill;
   doc.fixed_fee=sum(doc.work.filter(w=>!w.isTime),w=>w.value);
   doc.recurring_fee=sum(doc.work.filter(w=>d.occurrences.some(p=>p.transaction_id===w.transaction_id)),w=>w.value);
-  doc.covered_hours=sum(doc.work.filter(w=>w.isTime && !w.is_transaction_billable),w=>w.hours);
  }
  d.billingEvents=d.documents.flatMap(doc=>[{date:doc.date,customer_id:doc.customer_id,billing_entity_id:doc.billing_entity_id,invoice_id:doc.id,gross:doc.gross,prebill:doc.prebill,memos:0,voids:0,net:doc.net,kind:'issued charges'}]);
  const effect=(r,amount,field,kind)=>{
@@ -201,12 +214,14 @@ function prepare(d) {
  for(const r of d.memoReversals)effect(r,-cents(r.amount),'memos','credit memo reversal');
  for(const v of d.voids)effect(v,cents(v.amount),'voids','voided new charges');
  const owner=new Map();
- for(const doc of [...d.documents].sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id)){
-  if(d.voids.some(v=>v.original_invoice_id===doc.id && day(v.effective_date)<=o.asOf))continue;
-  for(const w of doc.work)owner.set(w.transaction_id,doc.id);
- }
+ const live=[...d.documents].sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id).filter(doc=>!d.voids.some(v=>v.original_invoice_id===doc.id && day(v.effective_date)<=o.asOf));
+ for(const doc of live)for(const w of doc.work)owner.set(w.transaction_id,doc.id);
+ // Covered effort belongs to the surviving statement whose recurring service
+ // period covered it, even when a later statement also lists that work.
+ for(const doc of live)for(const t of doc.covered)owner.set(t,doc.id);
  for(const doc of d.documents){
   doc.support=doc.work.filter(w=>owner.get(w.transaction_id)===doc.id);
+  doc.covered_hours=sum(doc.support.filter(w=>w.isTime && !w.is_transaction_billable),w=>w.hours);
   // These are supporting-cohort measures. A voided document no longer owns
   // its work; its replacement must not count the original fee a second time.
   doc.fixed_fee=sum(doc.support.filter(w=>!w.isTime),w=>w.value);

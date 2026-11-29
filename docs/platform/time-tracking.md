@@ -272,7 +272,7 @@ Pre-cutover tracker business is reporting attribution only under the H2 correcti
 
 After validating selected owner and workbook identity, upload stores that owner in `matched_user_id` before the source-row cost trigger executes. Cost belongs to the validated employee, including same-name staff, and not the uploader. Held rows preserve the captured rate/actual minutes until posting. Source cost fields remain internal; employee tracker read projections do not expose coworkers' cost data. The reporting/cost contract and estimate labels are in [analytics](../invoicing/analytics.md#5-cost-and-business-provenance).
 
-H5 continuation046 preserves supplied actual manual minutes independently of rounded billing quantity. Held-entry apply/manual move/AI rerun record corrected source minutes atomically with their claim; known employee reassignment requires `costChangeReason` and captures the selected staff rate. The held-review form requests that reason. A failed apply rolls back source corrections, financial writes and audit events. An unknown employee matched later does not invent a historical rate.
+H5 continuation046 preserves supplied actual manual minutes independently of rounded billing quantity. Held-entry apply/manual move/AI rerun record corrected source minutes atomically with their claim; known employee reassignment requires `costChangeReason` and captures the selected staff rate. The held-review form requests that reason. Later reprocessing uses the saved employee correction even when the original tracker owner differs. A failed apply rolls back source corrections, financial writes and audit events. An unknown employee matched later does not invent a historical rate.
 
 
 ## H8 business-language review
