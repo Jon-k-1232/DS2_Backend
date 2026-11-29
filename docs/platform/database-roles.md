@@ -37,6 +37,20 @@ psql -X -v app_role="$APP_ROLE" -v app_password="$APP_PASSWORD" -f scripts/db/ap
 
 Object defaults belong to the **creating role** in each named schema. If the migration login uses another effective role or a migration introduces a new schema, apply the corresponding defaults and existing-object grants as that creator. Dropping a schema removes its grants and schema-specific defaults. Provision each database separately. PostgreSQL role passwords are cluster-wide.
 
+## Switching production to the application login
+
+1. Keep `use_app_db_login=false` for the first Terraform Cloud plan. With owner approval, apply it to create `ds2-prod-app-db-credentials` and grant the ECS execution role access. Tasks continue using the shared RDS login.
+2. Provision the application login and grants as described above. Have the orchestrator supply its credentials as JSON with the shape `{"username":"…","password":"…"}` on standard input to this CLI command. Terraform manages only the secret metadata.
+
+   ```sh
+   aws secretsmanager put-secret-value --region us-west-2 \
+     --secret-id ds2-prod-app-db-credentials --secret-string file:///dev/stdin
+   ```
+
+3. Set the Terraform Cloud workspace variable `use_app_db_login=true` and plan again. Check that both database secret references switch to the application secret in the new task definition. Get owner approval and apply.
+4. Wait for the ECS backend service to stabilize on the new revision. Exercise a database-backed request and confirm the backend connection appears under the application username in `pg_stat_activity`.
+5. To roll back, set `use_app_db_login=false`, review the plan and apply with owner approval. Repeat the service and database checks using the shared login as the expected username.
+
 ## Runtime privilege findings
 
 - Scoped reads use `billing_reads, billing_scope, public`. Locking reads use `billing_scope, public`, and writes use `public`. The two extra schemas contain migration-created views. See `src/utils/auditContext.js:26`, `migrations/028.billing_entities.sql:151` and `migrations/049.separate_batched_reads_from_locking_views.sql:4`.

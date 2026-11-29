@@ -23,7 +23,7 @@ variable "assets_bucket_name" {
 
 variable "alert_email" {
   type    = string
-  default = "networknotifications@kimmeloffice.com"
+  default = "jon.kimmel@bearabyte.com"
 }
 
 variable "route53_zone_name" {
@@ -71,7 +71,7 @@ variable "db_allowed_cidrs" {
   default = [
     "192.168.0.0/24",
     "192.168.6.0/24",
-    "192.168.7.0/28",
+    "192.168.7.0/26",
     "192.168.10.0/26",
     "192.168.12.0/26",
     "192.168.40.0/24",
@@ -127,6 +127,36 @@ variable "node_env" {
   type        = string
   description = "Node environment (development/production)"
   default     = "production"
+}
+
+variable "use_app_db_login" {
+  type        = bool
+  description = "Use the application database login for backend tasks. When false, use the shared RDS master login."
+  default     = false
+}
+
+variable "internal_customer_ids" {
+  type        = string
+  description = "Comma-separated list of internal customer IDs"
+  default     = "5,6"
+}
+
+variable "billing_timezone" {
+  type        = string
+  description = "IANA time zone used for billing"
+  default     = "America/Phoenix"
+}
+
+variable "metrics_emf" {
+  type        = string
+  description = "Controls CloudWatch Embedded Metric Format logging for the backend"
+  default     = "on"
+}
+
+variable "reply_to_email" {
+  type        = string
+  description = "Reply-To address for emails the backend sends via SES (the firm mailbox in Google Workspace)"
+  default     = "shared.services@jimkimmel.com"
 }
 
 variable "from_email" {

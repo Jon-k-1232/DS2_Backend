@@ -146,17 +146,25 @@ data "aws_secretsmanager_secret" "db_credentials" {
   name = "ds2-shared-db-credentials"
 }
 
+# The orchestrator sets the secret value out of band so the password stays out of Terraform state.
+resource "aws_secretsmanager_secret" "app_db_credentials" {
+  name        = "${local.name_prefix}-app-db-credentials"
+  description = "PostgreSQL application login for the DS2 production backend"
+}
+
 # Use existing secrets
 data "aws_secretsmanager_secret" "app_jwt" {
   name = "backend/dev/APP_JWT_SECRET"
 }
 
 locals {
+  ecs_db_secret_arn = var.use_app_db_login ? aws_secretsmanager_secret.app_db_credentials.arn : data.aws_secretsmanager_secret.db_credentials.arn
+
   # Secrets from AWS Secrets Manager (sensitive values)
   ecs_secrets = {
-    DATABASE_USER        = "${data.aws_secretsmanager_secret.db_credentials.arn}:username::"
-    DATABASE_PASSWORD    = "${data.aws_secretsmanager_secret.db_credentials.arn}:password::"
-    JWT_SECRET           = data.aws_secretsmanager_secret.app_jwt.arn
+    DATABASE_USER     = "${local.ecs_db_secret_arn}:username::"
+    DATABASE_PASSWORD = "${local.ecs_db_secret_arn}:password::"
+    JWT_SECRET        = data.aws_secretsmanager_secret.app_jwt.arn
   }
   
   # Non-sensitive environment variables
@@ -169,7 +177,11 @@ locals {
     HOST_IP_PROD            = "0.0.0.0"
     JWT_EXPIRATION          = "11h"
     FROM_EMAIL              = var.from_email
+    REPLY_TO_EMAIL          = var.reply_to_email
     AWS_REGION              = var.aws_region
+    INTERNAL_CUSTOMER_IDS   = var.internal_customer_ids
+    BILLING_TIMEZONE        = var.billing_timezone
+    METRICS_EMF             = var.metrics_emf
     # JWT signing secret is injected from Secrets Manager as JWT_SECRET (see
     # ecs_secrets above); the app reads JWT_SECRET. The plaintext API_TOKEN env
     # was removed so the signing secret is no longer exposed in the task definition.
@@ -346,6 +358,7 @@ resource "aws_iam_role_policy" "ecs_execution_secrets" {
         ]
         Resource = [
           data.aws_secretsmanager_secret.db_credentials.arn,
+          aws_secretsmanager_secret.app_db_credentials.arn,
           data.aws_secretsmanager_secret.app_jwt.arn
         ]
       }

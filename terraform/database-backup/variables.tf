@@ -55,7 +55,7 @@ variable "kms_key_id" {
 variable "notification_emails" {
   description = "List of email addresses to notify on backup success/failure"
   type        = list(string)
-  default     = ["aspire@jimkimmel.com", "jon.kimmel01@icloud.com"]
+  default     = ["jon.kimmel@bearabyte.com"]
 }
 
 variable "image_tag" {
