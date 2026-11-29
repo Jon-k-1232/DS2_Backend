@@ -1,5 +1,5 @@
 'use strict';
-const { Scenario, ok, expect, today } = require('./_scenario');
+const { Scenario, ok, expect, today, ago } = require('./_scenario');
 describe('what-if V/L: validation boundaries and user-history failures', function () {
    this.timeout(180000); const s = new Scenario(); let c, j;
    before(async () => { await s.boot(); c = await s.customer('Boundary input'); j = await s.job(c); });
@@ -17,9 +17,15 @@ describe('what-if V/L: validation boundaries and user-history failures', functio
          const r = await s.reject(() => s.post(url, { [key]: { ...base(), customerID } }), /customer.*ID|customer.*selected/i, null, null, 400); expect(r.status).to.equal(400);
       });
    }
-   for (const date of ['2000-02-29', '2024-02-29T23:59:59.999Z', '2026-12-31T23:59:59-07:00']) it(`V05 real calendar value ${date} is accepted`, async () => {
+   for (const date of ['2000-02-29', '2024-02-29T23:59:59.999Z', '2025-12-31T23:59:59-07:00']) it(`V05 real calendar value ${date} is accepted`, async () => {
       ok(await s.post('/writeOffs/createWriteOffs/1/1', { writeOff: s.credit(c, 1, { selectedDate: date }) }));
       const row = await s.db('customer_writeoffs').select(s.db.raw('writeoff_date::text AS date')).where({ customer_id: c.id }).orderBy('writeoff_id', 'desc').first(); expect(row.date).to.equal(date.slice(0, 10));
+   });
+   it('V05 refuses a write-off dated tomorrow without changing the ledger', async () => {
+      const response = await s.reject(() => s.post('/writeOffs/createWriteOffs/1/1', {
+         writeOff: s.credit(c, 1, { selectedDate: ago(-1) })
+      }), /^A write-off can't be dated after today\.$/, null, null, 400);
+      expect(response.status).to.equal(400);
    });
    for (const date of ['0000-01-01', '1900-02-29', '2100-02-29', '2026-01-01T99:00:00Z']) it(`V05 invalid calendar value ${date} refuses`, async () => {
       await s.reject(() => s.post('/writeOffs/createWriteOffs/1/1', { writeOff: s.credit(c, 1, { selectedDate: date }) }), /date/i, null, null, 400);

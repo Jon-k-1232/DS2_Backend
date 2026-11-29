@@ -186,6 +186,7 @@ describe('integration: payment reversal (NSF)', function () {
 // ─────────────────────────────────────────────────────────────────────────────
 const jwt = require('jsonwebtoken');
 const dayjs = require('dayjs');
+const { billingDateToday } = require('../../src/endpoints/invoice/billingDate');
 const config = require('../../config');
 const {
    buildCreatePaymentInput,
@@ -320,7 +321,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
    });
    const pay = (cust, invoiceId, amount, extra) => createPaymentCore(db, buildCreatePaymentInput(paymentForm(cust, invoiceId, amount, extra), A));
    const editPayment = (paymentId, form) => updatePaymentCore(db, { accountId: A, paymentFields: { ...restoreDataTypesPaymentsTableOnUpdate({ paymentID: paymentId, ...form }), account_id: A } });
-   const writeOffForm = (cust, extra = {}) => ({ accountID: A, customerID: cust.customerId, selectedDate: today(), writeoffReason: 'Courtesy', loggedByUserID: U, note: null, ...extra });
+   const writeOffForm = (cust, extra = {}) => ({ accountID: A, customerID: cust.customerId, selectedDate: billingDateToday(), writeoffReason: 'Courtesy', loggedByUserID: U, note: null, ...extra });
    const writeOff = (cust, extra) => createWriteOffCore(db, { accountId: A, writeOffFields: restoreDataTypesWriteOffsTableOnCreate(writeOffForm(cust, extra)) });
    const editWriteOff = form => updateWriteOffCore(db, { accountId: A, writeOffFields: { ...restoreDataTypesWriteOffsTableOnUpdate(form), account_id: A } });
 

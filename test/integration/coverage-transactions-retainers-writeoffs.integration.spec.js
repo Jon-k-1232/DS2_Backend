@@ -29,6 +29,7 @@
  * that is refused, rather than repeating the finding at length every time.
  */
 const dayjs = require('dayjs');
+const { billingDateToday } = require('../../src/endpoints/invoice/billingDate');
 const { bootHttp, uniqueName, expectEnvelopeOk, expectEnvelopeRefused } = require('./_http');
 const { TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('./_setup');
 
@@ -230,7 +231,7 @@ describe('integration: transactions / retainers / write-offs route coverage', fu
       loggedForUserID: null,
       selectedJobID: null,
       customerInvoiceID: null,
-      selectedDate: today(),
+      selectedDate: billingDateToday(),
       unitCost: 25,
       writeoffReason: 'Courtesy',
       writeOffReason: 'Courtesy',
@@ -1240,7 +1241,7 @@ describe('integration: transactions / retainers / write-offs route coverage', fu
       });
 
       it('not-found: a nonexistent write-off id is refused', async () => {
-         const res = await h.as('admin').put(routes.updateWriteOffs()).send({ writeOff: fromStoredWriteOff({ writeoff_id: 999999999, customer_id: 900101, customer_invoice_id: null, customer_job_id: null, writeoff_date: today(), writeoff_amount: -1, writeoff_reason: 'x', note: null }) });
+         const res = await h.as('admin').put(routes.updateWriteOffs()).send({ writeOff: fromStoredWriteOff({ writeoff_id: 999999999, customer_id: 900101, customer_invoice_id: null, customer_job_id: null, writeoff_date: billingDateToday(), writeoff_amount: -1, writeoff_reason: 'x', note: null }) });
          expectEnvelopeRefused(res, /Unable to find write-off record/, 'updateWriteOffs missing row');
       });
 
@@ -1290,7 +1291,7 @@ describe('integration: transactions / retainers / write-offs route coverage', fu
       });
 
       it('not-found: a nonexistent write-off id is refused', async () => {
-         const res = await h.as('admin').delete(routes.deleteWriteOffs()).send({ writeOff: fromStoredWriteOff({ writeoff_id: 999999999, customer_id: 900101, customer_invoice_id: null, customer_job_id: null, writeoff_date: today(), writeoff_amount: -1, writeoff_reason: 'x', note: null }) });
+         const res = await h.as('admin').delete(routes.deleteWriteOffs()).send({ writeOff: fromStoredWriteOff({ writeoff_id: 999999999, customer_id: 900101, customer_invoice_id: null, customer_job_id: null, writeoff_date: billingDateToday(), writeoff_amount: -1, writeoff_reason: 'x', note: null }) });
          expectEnvelopeRefused(res, /Unable to find write-off record/, 'deleteWriteOffs missing row');
       });
 

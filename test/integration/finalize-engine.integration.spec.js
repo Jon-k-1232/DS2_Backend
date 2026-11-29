@@ -41,6 +41,7 @@ const dotenv = require('dotenv');
 const { requireDb, closeDb, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('./_setup');
 const jwt = require('jsonwebtoken');
 const dayjs = require('dayjs');
+const { billingDateToday } = require('../../src/endpoints/invoice/billingDate');
 const supertest = global.supertest || require('supertest');
 const app = require('../../src/app');
 const config = require('../../config');
@@ -508,7 +509,7 @@ describe('integration: finalize engine (HTTP)', function () {
       expect(first.gridRow.last_invoice_number).to.equal(inv1.invoice_number);
 
       // A write-off entered AFTER the statement is pending for the next one.
-      expectOk(await post(`/writeOffs/createWriteOffs/${A}/${U}`, { writeOff: writeOffPayload(main.customerId, { selectedJobID: main.jobId, unitCost: JOB_WRITEOFF_AFTER, selectedDate: daysAgo(0), writeOffReason: 'Post-statement adjustment', writeoffReason: 'Post-statement adjustment' }) }), 'createWriteOffs (job, post-statement)');
+      expectOk(await post(`/writeOffs/createWriteOffs/${A}/${U}`, { writeOff: writeOffPayload(main.customerId, { selectedJobID: main.jobId, unitCost: JOB_WRITEOFF_AFTER, selectedDate: billingDateToday(), writeOffReason: 'Post-statement adjustment', writeoffReason: 'Post-statement adjustment' }) }), 'createWriteOffs (job, post-statement)');
       const second = await accountsWithBalanceRow(main.customerId);
       expect(second.row.write_off_count).to.equal(1);
       expect(second.row.billed_today).to.equal(true);

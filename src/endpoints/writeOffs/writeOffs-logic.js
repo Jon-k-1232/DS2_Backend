@@ -1,4 +1,5 @@
 const dayjs = require('dayjs');
+const { validateWriteOffDate } = require('../../utils/ledgerInput');
 const writeOffsService = require('./writeOffs-service');
 const invoiceService = require('../invoice/invoice-service');
 const {
@@ -80,7 +81,7 @@ const createWriteOffCore = (db, { accountId, writeOffFields }) =>
       if (!(amount > 0)) throw ruleError('Write-off amount must be greater than $0.00.', 400);
       fields.writeoff_amount = -amount;
       if (!fields.writeoff_reason) throw ruleError('A write-off reason is required.', 400);
-      if (!fields.writeoff_date || !dayjs(fields.writeoff_date).isValid()) throw ruleError('A valid write-off date is required.', 400);
+      validateWriteOffDate(fields.writeoff_date);
 
       await lockCustomerLedger(trx, accountId, fields.customer_id);
       // Always checked — not just for job-level write-offs. An invoice-linked
@@ -189,7 +190,7 @@ const updateWriteOffCore = (db, { accountId, writeOffFields }) =>
          writeoff_date: writeOffFields.writeoff_date && dayjs(writeOffFields.writeoff_date).isValid() ? writeOffFields.writeoff_date : undefined,
          note: writeOffFields.note === undefined ? undefined : preserveSystemMarkers(stored.note, writeOffFields.note)
       };
-      await trx(WRITEOFFS).where({ account_id: Number(accountId), writeoff_id: stored.writeoff_id }).update(patch);
+      await writeOffsService.updateWriteOff(trx, { writeoff_id: stored.writeoff_id, ...patch }, accountId);
       await require('../payments/compatibility-subledger').sync(trx,'writeoff',{...stored,...Object.fromEntries(Object.entries(patch).filter(([,value])=>value!==undefined))});
 
       return { message: 'Successfully updated write-off.', stored };

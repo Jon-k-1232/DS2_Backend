@@ -1,3 +1,5 @@
+const { validateWriteOffDate } = require('../../utils/ledgerInput');
+
 const buildActiveWriteOffsQuery = (db, accountID) =>
    db
       .select(
@@ -67,8 +69,9 @@ const writeOffsService = {
       return db.select().from('customer_writeoffs').where('account_id', accountID).andWhere('customer_job_id', jobID);
    },
 
-   updateWriteOff(db, updatedWriteOff, accountId) {
-      return db.update(updatedWriteOff).into('customer_writeoffs').where('writeoff_id', '=', updatedWriteOff.writeoff_id).andWhere('account_id', accountId);
+   updateWriteOff(db, { writeoff_id, ...patch }, accountId) {
+      if (patch.writeoff_date !== undefined) validateWriteOffDate(patch.writeoff_date);
+      return db('customer_writeoffs').where({ account_id: Number(accountId), writeoff_id }).update(patch);
    },
 
    deleteWriteOff(db, writeOffID, accountID) {
@@ -76,6 +79,7 @@ const writeOffsService = {
    },
 
    createWriteOff(db, newWriteOff) {
+      validateWriteOffDate(newWriteOff.writeoff_date);
       return db
          .insert(newWriteOff)
          .into('customer_writeoffs')
@@ -85,6 +89,7 @@ const writeOffsService = {
 
    upsertWriteOffs(db, writeOffs) {
       if (!writeOffs.length) return [];
+      writeOffs.forEach(row => validateWriteOffDate(row.writeoff_date));
       return db.insert(writeOffs).into('customer_writeoffs').onConflict('writeoff_id').merge();
    }
 };

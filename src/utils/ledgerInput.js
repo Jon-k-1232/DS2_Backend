@@ -1,5 +1,7 @@
 'use strict';
+const dayjs = require('dayjs');
 const { round2, ruleError } = require('../endpoints/payments/ledger-helpers');
+const { billingDateToday } = require('../endpoints/invoice/billingDate');
 
 // Validate the submitted values before the legacy mappers coerce them. In
 // particular Number(true), Number([10]) and invalid optional IDs must not turn
@@ -21,6 +23,14 @@ function validLedgerDate(value) {
    const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
    const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
    return year >= 1 && month >= 1 && month <= 12 && day >= 1 && day <= days[month - 1] && Number.isFinite(Date.parse(value));
+}
+
+function validateWriteOffDate(value) {
+   // pg can return a stored SQL DATE as a Date at local midnight.
+   if (value instanceof Date) value = dayjs(value).format('YYYY-MM-DD');
+   if (!validLedgerDate(value)) invalid('A valid write-off date is required.');
+   // writeoff_date is a SQL DATE, so an ISO input keeps its written calendar day.
+   if (value.slice(0, 10) > billingDateToday()) invalid("A write-off can't be dated after today.");
 }
 
 function validateLedgerInput(data, kind, { update = false } = {}) {
@@ -45,8 +55,8 @@ function validateLedgerInput(data, kind, { update = false } = {}) {
       if (!scalarNumber(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1 || Number(value) > 2147483647) invalid(`${field} must be a positive integer ID or an empty selection.`);
    }
 
-   const dateField = kind === 'payment' ? 'transactionDate' : kind === 'writeoff' ? 'selectedDate' : null;
-   if (dateField && (!update || data[dateField] !== undefined) && !validLedgerDate(data[dateField])) invalid(`A valid ${kind === 'payment' ? 'payment' : 'write-off'} date is required.`);
+   if (kind === 'writeoff' && (!update || data.selectedDate !== undefined)) validateWriteOffDate(data.selectedDate);
+   if (kind === 'payment' && (!update || data.transactionDate !== undefined) && !validLedgerDate(data.transactionDate)) invalid('A valid payment date is required.');
 
    const reasonKey = data.writeoffReason == null && data.writeOffReason !== undefined ? 'writeOffReason' : 'writeoffReason';
    const required = kind === 'writeoff' ? reasonKey : kind === 'retainer' ? 'typeOfHold' : null;
@@ -64,4 +74,4 @@ function validateLedgerInput(data, kind, { update = false } = {}) {
    return data;
 }
 
-module.exports = { validateLedgerInput, validLedgerDate };
+module.exports = { validateLedgerInput, validLedgerDate, validateWriteOffDate };
