@@ -257,7 +257,7 @@ Pass-1 ID validation: a malformed, nonpositive or unsafe transaction ID returns 
 
 For an unissued chain, a nonzero delta copies the latest invoice snapshot, removes ID/created_at, sets parent=root, timestamp=clock_timestamp(), authenticated actor, adjustment note and revised financial amounts. It updates the parent's mirror; earlier snapshots and payment/write-off/retainer totals stay unchanged. Saved invoice_file_location is copied, **not regenerated**, so PDFs remain the original artifacts. Source: `src/endpoints/billingReview/cascadeEdit.js:386`.
 
-Changed customer/job/total triggers _recomputeJobTotal. That helper uses the shared family-history creator to sum every version after the transaction save, with delta zero, and appends a snapshot using current family metadata. Same-family moves recompute once; cross-family moves recompute both families ([F9](../_review/findings.md#f9), fixed). Source: `src/endpoints/billingReview/cascadeEdit.js:281`.
+Changed customer/job/total triggers _recomputeJobTotal. That helper uses the shared family-history creator to sum every version after the transaction save, with delta zero, and always appends one snapshot using current family metadata. Billing Review edits keep that behavior; only create paths skip identical versions ([no identical version rows](../work/jobs.md#no-identical-version-rows-2026-11-28)). Same-family moves recompute once; cross-family moves recompute both families ([F9](../_review/findings.md#f9), fixed). Source: `src/endpoints/billingReview/cascadeEdit.js:281`.
 
 Feedback writes use savepoints: ai_reviewer_corrections for changed fields and a reviewer_edit category training example when work description changes. Failure rolls back only that feedback savepoint. If original notes changed after preview, stale sanitized text is not reused. No notification, PDF or S3 update occurs. Source: `src/endpoints/billingReview/cascadeEdit.js:681`.
 
@@ -327,3 +327,23 @@ Inline processed-work review uses the shared client type-ahead in both directory
 ## H8 presentation and help
 
 When automated matching is unavailable, Work review tells staff to review entries manually or ask an administrator. Server feature-flag names remain in operational documentation instead of user-facing instructions. Eligibility and posting rules are unchanged.
+
+## Business billing admin scripts
+
+Preview either operation against a local copy. Supply the exact business name and an audit reason of 3–500 characters. Both commands write JSON to `--out` and print counts to stdout.
+
+```sh
+export DS2_ENV_FILE=.env.local DATABASE_NAME=ds2_local
+node scripts/billing-rules/mark-business-work-nonbillable.js \
+  --account 1 --business "Kimmel Financial Advisors" \
+  --reason "Owner approved nonbillable advisory work" --out work-preview.json
+node scripts/billing-rules/set-business-default-job-type.js \
+  --account 1 --business "Kimmel Financial Advisors" \
+  --reason "Route advisory tracker work to Advisory Services" --out default-preview.json
+```
+
+The first command selects unbilled, currently billable re-check candidates with the named tracker-business reason or the named effective business. Wrong-business job conflicts go to manual review. Apply re-checks each line under its customer ledger lock. The report lists transaction and customer IDs, the outcome of each line, and found and applied amounts by customer. A line error gives the command a nonzero exit status. Previously committed lines stay applied.
+
+The second command reuses an active exact-name job type or creates one with the job form's blank rate and estimated time (both zero). It sets the default only when needed. Creation and assignment commit together. Override the defaults with `--job-type-name` and `--category-name`.
+
+To apply, add `--apply --actor <userId>` with an active Admin or Super Admin from the account and use a separate report path. Applying with an env file named `.env.prod`, database `ds2_prod`, or account 1 on a shared database also requires `--i-am-applying-to-production`.

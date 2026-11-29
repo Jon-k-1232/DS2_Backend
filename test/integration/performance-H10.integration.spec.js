@@ -1,10 +1,11 @@
 'use strict';
+const { createAppDb, closeDbs } = require('./_app-db');
 const fs=require('fs'),knex=require('knex'),jwt=require('jsonwebtoken'),supertest=require('supertest'),{performance}=require('perf_hooks');
 const app=require('../../src/app'),ctx=require('../../src/endpoints/billingEntities/entity-context');
 const original=require('../helpers/h10-original'),{bytes,digest}=require('../helpers/h10-equivalence');
 const base='src/endpoints/',evidence={budgets:{},equivalence:[]};
 describe('H10 account-scale budgets and original-reader equivalence',function(){
- this.timeout(180000);let db,old,token,entities,customers,cutoff;
+ this.timeout(180000);let db,appDb,old,token,entities,customers,cutoff;
  before(async function(){
   if(process.env.DB_DEV_HOST!=='127.0.0.1'||Number(process.env.DB_DEV_PORT)!==5433||process.env.DATABASE_NAME!=='ds2_local')throw Error('Only local ds2_local is allowed');
   db=knex({client:'pg',connection:{host:'127.0.0.1',port:5433,user:'ds2',password:'ds2local',database:'ds2_local',options:'-c default_transaction_read_only=on'},pool:{min:0,max:4}});
@@ -12,15 +13,15 @@ describe('H10 account-scale budgets and original-reader equivalence',function(){
   if(Number(count.n)<39000){evidence.datasetAbsent=true;this.skip();return;}
   customers=await db('public.customers').where({account_id:1}).orderBy('customer_id');entities=await ctx.entities(db,1);
   cutoff={asOf:require('../../src/endpoints/invoice/billingDate').billingDateToday(),recordedThrough:new Date().toISOString()};
-  old=app.get('db');app.set('db',db);token=jwt.sign({user_id:21},process.env.JWT_SECRET,{subject:'admin@jimkimmel.com',expiresIn:'1h'});
+  appDb=await createAppDb(db);old=app.get('db');app.set('db',appDb);token=jwt.sign({user_id:21},process.env.JWT_SECRET,{subject:'admin@jimkimmel.com',expiresIn:'1h'});
  });
- after(async()=>{if(old)app.set('db',old);if(db)await db.destroy();fs.mkdirSync('docs/decisions/evidence/run-H10',{recursive:true});fs.writeFileSync('docs/decisions/evidence/run-H10/budgets-equivalence.json',JSON.stringify(evidence,null,2));});
+ after(async()=>{if(old)app.set('db',old);await closeDbs(db,appDb);fs.mkdirSync('docs/decisions/evidence/run-H10',{recursive:true});fs.writeFileSync('docs/decisions/evidence/run-H10/budgets-equivalence.json',JSON.stringify(evidence,null,2));});
  async function equal(name,actual,expected){expect(bytes(actual),name).eq(bytes(expected));evidence.equivalence.push({name,sha256:digest(actual)});}
  it('all 338 clients in every business retain identical complete invoice calculations',async()=>{
   const modulePath=base+'invoice/createInvoice/createInvoiceQueries.js',engine=require('../../src/endpoints/invoice/createInvoice/invoiceCalculations/calculateInvoices');
   const selection=Object.fromEntries(customers.map(c=>[c.customer_id,{customer_id:c.customer_id,showWriteOffs:false}]));
   for(const e of entities)await ctx.run(e.billing_entity_id,async()=>{
-   const actual=await require('../../'+modulePath).fetchInitialQueryItems(db,selection,1,{billingDate:cutoff.asOf});
+   const actual=await require('../../'+modulePath).fetchInitialQueryItems(appDb,selection,1,{billingDate:cutoff.asOf});
    const expected=await original(modulePath).fetchInitialQueryItems(db,selection,1,{billingDate:cutoff.asOf});
    await equal('pricing inputs business '+e.billing_entity_id,actual,expected);
    for(const showWriteOffs of [false,true]){
@@ -29,7 +30,7 @@ describe('H10 account-scale budgets and original-reader equivalence',function(){
     for(let i=0;i<a.length;i++)await equal(`invoice ${a[i].customer_id}/${e.billing_entity_id}, showWriteOffs=${showWriteOffs}`,a[i],b[i]);
    }
    const eligibility=base+'invoice/invoiceEligibility/invoiceEligibility.js';
-   await equal('eligibility '+e.billing_entity_id,await require('../../'+eligibility).findCustomersNeedingInvoices(db,1,cutoff.asOf),await original(eligibility).findCustomersNeedingInvoices(db,1,cutoff.asOf));
+   await equal('eligibility '+e.billing_entity_id,await require('../../'+eligibility).findCustomersNeedingInvoices(appDb,1,cutoff.asOf),await original(eligibility).findCustomersNeedingInvoices(db,1,cutoff.asOf));
   });
  });
  it('every view row equals the independent original SQL attribution function',async()=>{
@@ -46,7 +47,7 @@ describe('H10 account-scale budgets and original-reader equivalence',function(){
   await ctx.run(scopeName==='default'?entities[0].billing_entity_id:null,async()=>{
    for(const asOf of [cutoff.asOf,'2025-12-31']){
     const options={...cutoff,asOf,limit:10000};
-    const actual=await require('../../'+p).getAging(db,1,options),expected=await original(p).getAging(db,1,options);
+    const actual=await require('../../'+p).getAging(appDb,1,options),expected=await original(p).getAging(db,1,options);
     // AR's stable sort/pagination is part of its public contract.
     expect(JSON.stringify(actual)).eq(JSON.stringify(expected));await equal(`AR ${scopeName}/${asOf}`,actual,expected);
    }
@@ -56,7 +57,7 @@ describe('H10 account-scale budgets and original-reader equivalence',function(){
   const p=base+'analytics/analytics-service.js';
   for(const e of [null,...entities.map(e=>e.billing_entity_id)]){
    const options={...cutoff,year:2026,entityId:e || 'all'};
-   const actual=await require('../../'+p)[method](db,1,options),expected=await original(p)[method](db,1,options);
+   const actual=await require('../../'+p)[method](appDb,1,options),expected=await original(p)[method](db,1,options);
    expect(JSON.stringify(actual)).eq(JSON.stringify(expected));await equal(method+'/'+e,actual,expected);
   }
  });

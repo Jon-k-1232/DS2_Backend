@@ -203,6 +203,164 @@ describe('sharedTransactionFunctions.updateRecentJobTotal', () => {
       expect(updated.current_job_total, 'family total: $50 already on the root plus the $50 new entry, not just the $50 new entry').to.equal(100);
       expect(updated.parent_job_id, 'new version rows always reference the true ROOT').to.equal(501);
    });
+
+   // A3 (prod data check 2026-11-28): with { skipUnchanged: true } (create
+   // paths only) a version row is written only when it would differ from the
+   // current row: the total, or the business the entity trigger would stamp.
+   // Every other column is copied from the current row.
+   describe('no identical version rows', () => {
+      const SKIP = { skipUnchanged: true };
+      const twoLines = () => [
+         { transaction_id: 1, account_id: 1, customer_job_id: 501, total_transaction: 40 },
+         { transaction_id: 2, account_id: 1, customer_job_id: 501, total_transaction: 60 }
+      ];
+
+      it('inserts nothing and returns the current row when the recomputed total equals the stored total', async () => {
+         // Postgres returns numeric(10,2) as a string.
+         const db = buildFakeDb({ customer_jobs: [{ ...baseJob(), current_job_total: '100.00' }], customer_transactions: twoLines() });
+         const before = snapshotStore(db);
+         const result = await shared.updateRecentJobTotal(db, 501, 1, 0, SKIP);
+         expect(db._store, 'no job row written').to.deep.equal(before);
+         expect(result.customer_job_id).to.equal(501);
+         expect(Number(result.current_job_total)).to.equal(100);
+      });
+
+      it('without skipUnchanged (edit, delete, Billing Review, recurring edit/skip) an unchanged total still inserts exactly one row, as before', async () => {
+         const db = buildFakeDb({ customer_jobs: [{ ...baseJob(), current_job_total: '100.00' }], customer_transactions: twoLines() });
+         const result = await shared.updateRecentJobTotal(db, 501, 1, 0);
+         expect(db._store.customer_jobs).to.have.lengthOf(2);
+         expect(result).to.include({ customer_job_id: 502, parent_job_id: 501, current_job_total: 100 });
+      });
+
+      it('compares the newest version of the family, whichever family ID is passed', async () => {
+         const version = { ...baseJob(), customer_job_id: 502, parent_job_id: 501, current_job_total: 100, created_at: new Date('2026-05-01T00:00:00Z') };
+         const db = buildFakeDb({ customer_jobs: [baseJob(), version], customer_transactions: twoLines() });
+         const before = snapshotStore(db);
+         const viaRoot = await shared.updateRecentJobTotal(db, 501, 1, 0, SKIP);
+         const viaVersion = await shared.updateRecentJobTotal(db, 502, 1, 0, SKIP);
+         expect(db._store).to.deep.equal(before);
+         expect([viaRoot.customer_job_id, viaVersion.customer_job_id]).to.deep.equal([502, 502]);
+      });
+
+      it('ignores sub-cent float noise, as numeric(10,2) would store it', async () => {
+         const db = buildFakeDb({
+            customer_jobs: [{ ...baseJob(), current_job_total: '0.30' }],
+            customer_transactions: [
+               { transaction_id: 1, account_id: 1, customer_job_id: 501, total_transaction: 0.1 },
+               { transaction_id: 2, account_id: 1, customer_job_id: 501, total_transaction: 0.2 }
+            ]
+         });
+         await shared.updateRecentJobTotal(db, 501, 1, 0, SKIP);
+         expect(db._store.customer_jobs).to.have.lengthOf(1);
+      });
+
+      it('still inserts exactly one row when a zero-delta recompute corrects a stale stored total', async () => {
+         const db = buildFakeDb({ customer_jobs: [{ ...baseJob(), current_job_total: '90.00' }], customer_transactions: twoLines() });
+         const result = await shared.updateRecentJobTotal(db, 501, 1, 0, SKIP);
+         expect(db._store.customer_jobs).to.have.lengthOf(2);
+         expect(result).to.include({ customer_job_id: 502, parent_job_id: 501, current_job_total: 100 });
+      });
+
+      it('treats a NULL stored total as a change (writes the computed $0)', async () => {
+         const db = buildFakeDb({ customer_jobs: [{ ...baseJob(), current_job_total: null }], customer_transactions: [] });
+         const result = await shared.updateRecentJobTotal(db, 501, 1, 0, SKIP);
+         expect(db._store.customer_jobs).to.have.lengthOf(2);
+         expect(result.current_job_total).to.equal(0);
+      });
+
+      // The version row never copies billing_entity_id; the entity trigger
+      // stamps it with app.billing_entity_id (migration 058:30). The job
+      // register selects visible rows on that raw column (job-service.js:21).
+      describe('business attribution', () => {
+         const jobWith = billing_entity_id => buildFakeDb({ customer_jobs: [{ ...baseJob(), current_job_total: '100.00', billing_entity_id }], customer_transactions: twoLines() });
+
+         it('equal totals on a shared (NULL) job used under business 7 insert exactly one version, stamped 7', async () => {
+            const db = jobWith(null);
+            db.setConfig('app.billing_entity_id', 7);
+            const result = await shared.updateRecentJobTotal(db, 501, 1, 0, SKIP);
+            expect(db._store.customer_jobs).to.have.lengthOf(2);
+            expect(result).to.include({ customer_job_id: 502, parent_job_id: 501, current_job_total: 100, billing_entity_id: 7 });
+         });
+
+         it('equal totals on a business-7 job with no business selected insert exactly one version (the new row would be NULL)', async () => {
+            const db = jobWith(7);
+            await shared.updateRecentJobTotal(db, 501, 1, 0, SKIP);
+            expect(db._store.customer_jobs).to.have.lengthOf(2);
+            expect(db._store.customer_jobs[1].billing_entity_id ?? null, 'trigger leaves it NULL').to.equal(null);
+         });
+
+         it('equal totals skip when the stamp matches the stored business (7 under 7)', async () => {
+            const db = jobWith(7);
+            db.setConfig('app.billing_entity_id', 7);
+            const before = snapshotStore(db);
+            const result = await shared.updateRecentJobTotal(db, 501, 1, 0, SKIP);
+            expect(db._store).to.deep.equal(before);
+            expect(result.customer_job_id).to.equal(501);
+         });
+
+         it('equal totals skip when a shared (NULL) job is used with no business selected', async () => {
+            const db = jobWith(null);
+            const before = snapshotStore(db);
+            await shared.updateRecentJobTotal(db, 501, 1, 0, SKIP);
+            expect(db._store).to.deep.equal(before);
+         });
+
+         it('compares the CURRENT version\'s raw business, not the root\'s', async () => {
+            const version = { ...baseJob(), customer_job_id: 502, parent_job_id: 501, current_job_total: '100.00', billing_entity_id: 7, created_at: new Date('2026-05-01T00:00:00Z') };
+            const db = buildFakeDb({ customer_jobs: [{ ...baseJob(), billing_entity_id: null }, version], customer_transactions: twoLines() });
+            db.setConfig('app.billing_entity_id', 7);
+            await shared.updateRecentJobTotal(db, 501, 1, 0, SKIP);
+            expect(db._store.customer_jobs).to.have.lengthOf(2);
+         });
+
+         // Under a business scope getLatestJobVersion sees only that business's
+         // rows plus shared ones. A newer version stamped by ANOTHER business is
+         // what the all-business register shows (job-service.js getJobsPage), so
+         // the skip must also require the scoped current row to be the newest
+         // row of the whole family.
+         describe('shared family with interleaved business versions', () => {
+            const jobService = require('../../../src/endpoints/job/job-service');
+            const at = day => new Date(`2020-01-${day}T00:00:00Z`);
+            const interleaved = () => buildFakeDb({
+               customer_jobs: [
+                  { ...baseJob(), billing_entity_id: null, created_at: at('01') },
+                  { ...baseJob(), customer_job_id: 502, parent_job_id: 501, current_job_total: '100.00', billing_entity_id: 7, created_at: at('02') },
+                  { ...baseJob(), customer_job_id: 503, parent_job_id: 501, current_job_total: '40.00', billing_entity_id: 8, created_at: at('03') }
+               ],
+               customer_transactions: [
+                  { transaction_id: 1, account_id: 1, customer_job_id: 502, total_transaction: 100, billing_entity_id: 7 },
+                  { transaction_id: 2, account_id: 1, customer_job_id: 503, total_transaction: 40, billing_entity_id: 8 }
+               ]
+            });
+            const allBusinessCurrent = db => {
+               db.setBillingScope(null);
+               return jobService.getLatestJobVersion(db, 501, 1);
+            };
+
+            it('a $0 entry in business A, whose version is older than B\'s, still inserts one A version, so the all-business register shows A\'s $100 as before', async () => {
+               const db = interleaved();
+               expect(Number((await allBusinessCurrent(db)).current_job_total), 'precondition: B\'s $40 version is newest overall').to.equal(40);
+               db.setBillingScope(7);
+               const result = await shared.updateRecentJobTotal(db, 502, 1, 0, SKIP);
+               expect(db._store.customer_jobs).to.have.lengthOf(4);
+               expect(result).to.include({ customer_job_id: 504, parent_job_id: 501, current_job_total: 100, billing_entity_id: 7 });
+               const current = await allBusinessCurrent(db);
+               expect(current.customer_job_id, 'all-business current row').to.equal(504);
+               expect(Number(current.current_job_total)).to.equal(100);
+            });
+
+            it('a $0 entry in business B, whose version is already newest overall, inserts nothing', async () => {
+               const db = interleaved();
+               db.setBillingScope(8);
+               const before = snapshotStore(db);
+               const result = await shared.updateRecentJobTotal(db, 503, 1, 0, SKIP);
+               expect(db._store, 'no job row written').to.deep.equal(before);
+               expect(result.customer_job_id).to.equal(503);
+               expect(Number((await allBusinessCurrent(db)).current_job_total)).to.equal(40);
+            });
+         });
+      });
+   });
 });
 
 describe('sharedTransactionFunctions retainer-payment linkage', () => {
@@ -549,6 +707,61 @@ describe('sharedTransactionFunctions.addNewTransaction', () => {
       expect(db._store.customer_transactions).to.have.lengthOf(1);
       expect(db._store.customer_payments).to.have.lengthOf(1);
    });
+
+   describe('job version rows (A3, prod data check 2026-11-28)', () => {
+      const familyRows = db => db._store.customer_jobs.filter(j => j.customer_job_id === 501 || j.parent_job_id === 501);
+
+      it('a $0 entry leaves the job total unchanged and inserts no job row', async () => {
+         const db = fixture();
+         const before = structuredClone(db._store.customer_jobs);
+         const created = await shared.addNewTransaction(db, baseTransactionPayload({ unitCost: 0, totalTransaction: 0 }));
+         expect(created.transaction_id).to.be.a('number');
+         expect(db._store.customer_jobs, 'no job row inserted').to.deep.equal(before);
+      });
+
+      it('a non-billable $0 entry inserts no job row', async () => {
+         const db = fixture();
+         const before = structuredClone(db._store.customer_jobs);
+         await shared.addNewTransaction(db, baseTransactionPayload({ unitCost: 0, totalTransaction: 0, isTransactionBillable: false }));
+         expect(db._store.customer_jobs).to.deep.equal(before);
+         expect(db._store.customer_transactions).to.have.lengthOf(1);
+      });
+
+      it('a $0 entry on a shared (NULL-business) job under business 7 still inserts exactly one version, stamped 7, as before', async () => {
+         const db = fixture({ customer_jobs: [{ ...baseJob(), billing_entity_id: null }, otherCustomerJob()] });
+         db.setConfig('app.billing_entity_id', 7);
+         await shared.addNewTransaction(db, baseTransactionPayload({ unitCost: 0, totalTransaction: 0 }));
+         const rows = familyRows(db);
+         expect(rows).to.have.lengthOf(2);
+         expect(rows[1]).to.include({ parent_job_id: 501, current_job_total: 0, billing_entity_id: 7 });
+      });
+
+      it('a $0 entry on a business-7 job under business 7 inserts no job row', async () => {
+         const db = fixture({ customer_jobs: [{ ...baseJob(), billing_entity_id: 7 }, otherCustomerJob()] });
+         db.setConfig('app.billing_entity_id', 7);
+         const before = structuredClone(db._store.customer_jobs);
+         await shared.addNewTransaction(db, baseTransactionPayload({ unitCost: 0, totalTransaction: 0 }));
+         expect(db._store.customer_jobs).to.deep.equal(before);
+      });
+
+      it('an entry that changes the total inserts exactly one version row, as before', async () => {
+         const db = fixture({ customer_retainers_and_prepayments: [] });
+         await shared.addNewTransaction(db, baseTransactionPayload({ totalTransaction: 100 }));
+         const rows = familyRows(db);
+         expect(rows).to.have.lengthOf(2);
+         const { customer_job_id, created_at, ...copied } = rows[1];
+         const { customer_job_id: _rootId, ...root } = baseJob();
+         expect(copied).to.deep.equal({ ...root, parent_job_id: 501, current_job_total: 100 });
+         expect(created_at).to.be.an.instanceOf(Date);
+      });
+
+      it('a non-billable entry with an amount still changes the total, so it still inserts one row (job totals include non-billable work)', async () => {
+         const db = fixture();
+         await shared.addNewTransaction(db, baseTransactionPayload({ totalTransaction: 100, isTransactionBillable: false }));
+         expect(familyRows(db)).to.have.lengthOf(2);
+         expect(familyRows(db)[1].current_job_total).to.equal(100);
+      });
+   });
 });
 
 describe('sharedTransactionFunctions.updateTransactionCore / deleteTransactionCore', () => {
@@ -881,6 +1094,65 @@ describe('sharedTransactionFunctions.updateTransactionCore / deleteTransactionCo
          transactionsService.deleteTransaction = original;
       }
       expect(db._store).to.deep.equal(before);
+   });
+
+   describe('job version rows on edit and delete (A3)', () => {
+      // Job 501 stores the true family total: a $100 entry and a $0 entry.
+      const line = (id, amount) => ({
+         transaction_id: id, account_id: 1, customer_id: 100, customer_job_id: 501, retainer_id: null, customer_invoice_id: null,
+         transaction_date: '2026-04-01', total_transaction: amount, is_transaction_billable: true, logged_for_user_id: 21, created_by_user_id: 21
+      });
+      const seeded = () => {
+         const db = fixture();
+         db._store.customer_jobs[0].current_job_total = '100.00';
+         db._store.customer_transactions.push(line(80, 100), line(81, 0));
+         return db;
+      };
+      const versionsOf = (db, rootId) => db._store.customer_jobs.filter(j => j.parent_job_id === rootId);
+
+      it('an amount edit inserts exactly one version row with the new family total', async () => {
+         const db = seeded();
+         await update(db, txnRow(db, 80), { totalTransaction: 150, unitCost: 150 });
+         expect(versionsOf(db, 501)).to.have.lengthOf(1);
+         expect(versionsOf(db, 501)[0].current_job_total).to.equal(150);
+      });
+
+      it('edits that do not change the amount insert no job row (unchanged)', async () => {
+         const db = seeded();
+         const before = structuredClone(db._store.customer_jobs);
+         await update(db, txnRow(db, 80), { detailedJobDescription: 'reworded' });
+         await update(db, txnRow(db, 80), { isTransactionBillable: false });
+         expect(db._store.customer_jobs).to.deep.equal(before);
+      });
+
+      it('moving an entry with an amount to another job family still writes one version on each side', async () => {
+         const db = seeded();
+         await update(db, txnRow(db, 80), { customerJobID: 502 });
+         expect(versionsOf(db, 501).map(j => j.current_job_total)).to.deep.equal([0]);
+         expect(versionsOf(db, 502).map(j => j.current_job_total)).to.deep.equal([100]);
+      });
+
+      it('moving a $0 entry to another job family still writes one version on each side, as before (edits keep their behavior)', async () => {
+         const db = seeded();
+         await update(db, txnRow(db, 81), { customerJobID: 502 });
+         expect(txnRow(db, 81).customer_job_id).to.equal(502);
+         expect(versionsOf(db, 501).map(j => j.current_job_total)).to.deep.equal([100]);
+         expect(versionsOf(db, 502).map(j => j.current_job_total)).to.deep.equal([0]);
+      });
+
+      it('deleting an entry with an amount inserts exactly one version row with the reduced total', async () => {
+         const db = seeded();
+         await remove(db, txnRow(db, 80));
+         expect(txnRow(db, 80)).to.equal(undefined);
+         expect(versionsOf(db, 501).map(j => j.current_job_total)).to.deep.equal([0]);
+      });
+
+      it('deleting a $0 entry still writes one version row, as before (deletes keep their behavior)', async () => {
+         const db = seeded();
+         await remove(db, txnRow(db, 81));
+         expect(txnRow(db, 81)).to.equal(undefined);
+         expect(versionsOf(db, 501).map(j => j.current_job_total)).to.deep.equal([100]);
+      });
    });
 
    describe('tracker-sourced transactions', () => {

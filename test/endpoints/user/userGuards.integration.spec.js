@@ -8,7 +8,7 @@
  * last-active-super-admin guard, and always restores/removes whatever it
  * touched in `after`. Skipped when the sandbox DB is unreachable.
  */
-const { requireDb, closeDb, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('../../integration/_setup');
+const { requireDb, getAppDb, closeDb, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('../../integration/_setup');
 const jwt = require('jsonwebtoken');
 const supertest = global.supertest || require('supertest');
 const app = require('../../../src/app');
@@ -59,7 +59,7 @@ describe('integration: user-router self-service and last-super-admin guards (fix
 
    before(async function () {
       db = await requireDb.call(this);
-      app.set('db', db);
+      app.set('db', await getAppDb());
       // See roleGates.integration.spec.js for why this line is needed: when
       // running as part of the full test:unit sweep, config.js can be cached
       // with a stale/empty JWT_SECRET by an earlier-loaded spec file.

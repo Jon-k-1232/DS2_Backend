@@ -23,6 +23,20 @@ describe('hard audit PDF before the first captured account event',()=>{
    });
 });
 
+describe('legacy estimate audit evidence',()=>{
+ it('prints the labeled migration value for a partial billing unit',async()=>{
+  const at='2026-03-03T07:00:00Z';
+  const row={actual_duration_minutes:7,billing_rate_snapshot:75,standard_value_snapshot:7.5};
+  const event={entity:'legacy_work_cost_estimates',entity_id:1,event_id:'1',actor_name:'system',
+   action:'insert',after_value:row,changes:Object.fromEntries(Object.entries(row).map(([key,after])=>[key,{before:null,after}]))};
+  const data={customer:{display_name:'Audit fixture'},logging_started_at:at,verification:{hash:'0'.repeat(64)},
+   current:{},entries:[{occurred_at:at,events:[event]}]};
+  const result=await pdf.render(data,{record_id:randomUUID(),record_type:'full_evidence',firm:'Local firm',generated_by_name:'Test Admin',generated_at:at});
+  const text=execFileSync('pdftotext',['-','-'],{input:result.body}).toString().replace(/\s+/g,' ');
+  expect(text).to.include('Standard value stored at migration: 7.5');
+ });
+});
+
 describe('audit PDF long business content',()=>{
  it('flows long ledger descriptions and client changes without losing tail evidence',async()=>{
   const at='2026-03-03T07:00:00Z',reason=('Long business reason '.repeat(500))+'END OF REASON';

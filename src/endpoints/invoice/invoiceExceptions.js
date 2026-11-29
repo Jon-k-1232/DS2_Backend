@@ -3,9 +3,9 @@ const { ruleError, lockCustomerLedger, round2 } = require('../payments/ledger-he
 const { lockNumber, captureIssue, historyEvent, TABLE_KEYS } = require('./sentInvoiceLocks');
 const payments = require('../payments/payment-logic');
 const invoiceService = require('./invoice-service');
-const { createAndSaveZip } = require('../../pdfCreator/zipOrchestrator');
+const archives = require('../../pdfCreator/zipOrchestrator');
 const { revisionPdf } = require('./invoiceRevisionPdf');
-const { getObject } = require('../../utils/s3');
+const storage = require('../../utils/s3');
 const unzipper = require('unzipper');
 const { resolveOwnDownloadPrefixes, isAuthorizedDownloadKey } = require('../../utils/downloadAuthorization');
 const CONDITIONS = Object.freeze([{ code: 'bounced_check', label: 'Bounced check', correction: 'payment_reversal' }]);
@@ -65,27 +65,34 @@ async function flag(db, { accountId, invoiceId, actor, body }) {
    return db.transaction(async trx => {
       const parent = await parentFor(trx, accountId, invoiceId, true);
       const issue = await issueFor(trx, parent, actor);
-      if (await trx('invoice_exceptions').where({ account_id: accountId, invoice_id: invoiceId }).whereIn('state', ['flagged', 'reversed']).first()) throw ruleError('Resolve the existing exception first.', 409);
       const history = await readHistory(trx, accountId, invoiceId);
       const selected = [];
       for (const paymentId of paymentIds) {
          const p = history.statementPayments.find(p => p.payment_id === paymentId);
          if (!p) throw ruleError('Selected payment is not on this statement.', 404);
          if (!p.eligible_for_exception) throw ruleError(`Payment #${paymentId} cannot be reversed by this condition.`, 409);
-         // Receipt workflow calls this service for all member applications in
-         // the same transaction; direct legacy requests must use the receipt.
-         if(require('../../utils/auditContext').storage.getStore()?.request?.originalUrl?.startsWith('/invoices/'))await require('../payments/compatibility-subledger').protect(trx,accountId,paymentId);
+         await require('../payments/compatibility-subledger').protect(trx,accountId,paymentId);
          selected.push(p);
       }
-      const [exception] = await trx('invoice_exceptions').insert({ account_id: accountId, invoice_id: invoiceId,
-         condition: body.condition, reason: body.reason.trim(), created_by: actor }).returning('*');
-      await trx('invoice_exception_payments').insert(selected.map(p => ({ account_id: accountId, invoice_id: invoiceId,
-         exception_id: exception.exception_id, payment_id: p.payment_id, amount: Math.abs(Number(p.payment_amount)) })));
-      await historyEvent(trx, issue, actor, 'exception_flagged', { condition: body.condition, reason: body.reason.trim(), payment_ids: paymentIds }, exception.exception_id);
-      return exception;
+      return recordFlag(trx, issue, actor, body.reason.trim(), selected);
    });
 }
-async function transition(db, { accountId, invoiceId, exceptionId, actor, action }) {
+// Both callers hold the customer lock. Receipt selections come from the complete
+// receipt's applications and frozen issue evidence, without a form selection limit.
+async function recordFlag(trx, issue, actor, reason, selected) {
+   const where = { account_id: issue.account_id, invoice_id: issue.invoice_id };
+   if (await trx('invoice_exceptions').where(where).whereIn('state', ['flagged', 'reversed']).first()) throw ruleError('Resolve the existing exception first.', 409);
+   const condition = 'bounced_check';
+   for (const p of selected) {
+      if (!(Number(p.payment_amount) < 0) || p.retainer_id) throw ruleError(`Payment #${p.payment_id} cannot be reversed by this condition.`, 409);
+   }
+   const [exception] = await trx('invoice_exceptions').insert({ ...where, condition, reason, created_by: actor }).returning('*');
+   await trx('invoice_exception_payments').insert(selected.map(p => ({ ...where, exception_id: exception.exception_id,
+      payment_id: p.payment_id, amount: Math.abs(Number(p.payment_amount)) })));
+   await historyEvent(trx, issue, actor, 'exception_flagged', { condition, reason, payment_ids: selected.map(p => p.payment_id) }, exception.exception_id);
+   return exception;
+}
+async function transition(db, { accountId, invoiceId, exceptionId, actor, action }, receiptResolution = false) {
    if (!['reverse', 'revision', 'roll_forward', 'cancel'].includes(action)) throw ruleError('Invalid exception action.', 400);
    return db.transaction(async trx => {
       const parent = await parentFor(trx, accountId, invoiceId, true);
@@ -93,6 +100,11 @@ async function transition(db, { accountId, invoiceId, exceptionId, actor, action
       const exception = await trx('invoice_exceptions').where({ account_id: accountId, invoice_id: invoiceId, exception_id: exceptionId }).first();
       if (!exception) throw ruleError('Exception not found.', 404);
       const expected = ['reverse', 'cancel'].includes(action) ? 'flagged' : 'reversed';
+      if (receiptResolution && exception.state === 'resolved_revision' && action === 'revision') {
+         const saved = await trx('invoice_revisions').where({ account_id: accountId, invoice_id: invoiceId, exception_id: exceptionId }).first();
+         if (saved) return { exception_id: exceptionId, state: exception.state, revision: saved.revision, issued_amount: Number(saved.issued_amount), artifact_key: saved.artifact_key };
+      }
+      if (receiptResolution && exception.state === 'resolved_roll_forward') return { exception_id: exceptionId, state: exception.state, reason: exception.reason };
       if (exception.state !== expected) throw ruleError(`Exception is ${exception.state}; ${action} is not permitted.`, 409);
       const selected = await trx('invoice_exception_payments').where({ exception_id: exceptionId }).orderBy('payment_id');
       let state, detail = { reason: exception.reason }, artifactKey;
@@ -122,12 +134,15 @@ async function transition(db, { accountId, invoiceId, exceptionId, actor, action
             before_balance: round2(before.reduce((s,t) => s+t.remaining,0)), after_balance: round2(after.reduce((s,t) => s+t.remaining,0)) };
          state = 'reversed';
       } else if (action === 'revision') {
-         const targets = await payments.getCurrentChainTargets(trx, accountId, parent.customer_id);
-         if (!targets.some(t => t.parent.customer_invoice_id === invoiceId)) throw ruleError('This invoice was rolled forward. Roll the correction into the next invoice.', 409);
+         if (receiptResolution && (!selected.length || selected.some(p => !p.reversal_id))) throw ruleError('The credited payment has no matching receipt reversal.', 409);
+         if (!receiptResolution) {
+            const targets = await payments.getCurrentChainTargets(trx, accountId, parent.customer_id);
+            if (!targets.some(t => t.parent.customer_invoice_id === invoiceId)) throw ruleError('This invoice was rolled forward. Roll the correction into the next invoice.', 409);
+         }
          const previous = await trx('invoice_revisions').where({ account_id: accountId, invoice_id: invoiceId }).orderBy('revision', 'desc').first();
          const original = await trx('invoice_revisions').where({ account_id: accountId, invoice_id: invoiceId, revision: 0 }).first();
          const corrections = await trx('invoice_exception_payments as ep').join('invoice_exceptions as e', 'e.exception_id', 'ep.exception_id')
-            .where({ 'ep.account_id': accountId, 'ep.invoice_id': invoiceId }).whereNotNull('ep.reversal_id').select('ep.*', 'e.reason');
+            .where({ 'ep.account_id': accountId, 'ep.invoice_id': invoiceId }).whereNot('e.state', 'cancelled').whereNotNull('ep.reversal_id').select('ep.*', 'e.reason');
          const revision = previous.revision + 1;
          const revisedAmount = round2(Number(original.issued_amount) + corrections.reduce((s,p) => s+Number(p.amount),0));
          const reversalEvents = await trx('invoice_history').where({ account_id:accountId, invoice_id:invoiceId, event:'exception_reversed' });
@@ -136,13 +151,13 @@ async function transition(db, { accountId, invoiceId, exceptionId, actor, action
          const buffer = await revisionPdf(payload);
          const account = await trx('accounts').where({ account_id: accountId }).first();
          if (!isAuthorizedDownloadKey(original.artifact_key, resolveOwnDownloadPrefixes({storageSlug:account?.storage_slug}))) throw ruleError('Original archive is unavailable for this account.', 409);
-         const stored = await getObject(original.artifact_key);
+         const stored = await storage.getObject(original.artifact_key);
          const originalFiles = stored.body.subarray(0,4).toString() === '%PDF' ? [stored.body] : await unzipper.Open.buffer(stored.body).then(async zip => {
             const pdfs = zip.files.filter(f => f.type === 'File' && /\.pdf$/i.test(f.path));
             if (pdfs.length !== 1) throw new Error('Original archive must contain exactly one customer PDF.');
             return Promise.all(pdfs.map(f => f.buffer()));
          });
-         artifactKey = await createAndSaveZip([{ buffer, metadata: { customerID: parent.customer_id, displayName: `${parent.invoice_number}_REVISION_${revision}`, type: 'pdf' } },
+         artifactKey = await archives.createAndSaveZip([{ buffer, metadata: { customerID: parent.customer_id, displayName: `${parent.invoice_number}_REVISION_${revision}`, type: 'pdf' } },
             { buffer:originalFiles[0], metadata:{ customerID:parent.customer_id, displayName:`${parent.invoice_number}_ORIGINAL_ARCHIVE`, type:'pdf' } }],
             account, 'invoicing/invoice_images', `${parent.invoice_number}_revision_${revision}.zip`, { customerID: parent.customer_id });
          await trx('invoice_revisions').insert({ account_id: accountId, invoice_id: invoiceId, revision, exception_id: exceptionId,
@@ -155,4 +170,5 @@ async function transition(db, { accountId, invoiceId, exceptionId, actor, action
       return { exception_id: exceptionId, state, ...detail, ...(artifactKey ? { artifact_key: artifactKey } : {}) };
    });
 }
-module.exports = {id,readHistory,flag,transition:(db,input)=>require('../billingEntities/record-scope')(db,input.accountId,'customer_invoices','customer_invoice_id',input.invoiceId,()=>transition(db,input)),CONDITIONS};
+module.exports = {id,readHistory,flag,recordFlag,resolveReceipt:(db,input)=>transition(db,input,true),
+   transition:(db,input)=>require('../billingEntities/record-scope')(db,input.accountId,'customer_invoices','customer_invoice_id',input.invoiceId,()=>transition(db,input)),CONDITIONS};

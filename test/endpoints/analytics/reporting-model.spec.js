@@ -1,7 +1,46 @@
 'use strict';
 const model=require('../../../src/endpoints/analytics/reporting-model');
 const empty=()=>{const d={options:model.options({year:2025,asOf:'2025-12-31',recordedThrough:'2026-09-26T12:00:00Z'}),policy:{legacy_before:'2026-01-01'},accountId:1};for(const name of ['work','trackers','invoices','issues','payments','writeoffs','retainers','retainerEvents','transfers','obligations','applications','receipts','creditLots','creditEvents','receiptEvents','memos','memoReversals','voids','rebills','refunds','occurrences','estimates','legacyScopes','attributions','customers','users','jobs','descriptions','jobTypes','entities'])d[name]=[];return d;};
+describe('standardValueCents',()=>{
+ for (const [name, minutes, rate, stored, expectedCents] of [
+  ['7 minutes', 7, 75, 7.50, 1500],
+  ['5 minutes', 5, 75, 0, 750],
+  ['12 minutes', 12, 75, 15, 1500],
+  ['missing duration', null, 75, 4.25, 425],
+  ['missing rate', 7, null, 3.50, 350],
+  ['zero duration', 0, 75, 5, 0],
+  ['zero rate', 7, 0, 5, 0],
+  ['fractional-cent line', 7, '75.0250', 7.50, 1501]
+ ]) it(`values a legacy held tracker with ${name}`,()=>{
+  const estimate={table_name:'timesheet_entries',duration_source:'tracker actual',
+   actual_duration_minutes:minutes,billing_rate_snapshot:rate,standard_value_snapshot:stored};
+  expect(model.standardValueCents({},estimate)).to.equal(expectedCents);
+ });
+ it('keeps the stored billed value for posted work with a tracker duration',()=>{
+  const estimate={table_name:'customer_transactions',duration_source:'tracker actual',
+   actual_duration_minutes:7,billing_rate_snapshot:75,standard_value_snapshot:75};
+  expect(model.standardValueCents({},estimate)).to.equal(7500);
+ });
+});
 describe('H5 reporting identities and attribution',()=>{
+ it('reports stored posted value and rounded held value for the same tracker duration',()=>{
+  const d=empty(), date='2025-04-01';
+  d.work=[{transaction_id:1,transaction_type:'Time',transaction_date:date,quantity:1,unit_cost:75}];
+  d.trackers=[{timesheet_entry_id:1,date,duration:7}];
+  d.estimates=['customer_transactions','timesheet_entries'].map(table_name=>({
+   table_name,record_id:1,duration_source:'tracker actual',actual_duration_minutes:7,billing_rate_snapshot:75,
+   standard_value_snapshot:table_name==='customer_transactions'?75:7.50
+  }));
+  const totals=model.report(model.prepare(d)).totals;
+  expect(totals.work_entered_value).to.equal(75);
+  expect(totals.held_work_value).to.equal(15);
+ });
+ it('prefers the captured tracker value when a legacy estimate also exists',()=>{
+  const d=empty();
+  d.trackers=[{timesheet_entry_id:1,date:'2025-04-01',duration:12,standard_value_snapshot:0}];
+  d.estimates=[{table_name:'timesheet_entries',record_id:1,actual_duration_minutes:7,billing_rate_snapshot:75,standard_value_snapshot:7.50}];
+  expect(model.report(model.prepare(d)).totals.held_work_value).to.equal(0);
+ });
  for(const created_at of ['2026-01-01T02:00:00.000','2026-01-01T02:00:00.000Z'])it(`includes an evening retainer on the Phoenix year-end date (${created_at})`,()=>{
   const d=empty(),base={account_id:1,customer_id:1,billing_entity_id:1,form_of_payment:'Cash'};
   d.retainers=[{...base,retainer_id:1,starting_amount:-100,created_at},{...base,retainer_id:2,starting_amount:-20,created_at:'2026-01-01T07:00:00Z'}];

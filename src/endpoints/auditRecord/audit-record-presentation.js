@@ -34,7 +34,10 @@ const words={bulk_review_request:'Bulk work review requested',bulk_review_entry:
  dismiss:'Dismissed',remove:'Removed',finalized:'Finalized (sent and locked)',audit_record_reprint:'Printed record reopened',invoice_reprint:'Invoice reopened',issued:'Finalized (sent and locked)',exception_flagged:'Bounced check flagged',exception_reversed:'Bounced payment reversed',exception_resolved_roll_forward:'Balance will roll into next invoice',exception_resolved_revision:'Revised invoice issued',
  transaction:'Work',payment:'Payment',writeoff:'Write-off',retainer:'Retainer',refund:'Refund',adjustment:'Adjustment',increase:'Increase',decrease:'Decrease',
  client:'Client record',full_evidence:'Full evidence record'};
-const human=s=>fields[s] || String(s).replace(/_/g,' ').replace(/^./,c=>c.toUpperCase());
+function human(s,entity) {
+ if(entity==='legacy_work_cost_estimates' && s==='standard_value_snapshot')return 'Standard value stored at migration';
+ return fields[s] || String(s).replace(/_/g,' ').replace(/^./,c=>c.toUpperCase());
+}
 const technical=k=>/(^id$|_id$|_ids$|^created_|^updated_|^modified_|^deleted_|_key$|_slug$|_hash$|sha256|correlation|transaction_id|^source$|^table_name$|_location$|^issued_by$|^actor_id$|^generated_by$|^resolved_by$|^detected_by$|^byte_length$|^content_|^chain_|^previous_customer)/.test(k);
 const structured=v=>v!==null && typeof v==='object';
 const payload=k=>/snapshot|payload|renderer|^detail$|^before_value$|^after_value$/.test(k);

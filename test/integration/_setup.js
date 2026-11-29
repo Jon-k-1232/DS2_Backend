@@ -18,6 +18,7 @@
 const fs = require('fs');
 const path = require('path');
 const knex = require('knex');
+const { createAppDb, closeDbs } = require('./_app-db');
 
 const ENV_FILE = process.env.DS2_ENV_FILE || (fs.existsSync(path.join(__dirname, '..', '..', '.env.local')) ? '.env.local' : '.env.dev');
 require('dotenv').config({ path: ENV_FILE, override: false });
@@ -31,6 +32,7 @@ const isLocalHost = host => LOCAL_HOSTS.has(String(host || '').trim().toLowerCas
 const remoteDbAllowed = () => process.env.DS2_TEST_ALLOW_REMOTE_DB === '1';
 
 let _db = null;
+let _appDb = null;
 let _refusedOnce = false;
 const _connect = () => {
    if (_db) return _db;
@@ -99,11 +101,15 @@ const cleanupTestData = async db => {
    }
 };
 
-const closeDb = async () => {
-   if (_db) {
-      await _db.destroy();
-      _db = null;
-   }
+const getAppDb = async () => {
+   if (!_appDb) _appDb = await createAppDb(_db);
+   return _appDb;
 };
 
-module.exports = { requireDb, closeDb, cleanupTestData, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID };
+const closeDb = async () => {
+   await closeDbs(_db, _appDb);
+   _appDb = null;
+   _db = null;
+};
+
+module.exports = { requireDb, getAppDb, closeDb, cleanupTestData, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID };

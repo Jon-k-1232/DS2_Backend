@@ -37,7 +37,7 @@ const dotenv = require('dotenv');
    });
 }
 
-const { requireDb, closeDb, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('./_setup');
+const { requireDb, getAppDb, closeDb, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('./_setup');
 const jwt = require('jsonwebtoken');
 const dayjs = require('dayjs');
 const supertest = global.supertest || require('supertest');
@@ -352,7 +352,7 @@ describe('integration: month-end ledger lifecycle (HTTP)', function () {
    // ── lifecycle ──────────────────────────────────────────────────────────────
    before(async function () {
       db = await requireDb.call(this);
-      app.set('db', db);
+      app.set('db', await getAppDb());
 
       token = jwt.sign({ user_id: U }, config.JWT_SECRET, { subject: ADMIN_EMAIL, expiresIn: '2h', algorithm: 'HS256' });
 

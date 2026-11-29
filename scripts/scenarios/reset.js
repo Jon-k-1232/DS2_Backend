@@ -26,6 +26,10 @@ async function reset() {
    execFileSync('psql', [...args, '-f', 'test/fixtures/clean-room-seed.sql'], { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
    // H4 explicitly includes the recurring cutover for the post-migration legacy seed.
    execFileSync('psql', [...args, '-f', 'migrations/043.recurring_billing.sql'], { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+   if (process.env.DS2_TEST_APP_DB_USER && process.env.DS2_TEST_APP_DB_PASSWORD) {
+      execFileSync('psql', [...args, '-v', 'app_role=' + process.env.DS2_TEST_APP_DB_USER, '-f', 'scripts/db/app-grants.sql'],
+         { ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+   }
    console.log(`Reset ${database}: schema baseline + forward migrations + clean-room seed.`);
 }
 if (require.main === module) reset().catch(e => { console.error(e.message); process.exitCode = 1; });

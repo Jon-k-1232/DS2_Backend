@@ -33,7 +33,7 @@ const TRACKER_REASON = `CASE WHEN tb.billing_entity_id IS NOT NULL AND tb.billin
    AND (twr.is_billable=false OR (tb.bill_unlisted_work=false AND twr.rule_id IS NULL))
    THEN concat('Tracker business ', tb.name, ': not billable there') END`;
 
-async function candidates(db, accountId, entityId, transactionId) {
+async function candidates(db, accountId, entityId, transactionId, { includeEffectiveEntity = false } = {}) {
    // The firm's own clients are never invoiced (Create invoices leaves them out), so
    // their internal time is not a billing risk and is not re-checked here.
    const internal = [...await loadInternalCustomerIds(db, accountId)].map(Number);
@@ -47,6 +47,7 @@ async function candidates(db, accountId, entityId, transactionId) {
          ${transactionId == null ? '' : 'AND x.transaction_id=?'}
       ), checked AS (
          SELECT l.transaction_id AS "transactionId", l.customer_id AS "customerId",
+            ${includeEffectiveEntity ? 'l.entity_id AS "effectiveEntityId",' : ''}
             l.transaction_date::date::text AS date, l.total_transaction AS amount,
             array_remove(array_cat(${rules.reasons}, ARRAY[${TRACKER_REASON}]), NULL) AS reasons,
             ${rules.wrongBusiness} AS wrong
@@ -99,6 +100,8 @@ async function recheck(db, accountId, actorId, body) {
    return results;
 }
 module.exports = recheck;
+module.exports.candidates = candidates;
+module.exports.present = present;
 // Shared with the account explainer so it prices a line's rule reasons (including the
 // tracker business attribution by NAME first) exactly the way the re-check does.
 module.exports.fragments = { TRACKER_BUSINESS, TRACKER_RULES, TRACKER_REASON };

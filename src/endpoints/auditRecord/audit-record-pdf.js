@@ -111,7 +111,7 @@ async function render(data, meta) {
             for(const [key,v] of Object.entries(changes)) {
                // New/deleted rows list their meaningful side once; full null and
                // unchanged before-images remain available in the source archive.
-               const text=`${p.human(key)}: ${e.action==='insert' || e.reconstructed?value(key,v.after,'after'):e.action==='delete'?value(key,v.before,'before'):value(key,v.before,'before')+' -> '+value(key,v.after,'after')}`;
+               const text=`${p.human(key,e.entity)}: ${e.action==='insert' || e.reconstructed?value(key,v.after,'after'):e.action==='delete'?value(key,v.before,'before'):value(key,v.before,'before')+' -> '+value(key,v.after,'after')}`;
                if(text.length>210){flush();line(text);}else shortFields.push(text);
             }
             flush();

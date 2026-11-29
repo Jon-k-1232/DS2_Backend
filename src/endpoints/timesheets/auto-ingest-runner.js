@@ -34,10 +34,8 @@ const _fanOutNotifications = async (db, { accountId, userId, result }) => {
    const recipientIds = Array.from(new Set([userId, ...staffUserIds].filter(Boolean)));
    if (!recipientIds.length) return;
 
-   const heldReasons = (result.perEntry || [])
-      .filter(r => r.decision === 'hold')
-      .map(r => r.reason);
-   const newCustomerNeeded = heldReasons.includes('new_customer_needs_addition');
+   const heldEntries = (result.perEntry || []).filter(r => r.decision === 'hold');
+   const newCustomerNeeded = heldEntries.some(r => r.reason === 'new_customer_needs_addition');
    const anyHeld = result.held > 0;
 
    const notifType = anyHeld
@@ -51,6 +49,10 @@ const _fanOutNotifications = async (db, { accountId, userId, result }) => {
       : `${result.autoInserted} rows auto-applied`;
 
    const body = `Auto-applied: ${result.autoInserted}. Held for review: ${result.held}. AI cost today so far: $${result.totalCostUsd.toFixed(4)}.`;
+   const payload = { autoInserted: result.autoInserted, held: result.held, totalCostUsd: result.totalCostUsd };
+   if (notifType === 'rows_held_for_review' && heldEntries.length === result.held) {
+      payload.heldEntryIds = heldEntries.map(r => r.entryId);
+   }
 
    try {
       await notificationsService.insertForUsers(db, {
@@ -59,7 +61,7 @@ const _fanOutNotifications = async (db, { accountId, userId, result }) => {
          type: notifType,
          title,
          body,
-         payload: { autoInserted: result.autoInserted, held: result.held, totalCostUsd: result.totalCostUsd }
+         payload
       });
    } catch (e) {
       console.error('[auto-ingest] notification fan-out failed:', e.message);
@@ -85,5 +87,6 @@ const kickOffAutoIngestForEntryIds = ({ db, accountId, userId, entryIds }) => {
 
 module.exports = {
    kickOffAutoIngestForEntryIds,
+   _fanOutNotifications,
    _isAccountAllowed
 };

@@ -39,7 +39,7 @@ class PathScenario extends Scenario {
    }
    async queryFault(pattern, action, { after=0, message='path-matrix injected database failure', empty=false }={}) {
       assertScenarioEnvironment();
-      const proto = Object.getPrototypeOf(this.db.client);
+      const proto = Object.getPrototypeOf(this.appDb.client);
       const original = proto.query; let matches=0, failures=0;
       proto.query = function(connection,query,...rest) {
          const sql = typeof query==='string'?query:query.sql;

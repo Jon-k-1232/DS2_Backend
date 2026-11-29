@@ -51,7 +51,7 @@ describe('GET /notifications/:accountID/:userID', () => {
          limit(n) { calls.push(n); return this; },
          then(resolve) { resolve([]); }
       };
-      app.set('db', () => query);
+      app.set('db', Object.assign(() => query, { transaction: async work => work({ raw: async () => {} }) }));
       await supertest(app).get('/notifications/1/7?limit=2147483648').expect(200, { message: 'ok', notifications: [] });
       expect(calls).to.deep.equal([200]);
    });

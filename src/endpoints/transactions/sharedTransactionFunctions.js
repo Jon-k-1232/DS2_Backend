@@ -451,6 +451,31 @@ const differenceBetweenOldAndNewTransaction = async (db, transactionTableFields,
 };
 
 /**
+ * Would a version row inserted now equal the family's current row? The total
+ * must match to the cent (NULL stored = changed), the scoped current row must
+ * also be the newest row in the whole family across every business, and the
+ * trigger's business stamp must match the current row's raw
+ * billing_entity_id. Every other versioned column is copied from currentRow,
+ * so it always matches.
+ */
+const versionWouldBeIdentical = async (db, currentRow, accountID, updatedJobAmount) => {
+   const storedTotal = currentRow.current_job_total;
+   if (storedTotal == null || storedTotal === '' || round2(storedTotal) !== round2(updatedJobAmount)) return false;
+   // Under a business scope currentRow is the newest row VISIBLE to that
+   // business. If another business has a newer version, the all-business
+   // register shows that one, so appending this business's version changes
+   // what it shows: insert, as before.
+   const rootId = currentRow.parent_job_id || currentRow.customer_job_id;
+   // One query returns the newest row of the whole family, its stored business,
+   // and the business the entity trigger would stamp on a row inserted now
+   // (jobService.getUnscopedLatestFamilyRow).
+   const newest = await jobService.getUnscopedLatestFamilyRow(db, rootId, accountID);
+   if (!newest || Number(newest.customer_job_id) !== Number(currentRow.customer_job_id)) return false;
+   const [a, b] = [newest.billing_entity_id ?? null, newest.stamp_billing_entity_id ?? null];
+   return a === null ? b === null : b !== null && Number(a) === Number(b);
+};
+
+/**
  * Find the most recent job and update the job total. Must run BEFORE the
  * transaction row itself is written: the job's transactions are summed as
  * stored, plus this change's delta.
@@ -460,15 +485,41 @@ const differenceBetweenOldAndNewTransaction = async (db, transactionTableFields,
  * prior total change created (root + each new row this function itself
  * appends below), and transactions logged against an EARLIER version never
  * move to the newest one — only summing the family gives the true total.
+ *
+ * By default every call inserts exactly one version row (edit, delete,
+ * Billing Review and recurring edit/skip keep that behavior, including their
+ * job events in Audit Record).
+ *
+ * With { skipUnchanged: true } (the CREATE paths only: a new work entry and a
+ * generated recurring charge) nothing is inserted, and the current row is
+ * returned as stored, when the version would be identical to the current row:
+ *   - the recomputed total equals the stored total to the cent (numeric(10,2));
+ *     a NULL stored total always counts as a change, and
+ *   - every VERSIONED_JOB_COLUMNS value is copied from that row, and
+ *   - that row (the newest row visible to the posting business) is also the
+ *     newest row of the family across every business
+ *     (jobService.getUnscopedLatestFamilyRow). If another business has a
+ *     newer version, the all-business register shows that one, and the new
+ *     row would replace it there, so it inserts, and
+ *   - the business the entity trigger would stamp on the new row equals the
+ *     current row's RAW billing_entity_id (both returned by that same query).
+ *     A shared (NULL) job used under business A would get an A-stamped
+ *     version, which changes the job register's visible rows
+ *     (job-service.getJobsPage), so that still inserts. When the newest row
+ *     cannot be read, it inserts.
  * @param {*} db
  * @param {*} customerJobID
  * @param {*} accountID
  * @param {*} transactionTotalDifference
+ * @param {{ skipUnchanged?: boolean }} [options]
+ * @returns the inserted version row, or the unchanged current row
  */
-const updateRecentJobTotal = async (db, customerJobID, accountID, transactionTotalDifference) => {
-   const recentJob = await jobService.getRecentJob(db, customerJobID, accountID);
+const updateRecentJobTotal = async (db, customerJobID, accountID, transactionTotalDifference, { skipUnchanged = false } = {}) => {
+   const currentRow = await jobService.getLatestJobVersion(db, customerJobID, accountID);
 
-   if (!recentJob || !Object.keys(recentJob).length) throw new Error('Job was not found.');
+   if (!currentRow || !Object.keys(currentRow).length) throw new Error('Job was not found.');
+   const { customer_job_id: currentRowId, ...currentMetadata } = currentRow;
+   const recentJob = { ...currentMetadata, parent_job_id: currentRow.parent_job_id || currentRowId };
 
    // Grabbing every transaction on any job id in this job's version family to add them all together.
    const familyIds = await jobService.getJobFamilyIds(db, customerJobID, accountID);
@@ -485,6 +536,10 @@ const updateRecentJobTotal = async (db, customerJobID, accountID, transactionTot
 
    const updatedJobAmount = totalsWithNewTransactionAmount.reduce((acc, curr) => acc + curr, 0);
    const parentJobID = !parent_job_id ? customerJobID : parent_job_id;
+
+   // Creates only: same total, same copied columns and same business stamp
+   // means the version would be identical to the current row.
+   if (skipUnchanged && await versionWouldBeIdentical(db, currentRow, accountID, updatedJobAmount)) return currentRow;
 
    // Create new object with updated job total
    const updatedJob = { ...recentJob, parent_job_id: parentJobID, current_job_total: updatedJobAmount, created_at: ledgerNow(db) };
@@ -683,7 +738,8 @@ const addNewTransaction = async (db, sanitizedNewTransaction) => {
       const drawPlan =
          retainer_id && fields.is_transaction_billable && amount > 0 ? await planRetainerDraw(trx, { accountId: account_id, customerId: customer_id, retainerId: retainer_id, amount }) : null;
 
-      await updateRecentJobTotal(trx, customer_job_id, account_id, fields.total_transaction);
+      // A new entry that leaves the job unchanged writes no identical version row (A3).
+      await updateRecentJobTotal(trx, customer_job_id, account_id, fields.total_transaction, { skipUnchanged: true });
 
       const draw = drawPlan ? await writeRetainerDraw(trx, drawPlan, fields.created_by_user_id) : null;
       await workMinutesContext(trx, sanitizedNewTransaction);

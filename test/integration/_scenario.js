@@ -3,6 +3,7 @@ const { assertScenarioEnvironment } = require('../../scripts/scenarios/guard');
 const { reset } = require('../../scripts/scenarios/reset');
 const { expect } = require('chai');
 const knex = require('knex');
+const { createAppDb, closeDbs } = require('./_app-db');
 const jwt = require('jsonwebtoken');
 const supertest = require('supertest');
 const fs = require('fs');
@@ -48,7 +49,8 @@ class Scenario {
       expect((await this.db.raw('select current_database() as db')).rows[0].db).to.equal(process.env.DATABASE_NAME);
       this.scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ds2-scenarios-'));
       require('../fixtures/entity-fixtures')(this.db);
-      app.set('db', this.db);
+      this.appDb = await createAppDb(this.db);
+      app.set('db', this.appDb);
       config.JWT_SECRET = process.env.JWT_SECRET;
       this.request = await this.serve(app);
       return this;
@@ -68,7 +70,7 @@ class Scenario {
       for (const server of (this.servers || []).splice(0)) {
          await new Promise(resolve => { server.close(resolve); if (server.closeAllConnections) server.closeAllConnections(); });
       }
-      if (this.db) await this.db.destroy();
+      await closeDbs(this.db, this.appDb);
       if (this.scratch) fs.rmSync(this.scratch, { recursive: true, force: true });
    }
    token(role = 'sa', extra = {}) {

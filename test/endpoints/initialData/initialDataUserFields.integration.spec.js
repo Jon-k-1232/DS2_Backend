@@ -13,7 +13,7 @@
  * Driven through the real Express app against the sandbox DB fixture account
  * 9001. Skipped when the sandbox DB is unreachable.
  */
-const { requireDb, closeDb, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('../../integration/_setup');
+const { requireDb, getAppDb, closeDb, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('../../integration/_setup');
 const jwt = require('jsonwebtoken');
 const supertest = global.supertest || require('supertest');
 const app = require('../../../src/app');
@@ -35,7 +35,7 @@ describe('integration: /initialData strips sensitive user fields for non-privile
 
    before(async function () {
       db = await requireDb.call(this);
-      app.set('db', db);
+      app.set('db', await getAppDb());
       config.JWT_SECRET = process.env.JWT_SECRET || config.JWT_SECRET;
       adminToken = jwt.sign({ user_id: ADMIN_ID }, config.JWT_SECRET, { subject: ADMIN_EMAIL, expiresIn: '2h', algorithm: 'HS256' });
       employeeToken = jwt.sign({ user_id: EMPLOYEE_ID }, config.JWT_SECRET, { subject: EMPLOYEE_EMAIL, expiresIn: '2h', algorithm: 'HS256' });

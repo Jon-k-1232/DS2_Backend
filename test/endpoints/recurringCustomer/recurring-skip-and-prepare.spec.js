@@ -64,6 +64,32 @@ describe('Recurring preparation with a plan that cannot generate', () => {
       'public.customer_jobs': jobs
    });
    const prepare = db => recurring.prepare(db, { accountId: 1, actorId: 9, key: randomUUID(), body: { billingDate: '2026-01-31' } });
+   // RecurringCharges renders one notice for each plan matching this predicate.
+   const noticeIds = result => result.plans.filter(p => p.remaining > 0 || p.review_status !== 'ready' || p.blockedReason || p.excludedPeriods.length)
+      .map(p => p.recurring_customer_id);
+
+   it('keeps cutover history in plan detail without a Create invoices notice once current fees are prepared', async () => {
+      const db = fixture({ start_date: '2023-01-01', anchor_start_date: '2023-01-01', cutover_date: '2026-01-01' }, []);
+      const result = await prepare(db);
+      expect(noticeIds(result)).to.deep.equal([]);
+      expect(result.plans.find(p => p.recurring_customer_id === 2).occurrences).to.have.length(1);
+      expect(noticeIds(await prepare(db))).to.deep.equal([]);
+      const detail = await recurring.detail(db, { accountId: 1, planId: 2, query: { billingDate: '2026-01-31' } });
+      expect(detail.plan.excludedPeriods).to.have.length(36);
+   });
+
+   it('shows a notice while a period is still due after preparation', async () => {
+      const db = fixture({ start_date: '2025-01-01', anchor_start_date: '2025-01-01', first_automated_period: '2025-01-01' }, []);
+      const result = await prepare(db);
+      expect(result.remaining).to.equal(1);
+      expect(noticeIds(result)).to.deep.equal([2]);
+   });
+
+   it('shows a notice for a legacy plan needing review even with no due periods', async () => {
+      const result = await prepare(fixture({ review_status: 'needs_review' }, []));
+      expect(result.remaining).to.equal(0);
+      expect(noticeIds(result)).to.deep.equal([2]);
+   });
 
    for (const [name, middle, jobs, why] of [
       ['a closed job', { job_id: 501 }, [job({ is_job_complete: true })], /job is closed/],
@@ -81,6 +107,7 @@ describe('Recurring preparation with a plan that cannot generate', () => {
          expect(result.skippedPlans).to.have.length(1);
          expect(result.skippedPlans[0].planId).to.equal(2);
          expect(result.skippedPlans[0].reason).to.match(why);
+         expect(noticeIds(result)).to.deep.equal([2]);
          expect(result.skippedPlans[0].notice).to.equal(`Recurring plan 2 was skipped: ${result.skippedPlans[0].reason}`);
          expect(result).to.include({ remaining: 1, catchUpRequired: true });
          expect(db._store['public.customer_transactions']).to.have.length(2);

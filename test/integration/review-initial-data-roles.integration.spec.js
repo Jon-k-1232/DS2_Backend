@@ -45,9 +45,9 @@ describe('F3 initial data role projection', function () {
  it('denies the dedicated ledger route and never queries financial/contact tables for the staff blob', async () => {
    expect((await h.as('employee').get('/transactions/getTransactions/9001/90011')).status).to.equal(403);
    const sql=[]; const listener = q => sql.push(q.sql);
-   h.db.on('query',listener);
+   h.appDb.on('query',listener);
    try { expectEnvelopeOk(await h.as('employee').get('/initialData/initialBlob/9001/90011')); }
-   finally { h.db.removeListener('query',listener); }
+   finally { h.appDb.removeListener('query',listener); }
    expect(sql.filter(s => /\b(customer_|customers|recurring_customers)/i.test(s))).to.deep.equal([]);
  });
  for (const role of ['User','Manager','Admin','Super Admin','owner']) it(`keeps the documented projection for ${role}`, async () => {

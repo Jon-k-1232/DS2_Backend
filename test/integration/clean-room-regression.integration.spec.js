@@ -40,6 +40,7 @@ const ENV_FILE = process.env.DS2_ENV_FILE || '.env.clean';
 }
 
 const knex = require('knex');
+const { createAppDb, closeDbs } = require('./_app-db');
 const jwt = require('jsonwebtoken');
 const dayjs = require('dayjs');
 dayjs.extend(require('dayjs/plugin/utc'));
@@ -163,7 +164,7 @@ const binaryParser = (res, cb) => {
 describe('clean-room regression: three statement cycles on ds2_clean', function () {
    this.timeout(180_000);
 
-   let db;
+   let db, appDb;
    let token;
    let scratchDir;
 
@@ -507,18 +508,24 @@ describe('clean-room regression: three statement cycles on ds2_clean', function 
       });
       const { rows } = await db.raw('SELECT current_database() AS db');
       expect(rows[0].db).to.equal(CLEAN_DB);
-      app.set('db', db);
       token = jwt.sign({ user_id: SA.id }, config.JWT_SECRET, { subject: SA.email, expiresIn: '2h', algorithm: 'HS256' });
       scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ds2-clean-room-'));
 
       // Rebuild only ds2_clean: immutable audit evidence cannot be truncated.
       const harness = require('../scripts/helpers/pgHarness');
-      harness.dropDb('ds2_mig_test_cleanroom_reset');
+      const scratch = 'ds2_mig_test_cleanroom_reset';
+      harness.dropDb(scratch);
+      if (process.env.DS2_TEST_APP_DB_USER && process.env.DS2_TEST_APP_DB_PASSWORD) {
+         harness.psqlFile(scratch, path.resolve(__dirname, '../../scripts/db/app-grants.sql'),
+            ['-X', '-1', '-v', 'app_role=' + process.env.DS2_TEST_APP_DB_USER]);
+      }
+      appDb = await createAppDb(db);
+      app.set('db', appDb);
    });
 
    after(async () => {
       if (scratchDir) fs.rmSync(scratchDir, { recursive: true, force: true });
-      if (db) await db.destroy();
+      await closeDbs(db, appDb);
    });
 
    // ═══════════════════════════════════════════════════════════════════════════

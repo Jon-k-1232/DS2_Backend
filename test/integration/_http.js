@@ -20,7 +20,7 @@
  */
 const jwt = require('jsonwebtoken');
 const supertest = require('supertest');
-const { requireDb, closeDb, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('./_setup');
+const { requireDb, getAppDb, closeDb, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('./_setup');
 
 const IDENTITIES = {
    admin: { user_id: 90013, email: 'admin+test@example.com', account_id: 9001 },
@@ -52,7 +52,8 @@ async function bootHttp() {
    const config = require('../../config');
    if (process.env.JWT_SECRET) config.JWT_SECRET = process.env.JWT_SECRET;
    const app = require('../../src/app');
-   app.set('db', db);
+   const appDb = await getAppDb();
+   app.set('db', appDb);
    const request = supertest(app);
    const authed = identity => {
       const token = mint(identity);
@@ -61,6 +62,7 @@ async function bootHttp() {
    };
    return {
       app,
+      appDb,
       db,
       request,
       as: authed,

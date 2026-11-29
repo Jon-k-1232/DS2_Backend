@@ -298,10 +298,10 @@ describe('integration: transaction ledger seams (atomic + locked CRUD, retainer 
             if (/^(insert into "customer_jobs"|update "customer_retainers_and_prepayments")/.test(query.sql)) writes.push(query.sql);
          };
          let res;
-         db.on('query-response', observeWrite);
+         h.appDb.on('query-response', observeWrite);
          try {
             res = await http.update(formFor(entry, { unitCost: 80, totalTransaction: 80, transactionDate: 'not-a-date' }));
-         } finally { db.removeListener('query-response', observeWrite); }
+         } finally { h.appDb.removeListener('query-response', observeWrite); }
          expectEnvelopeRefused(res, /invalid input syntax for type date/, 'updateTransaction with a database date failure');
          expect(writes.filter(sql => sql.startsWith('insert into "customer_jobs"')), 'job total was written before failure').to.have.lengthOf(1);
          expect(writes.filter(sql => sql.startsWith('update "customer_retainers_and_prepayments"')), 'draw was repriced before failure').to.have.lengthOf(1);

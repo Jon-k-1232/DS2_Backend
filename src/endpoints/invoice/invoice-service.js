@@ -240,9 +240,9 @@ const invoiceService = {
     * not be pulled onto the next one (write-offs were being credited twice).
     * Returns { [customer_id]: { customer_invoice_id, invoice_number, invoice_date, created_at } }.
     */
-   async getLastInvoiceMarkersByCustomerID(db, accountID, customerIDs) {
+   async getLastInvoiceMarkersByCustomerID(db, accountID, customerIDs, beforeIssue) {
       if (!customerIDs || !customerIDs.length) return {};
-      const rows = await db
+      const query = db
          .select(db.raw('DISTINCT ON (customer_id) customer_id, customer_invoice_id, invoice_number, invoice_date, created_at'))
          .from('customer_invoices')
          .where('account_id', accountID)
@@ -252,6 +252,11 @@ const invoiceService = {
          })
          .orderByRaw('customer_id, invoice_date DESC, created_at DESC, customer_invoice_id DESC');
 
+      // Replay the marker that was available before this parent was inserted.
+      // A same-day earlier parent with NULL created_at sorts first in Postgres.
+      if (beforeIssue) query.where('billing_entity_id', beforeIssue.billing_entity_id)
+         .where('customer_invoice_id', '<', beforeIssue.invoice_id);
+      const rows = await query;
       return rows.reduce((result, row) => ({ ...result, [row.customer_id]: row }), {});
    },
 

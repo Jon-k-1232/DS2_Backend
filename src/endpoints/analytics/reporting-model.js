@@ -7,6 +7,21 @@ const { day, date, today, utcTimestamp } = require('../payments/receipt-values')
 const { billingDateToday } = require('../invoice/billingDate');
 const round = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const cents = n => Math.round(Number(n || 0) * 100);
+function standardValueCents(row, estimate, fallback) {
+ if (row.standard_value_snapshot != null) return cents(row.standard_value_snapshot);
+ // Migration 045 priced only timesheet estimates from minutes. Posted
+ // transactions stored quantity × unit cost, even with a tracker duration.
+ if (estimate?.table_name !== 'timesheet_entries' ||
+     estimate.actual_duration_minutes == null || estimate.billing_rate_snapshot == null) {
+  return cents(estimate?.standard_value_snapshot ?? fallback);
+ }
+ const units = BigInt(Math.ceil(Number(estimate.actual_duration_minutes) / 6));
+ // The captured hourly rate is NUMERIC(14,4). One tenth of an hour at that
+ // scale gives thousandths of a cent. Round the line once, as PostgreSQL does.
+ const scaledRate = BigInt(Math.round(Number(estimate.billing_rate_snapshot) * 10000));
+ const thousandthsOfCent = units * scaledRate;
+ return Number((thousandthsOfCent + (thousandthsOfCent < 0n ? -500n : 500n)) / 1000n);
+}
 const sum = (rows, fn) => rows.reduce((n, r) => n + fn(r), 0);
 const map = (rows, key) => new Map(rows.map(r => [String(r[key]), r]));
 const id = n => n == null ? null : Number(n);
@@ -50,7 +65,7 @@ const MUTABLE = new Set(['work','trackers','invoices','payments','writeoffs','re
 // Select their required fields before JSON encoding; preserve date/numeric JSON
 // types and the historical rewind of every mutable source table.
 const PROJECTIONS={
- estimates:'table_name,record_id,source_timesheet_entry_id,cost_rate_snapshot,cost_rate_source,actual_duration_minutes,duration_source,standard_value_snapshot,cost_snapshot_at',
+ estimates:'table_name,record_id,source_timesheet_entry_id,cost_rate_snapshot,cost_rate_source,actual_duration_minutes,duration_source,billing_rate_snapshot,standard_value_snapshot,cost_snapshot_at',
  legacyScopes:'table_name,record_id,billing_entity_id,reporting_entity_id,reporting_basis,created_at',
  attributions:'table_name,record_id,billing_entity_id,created_at',
  jobs:'customer_job_id,account_id,customer_id,parent_job_id,job_type_id,billing_entity_id,agreed_job_amount,is_job_complete,created_at'
@@ -145,7 +160,7 @@ function prepare(d) {
    attribution_basis:ls?.reporting_basis || 'Recorded business',customer:customers.get(String(r.customer_id))?.display_name || `Client ${r.customer_id}`,
    employee:users.get(String(r.logged_for_user_id))?.display_name || 'Unknown staff',staff_active:users.get(String(r.logged_for_user_id))?.is_user_active ?? false,
    work_description:desc.get(String(r.general_work_description_id))?.general_work_description || 'Uncategorized',date:day(r.transaction_date),isTime,minutes,hours:minutes/60,
-   standard:cents(r.standard_value_snapshot ?? est?.standard_value_snapshot ?? Number(r.quantity)*Number(r.unit_cost)),value:cents(r.total_transaction),
+   standard:standardValueCents(r,est,Number(r.quantity)*Number(r.unit_cost)),value:cents(r.total_transaction),
    cost_rate_snapshot:rate==null?null:Number(rate),cost_rate_source:source,cost_snapshot_at:r.cost_snapshot_at || est?.cost_snapshot_at || null,duration_source:durationSource,
    cost_status:!isTime?'not applicable':rate==null?'unknown':source==='estimated' || durationSource.includes('estimated')?'estimated':'recorded',
    labor:isTime && rate!=null?Math.round(minutes/60*Number(rate)*100):0,
@@ -159,7 +174,7 @@ function prepare(d) {
  // copies remain visible in the raw tracker reconciliation, not counted twice.
  d.held=d.trackers.filter(t=>!t.is_deleted && !t.is_processed && !usedTrackers.has(t.timesheet_entry_id) && visibleCustomer(t.suggested_customer_id)).map(t=>{
   const est=estimates.get(`timesheet_entries/${t.timesheet_entry_id}`);
-  return {...t,worked_for:entityName(t.worked_for_entity_id),date:day(t.date),hours:Number(t.duration)/60,standard:cents(t.standard_value_snapshot ?? est?.standard_value_snapshot),cost_rate_source:t.cost_rate_source || est?.cost_rate_source || 'unknown'};
+  return {...t,worked_for:entityName(t.worked_for_entity_id),date:day(t.date),hours:Number(t.duration)/60,standard:standardValueCents(t,est),cost_rate_source:t.cost_rate_source || est?.cost_rate_source || 'unknown'};
  });
  // Assign supporting effort once. Replacement documents reuse original work
  // identity; they never create extra hours or a second cost for the same work.
@@ -410,4 +425,4 @@ function report(d) {
   events:[...d.billingEvents.map(e=>({...e,amount:e.net/100})),...d.collectionEvents.map(e=>({...e,amount:e.cash/100}))].filter(e=>(o.entityId==null || e.billing_entity_id===o.entityId) && e.date>=o.start && e.date<=o.end && e.date<=o.asOf).map(({date,kind,amount,invoice_id,billing_entity_id})=>({date,kind,amount,invoice_id,billing_entity_id}))
  };
 }
-module.exports={load,prepare,summarize,report,options,round,sum,allocate,DEFINITIONS};
+module.exports={load,prepare,summarize,report,options,round,sum,allocate,standardValueCents,DEFINITIONS};

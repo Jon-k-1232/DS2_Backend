@@ -132,7 +132,8 @@ async function generate(trx, p, period, { skip = false, reason: why, source }) {
     period_end: period.periodEnd, due_date: period.dueDate, snapshot_amount: p.recurring_bill_amount, snapshot_description: p.description,
     plan_version: p.version, transaction_id: transactionId, state: skip ? 'skipped' : 'generated', source, reason: why }).returning('*');
   await event(trx, o, o.state, why, { amount: p.recurring_bill_amount, period, planVersion: p.version, source });
-  if (p.job_id && !skip) await require('../transactions/sharedTransactionFunctions').updateRecentJobTotal(trx, p.job_id, p.account_id, 0);
+  // A new charge: no identical job version row when the job is unchanged (A3).
+  if (p.job_id && !skip) await require('../transactions/sharedTransactionFunctions').updateRecentJobTotal(trx, p.job_id, p.account_id, 0, { skipUnchanged: true });
   return o;
 }
 async function prepareInside(trx, args) {
@@ -157,7 +158,16 @@ async function prepareInside(trx, args) {
 }
 async function prepare(db, args) {
   filters(args.body);
-  return ctx.unscoped(() => request(db, args, 'recurring_prepare', trx => prepareInside(trx, args)));
+  return ctx.unscoped(() => request(db, args, 'recurring_prepare', async trx => {
+    const result = await prepareInside(trx, args);
+    // Create invoices uses bulk preparation's excludedPeriods to render catch-up notices.
+    if (args.body.planId == null) {
+      for (const p of result.plans) {
+        if (!p.catchUpRequired && !p.blockedReason) p.excludedPeriods = [];
+      }
+    }
+    return result;
+  }));
 }
 async function prepareForFinalize(db, args) {
   return ctx.unscoped(() => db.transaction(async trx => {

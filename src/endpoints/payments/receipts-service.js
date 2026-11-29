@@ -5,6 +5,7 @@ const {id,text,reason,record}=require('../../utils/ledgerAction');
 const {ruleError,lockCustomerLedger}=require('./ledger-helpers');
 const {lockAccount,sha}=require('../billingEntities/entities-service');
 const v=require('./receipt-values'),ledger=require('./receipt-ledger'),legacy=require('./legacy-obligations');
+const {linkStatements}=require('./receipt-statement-exceptions');
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const canonical=value=>Array.isArray(value)?value.map(canonical):value && typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
 async function customer(trx,scope){if(!await trx('customers').where({account_id:scope.accountId,customer_id:scope.customerId}).first())throw ruleError('Client not found.',404);}
@@ -143,12 +144,12 @@ async function list(db,{accountId,query={}}){
 async function receiptWrite(db,args,operation,fn){
  const r=await receipt(db,args.accountId,args.receiptId),scope={accountId:args.accountId,customerId:r.customer_id,entityId:r.billing_entity_id};
  if(r.source_kind!=='manual')throw ruleError(`This reconstructed receipt maps to ${r.source_key}. Use the existing payment or retainer correction workflow for that source; it cannot be posted a second time.`,409);
- reason(args.body.reason);
+ const why=reason(args.body.reason);
  return write(db,args,operation,scope,async trx=>{
   const events=await trx('receipt_events').where({account_id:args.accountId,receipt_id:r.receipt_id}).orderBy('event_id');
   if(events.some(e=>e.kind==='reversed') && !['receipt_resolve'].includes(operation))throw ruleError('This receipt has already been reversed.',409);
   const state=await ledger.read(trx,scope);fingerprint(args.body,state);
-  return fn(trx,r,scope,state,events);
+  return fn(trx,r,scope,state,events,why);
  });
 }
 async function correct(db,args){
@@ -171,29 +172,28 @@ async function correct(db,args){
   return {receiptId:r.receipt_id,reversed,replacement,message:'Application corrected with preserved history.'};
  });
 }
+function activeReceiptApplications(trx,scope,receiptId){
+ return trx('ar_applications as a').leftJoin('client_credit_lots as c','c.credit_id','a.credit_id')
+  .where({'a.account_id':scope.accountId,'a.customer_id':scope.customerId,'a.direction':1})
+  .where(q=>q.where('a.receipt_id',receiptId).orWhere('c.origin_receipt_id',receiptId))
+  .whereNotExists(trx('ar_applications as rev').select(trx.raw('1')).whereRaw('rev.reversal_of=a.application_id'))
+  .select('a.*').orderBy(['a.billing_entity_id','a.application_id']);
+}
 async function flag(db,args){
  if(args.body.condition!=='bounced_check')throw ruleError('Choose the bounced-check condition.',400);
- return receiptWrite(db,args,'receipt_flag',async(trx,r,scope,state,events)=>{
+ return receiptWrite(db,args,'receipt_flag',async(trx,r,scope,state,events,why)=>{
   if(r.method!=='check')throw ruleError('Only a check receipt can be flagged as a bounced check.',409);
   if(events.some(e=>e.kind==='exception_flagged'))throw ruleError('This receipt already has an exception.',409);
-  const apps=await trx('ar_applications as a').leftJoin('client_credit_lots as c','c.credit_id','a.credit_id').where({'a.account_id':args.accountId,'a.direction':1}).where(q=>q.where('a.receipt_id',r.receipt_id).orWhere('c.origin_receipt_id',r.receipt_id)).whereNotExists(trx('ar_applications as rev').select(trx.raw('1')).whereRaw('rev.reversal_of=a.application_id')).select('a.*');
-  const ids=apps.map(a=>a.compatibility_payment_id).filter(Boolean);
-  const members=ids.length?await trx('invoice_statement_members').where({account_id:args.accountId,table_name:'customer_payments'}).whereIn('record_id',ids):[];
-  // Each immutable issue containing the receipt gets its own linked correction.
-  const exceptions=[];
-  for(const invoiceId of [...new Set(members.map(m=>m.invoice_id))].sort((a,b)=>a-b)){
-   const issue=await trx('public.invoice_issues').where({account_id:args.accountId,invoice_id:invoiceId}).first();
-   const ex=await ctx.run(issue.billing_entity_id,()=>require('../invoice/invoiceExceptions').flag(trx,{accountId:args.accountId,invoiceId,actor:args.actorId,body:{condition:'bounced_check',reason:args.body.reason,paymentIds:members.filter(m=>m.invoice_id===invoiceId).map(m=>m.record_id)}}));
-   exceptions.push({invoiceId,entityId:issue.billing_entity_id,exceptionId:ex.exception_id});
-  }
-  await trx('receipt_events').insert({...ledger.base(scope),receipt_id:r.receipt_id,kind:'exception_flagged',reason:args.body.reason,effective_date:v.today(),detail:{exceptions}});
+  const apps=await activeReceiptApplications(trx,scope,r.receipt_id);
+  const exceptions=await linkStatements(trx,scope,{receiptId:r.receipt_id,actor:args.actorId,reason:why,apps});
+  await trx('receipt_events').insert({...ledger.base(scope),receipt_id:r.receipt_id,kind:'exception_flagged',reason:why,effective_date:v.today(),detail:{exceptions}});
   return {receiptId:r.receipt_id,exceptions,message:'Complete receipt flagged for bounced-check reversal.'};
  });
 }
 async function reverse(db,args,{entryError=false}={}){
  if(['applicationIds','paymentIds','amount'].some(field=>Object.hasOwn(args.body,field)))throw ruleError('A receipt must be reversed in full; partial reversal is not permitted.',400);
  const date=v.date(args.body.date || v.today());
- return receiptWrite(db,args,entryError?'receipt_cancel':'receipt_reverse',async(trx,r,scope,state,events)=>{
+ return receiptWrite(db,args,entryError?'receipt_cancel':'receipt_reverse',async(trx,r,scope,state,events,why)=>{
   if(date<v.day(r.receipt_date))throw ruleError('Reversal cannot precede the receipt.',400);
   const flag=events.find(e=>e.kind==='exception_flagged');
   if(!flag && !entryError)throw ruleError('Flag the complete receipt as a bounced check before reversing it.',409);
@@ -202,38 +202,47 @@ async function reverse(db,args,{entryError=false}={}){
   const lotIds=lots.map(l=>l.credit_id);
   const creditEvents=lotIds.length?await trx('client_credit_events').where({account_id:args.accountId}).whereIn('credit_id',lotIds):[];
   if(creditEvents.some(e=>e.kind==='refund'))throw ruleError('Receipt credit has been refunded. Reconcile the refund before reversing this check.',409);
-  const apps=await trx('ar_applications').where({account_id:args.accountId,direction:1}).where(q=>{q.where('receipt_id',r.receipt_id);if(lotIds.length)q.orWhereIn('credit_id',lotIds);})
-   .whereNotExists(trx('ar_applications as rev').select(trx.raw('1')).whereRaw('rev.reversal_of=ar_applications.application_id')).orderBy(['billing_entity_id','application_id']);
+  const apps=await activeReceiptApplications(trx,scope,r.receipt_id);
   if(entryError)for(const app of apps)if(app.compatibility_payment_id && await require('../invoice/sentInvoiceLocks').lockNumber(trx,args.accountId,'customer_payments',app.compatibility_payment_id))throw ruleError('A finalized application cannot be cancelled as an entry mistake.',409);
   const reversals=[];
   for(const app of apps){
    if(date<v.day(app.effective_date))throw ruleError('Reversal cannot precede a later credit application.',409);
    const appScope={...scope,entityId:app.billing_entity_id};
    const lot=lots.find(l=>l.credit_id===app.credit_id);
-   const rev=await ctx.run(appScope.entityId,()=>ledger.reverseApplication(trx,appScope,app,{date,actorId:args.actorId,reason:args.body.reason,compatibility:!lot || lot.kind==='held_receipt'}));reversals.push(rev);
+   const rev=await ctx.run(appScope.entityId,()=>ledger.reverseApplication(trx,appScope,app,{date,actorId:args.actorId,reason:why,compatibility:!lot || lot.kind==='held_receipt'}));reversals.push(rev);
   }
   for(const event of creditEvents.filter(e=>e.direction===-1)){
    if(creditEvents.some(e=>e.reversal_of===event.event_id))continue;
-   await trx('client_credit_events').insert({...ledger.base({...scope,entityId:event.billing_entity_id}),credit_id:event.credit_id,amount:event.amount,direction:1,kind:'reversal',reversal_of:event.event_id,effective_date:date,reason:args.body.reason});
+   await trx('client_credit_events').insert({...ledger.base({...scope,entityId:event.billing_entity_id}),credit_id:event.credit_id,amount:event.amount,direction:1,kind:'reversal',reversal_of:event.event_id,effective_date:date,reason:why});
   }
-  for(const lot of lots)await trx('client_credit_events').insert({...ledger.base({...scope,entityId:lot.billing_entity_id}),credit_id:lot.credit_id,amount:lot.amount,direction:-1,kind:'receipt_cancelled',effective_date:date,reason:args.body.reason});
-  for(const ex of flag?.detail?.exceptions || []){
-   for(const rev of reversals){const original=apps.find(a=>a.application_id===rev.reversal_of);if(original?.compatibility_payment_id)await trx('invoice_exception_payments').where({account_id:args.accountId,exception_id:ex.exceptionId,payment_id:original.compatibility_payment_id}).update({reversal_id:rev.compatibility_payment_id});}
-   await trx('invoice_exceptions').where({account_id:args.accountId,exception_id:ex.exceptionId}).update({state:'reversed'});
-   const issue=await trx('public.invoice_issues').where({account_id:args.accountId,invoice_id:ex.invoiceId}).first();
-   await require('../invoice/sentInvoiceLocks').historyEvent(trx,issue,args.actorId,'exception_reversed',{reason:args.body.reason,receipt_id:r.receipt_id,reversal_ids:reversals.map(a=>a.compatibility_payment_id)},ex.exceptionId);
-  }
-  await trx('receipt_events').insert({...ledger.base(scope),receipt_id:r.receipt_id,kind:'reversed',reason:args.body.reason,effective_date:date,detail:{entryError,applicationIds:apps.map(a=>a.application_id),reversalIds:reversals.map(a=>a.application_id)}});
+  for(const lot of lots)await trx('client_credit_events').insert({...ledger.base({...scope,entityId:lot.billing_entity_id}),credit_id:lot.credit_id,amount:lot.amount,direction:-1,kind:'receipt_cancelled',effective_date:date,reason:why});
+  const exceptions=flag?await linkStatements(trx,scope,{receiptId:r.receipt_id,actor:args.actorId,reason:why,
+   apps,reversals,previous:flag.detail.exceptions}):[];
+  await trx('receipt_events').insert({...ledger.base(scope),receipt_id:r.receipt_id,kind:'reversed',reason:why,effective_date:date,detail:{entryError,exceptions,applicationIds:apps.map(a=>a.application_id),reversalIds:reversals.map(a=>a.application_id)}});
   return {receiptId:r.receipt_id,reversals,message:'The complete receipt was reversed. Every application and unused credit was restored or cancelled.'};
  });
 }
 async function resolve(db,args){
  if(!['revision','roll_forward'].includes(args.body.action))throw ruleError('Choose revision or roll forward.',400);
- return receiptWrite(db,args,'receipt_resolve',async(trx,r,scope,state,events)=>{
-  if(!events.some(e=>e.kind==='reversed') || events.some(e=>e.kind.startsWith('resolved_')))throw ruleError('This receipt is not awaiting resolution.',409);
+ return receiptWrite(db,args,'receipt_resolve',async(trx,r,scope,state,events,why)=>{
+  const reversed=events.find(e=>e.kind==='reversed');
+  if(!reversed || events.some(e=>e.kind.startsWith('resolved_')))throw ruleError('This receipt is not awaiting resolution.',409);
   const flag=events.find(e=>e.kind==='exception_flagged'),results=[];
-  for(const ex of flag?.detail?.exceptions || [])results.push(await ctx.run(ex.entityId || scope.entityId,()=>require('../invoice/invoiceExceptions').transition(trx,{accountId:args.accountId,invoiceId:ex.invoiceId,exceptionId:ex.exceptionId,actor:args.actorId,action:args.body.action})));
-  await trx('receipt_events').insert({...ledger.base(scope),receipt_id:r.receipt_id,kind:`resolved_${args.body.action}`,reason:args.body.reason,effective_date:v.today(),detail:{results}});
+  let exceptions=reversed.detail.exceptions;
+  if(!exceptions && flag){
+   // Reversals saved before statement-specific links retained the original
+   // application IDs. Recover their credited issues as of that reversal.
+   const rows=await trx('ar_applications').where({account_id:scope.accountId,customer_id:scope.customerId})
+    .whereIn('application_id',[...reversed.detail.applicationIds,...reversed.detail.reversalIds]);
+   exceptions=await linkStatements(trx,scope,{receiptId:r.receipt_id,actor:args.actorId,reason:reason(reversed.reason),action:args.body.action,
+    apps:rows.filter(a=>a.direction===1),reversals:rows.filter(a=>a.direction===-1),previous:flag.detail.exceptions,reversalEventId:reversed.event_id});
+  }
+  for(const ex of exceptions || []){
+   const result=await ctx.run(ex.entityId || scope.entityId,()=>require('../invoice/invoiceExceptions').resolveReceipt(trx,{accountId:args.accountId,invoiceId:ex.invoiceId,exceptionId:ex.exceptionId,actor:args.actorId,action:args.body.action}));
+   if(args.body.action==='revision' && result.state==='resolved_roll_forward')throw ruleError(`Statement #${ex.invoiceId} was already resolved by roll forward. Choose roll forward to finish this receipt.`,409);
+   results.push(result);
+  }
+  await trx('receipt_events').insert({...ledger.base(scope),receipt_id:r.receipt_id,kind:`resolved_${args.body.action}`,reason:why,effective_date:v.today(),detail:{results}});
   return {receiptId:r.receipt_id,results,message:'Receipt correction resolved.'};
  });
 }

@@ -19,10 +19,15 @@
  *    to the inserted count (matches knex-without-returning semantics)
  *  - .update(data) / .del()|.delete() - same returning-vs-bare-await split
  *  - is thenable (awaitable) as a terminal operation
+ *  - db.setBillingScope(entityId): business-scoped read views for unqualified
+ *    customer_jobs / customer_transactions selects (see SCOPED_VIEWS)
  *  - .forUpdate()/.forNoKeyUpdate() and .whereRaw()/.andWhereRaw() are accepted and ignored
- *    (no locking; raw predicates are the caller's job to re-check in JS);
- *    inside an OR group, whereNull/orWhereNull match NULL and a raw term
- *    never matches
+ *    (no locking; raw predicates are the caller's job to re-check in JS),
+ *    except the job family predicate COALESCE(parent_job_id, customer_job_id) = ?,
+ *    which is applied; inside an OR group, whereNull/orWhereNull match NULL
+ *    and a raw term never matches
+ *  - a selected db.raw(current_setting('app.billing_entity_id') ... AS alias)
+ *    column adds that setting to every returned row under the alias
  *  - db.transaction(fn) / trx.transaction(fn): runs fn with a transaction
  *    handle (`isTransaction === true`) and restores the whole store if fn
  *    rejects, so atomicity (all-or-nothing) is observable; nested calls
@@ -48,8 +53,31 @@ const PK_COLUMN_BY_TABLE = {
    customer_retainers_and_prepayments: 'retainer_id'
 };
 
+// The one raw WHERE predicate the fake evaluates (job-service.getUnscopedLatestFamilyRow).
+const JOB_FAMILY_PREDICATE = 'COALESCE(parent_job_id, customer_job_id) = ?';
+
+// Schema-qualified names that are the SAME physical table as the plain key.
+const TABLE_ALIASES = { 'public.customer_jobs': 'customer_jobs' };
+const physical = table => TABLE_ALIASES[table] || table;
+
+// Business-scope read views (migrations/028.billing_entities.sql:162, 049),
+// active only after db.setBillingScope(entityId). An UNQUALIFIED select then
+// sees only rows whose raw billing_entity_id is that business; customer_jobs
+// also admits raw NULL (shared) rows. `public.customer_jobs` stays unscoped, and
+// writes are never scoped (auditContext uses search_path=public for them).
+// Raw values only: legacy attribution of NULL transactions is not modeled.
+const SCOPED_VIEWS = {
+   customer_jobs: (row, entityId) => row.billing_entity_id == null || Number(row.billing_entity_id) === Number(entityId),
+   customer_transactions: (row, entityId) => row.billing_entity_id != null && Number(row.billing_entity_id) === Number(entityId)
+};
+
 const buildFakeDb = (initialTables = {}) => {
    const store = {};
+   // Transaction-local GUCs (set_config). db.setConfig(name, value) seeds one;
+   // a selected current_setting('app.billing_entity_id') column reads it, and an
+   // INSERT into customer_jobs gets the entity trigger's stamp:
+   // billing_entity_id := COALESCE(NEW.billing_entity_id, app.billing_entity_id).
+   const settings = {};
    for (const [table, rows] of Object.entries(initialTables)) {
       store[table] = rows.map(row => ({ ...row }));
    }
@@ -61,6 +89,7 @@ const buildFakeDb = (initialTables = {}) => {
    const clauseMatches = (row, clause) => {
       if (clause.type === 'or-group') return clause.terms.some(term => clauseMatches(row, term));
       if (clause.type === 'never') return false;
+      if (clause.type === 'job-family') return String(row.parent_job_id ?? row.customer_job_id) === String(clause.value);
       if (clause.op === 'notnull') return row[unqualify(clause.field)] != null;
       const { field, value } = clause;
       const actual = row[unqualify(field)];
@@ -94,7 +123,8 @@ const buildFakeDb = (initialTables = {}) => {
 
    const builder = initialTable => {
       const state = {
-         table: initialTable,
+         table: physical(initialTable),
+         requested: initialTable,
          whereClauses: [],
          limitTo: null, orders: [], columns: [], groups: [], distinctCount: null,
          mode: 'select', // 'select' | 'insert' | 'update' | 'delete'
@@ -108,11 +138,13 @@ const buildFakeDb = (initialTables = {}) => {
 
       const self = {};
       self.from = t => {
-         state.table = t;
+         state.table = physical(t);
+         state.requested = t;
          return self;
       };
       self.into = t => {
-         state.table = t;
+         state.table = physical(t);
+         state.requested = t;
          return self;
       };
 
@@ -142,7 +174,10 @@ const buildFakeDb = (initialTables = {}) => {
       self.leftJoin = () => self;
       self.forUpdate = () => self;
       self.forNoKeyUpdate = () => self;
-      self.whereRaw = () => self;
+      self.whereRaw = (sql, bindings) => {
+         if (sql === JOB_FAMILY_PREDICATE) state.whereClauses.push({ type: 'job-family', value: bindings[0] });
+         return self;
+      };
       self.andWhereRaw = self.whereRaw;
       self.orderBy = (field, direction = 'asc') => { state.orders.push({ field, direction }); return self; };
       self.whereNotNull = field => { state.whereClauses.push({ field, op: 'notnull' }); return self; };
@@ -172,7 +207,8 @@ const buildFakeDb = (initialTables = {}) => {
       self.delete = self.del;
 
       const runSelect = () => {
-         let rows = ensureTable().filter(row => rowMatches(row, state.whereClauses)).map(row => ({ ...row }));
+         const scopeView = settings['fake.billing_scope'] != null && state.requested === state.table ? SCOPED_VIEWS[state.table] : null;
+         let rows = ensureTable().filter(row => rowMatches(row, state.whereClauses) && (!scopeView || scopeView(row, settings['fake.billing_scope']))).map(row => ({ ...row }));
          rows.sort((a, b) => {
             for (const { field, direction } of state.orders) {
                const av = a[unqualify(field)], bv = b[unqualify(field)];
@@ -191,7 +227,10 @@ const buildFakeDb = (initialTables = {}) => {
             }
             rows = [...groups.values()].map(group => ({ ...group[0], ...Object.fromEntries(Object.entries(state.distinctCount).map(([alias, col]) => [alias, new Set(group.map(r => r[col])).size])) }));
          }
-         if (state.columns.length && state.columns.every(c => typeof c === 'string' && !c.includes('*'))) rows = rows.map(row => Object.fromEntries([...state.columns, ...Object.keys(state.distinctCount || {})].map(c => [unqualify(c), row[unqualify(c)]])));
+         const settingColumns = state.columns.filter(c => c && c.__setting);
+         const columns = state.columns.filter(c => !(c && c.__setting));
+         if (columns.length && columns.every(c => typeof c === 'string' && !c.includes('*'))) rows = rows.map(row => Object.fromEntries([...columns, ...Object.keys(state.distinctCount || {})].map(c => [unqualify(c), row[unqualify(c)]])));
+         for (const { __setting, alias } of settingColumns) rows.forEach(row => { row[alias] = settings[__setting] ?? null; });
 
          return state.limitTo != null ? rows.slice(0, state.limitTo) : rows;
       };
@@ -199,6 +238,8 @@ const buildFakeDb = (initialTables = {}) => {
          state.insertRows.map(row => {
             const stored = { ...row };
             for (const [key, value] of Object.entries(stored)) if (state.table === 'customer_jobs' && value && value.__raw === 'clock_timestamp()') stored[key] = new Date();
+            const ctxEntity = settings['app.billing_entity_id'];
+            if (state.table === 'customer_jobs' && stored.billing_entity_id == null && ctxEntity != null) stored.billing_entity_id = ctxEntity;
             const pkColumn = PK_COLUMN_BY_TABLE[state.table];
             if (pkColumn && stored[pkColumn] == null) {
                const currentMax = ensureTable().reduce((max, r) => Math.max(max, Number(r[pkColumn]) || 0), 0);
@@ -264,7 +305,19 @@ const buildFakeDb = (initialTables = {}) => {
             const issue = member && (store.invoice_issues || []).find(i => i.invoice_id === member.invoice_id && i.account_id === aid);
             return Promise.resolve({ rows: [{ number: issue?.invoice_number || null }] });
          }
+         const setting = /current_setting\('(app\.billing_entity_id)'.* AS (\w+)$/.exec(sql);
+         if (setting) return { __setting: setting[1], alias: setting[2] };
          return { __raw: sql, bindings };
+      };
+      handle.setConfig = (name, value) => {
+         settings[name] = value;
+      };
+      // A request with a business selected (auditContext billingScope): sets
+      // app.billing_entity_id and turns on the scoped read views above.
+      // setBillingScope(null) returns to an all-business request.
+      handle.setBillingScope = entityId => {
+         settings['app.billing_entity_id'] = entityId ?? undefined;
+         settings['fake.billing_scope'] = entityId ?? undefined;
       };
       handle.ref = column => ({ [REF]: true, column });
       handle._store = store;

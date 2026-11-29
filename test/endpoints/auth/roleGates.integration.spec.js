@@ -18,7 +18,7 @@
  *
  * Skipped entirely when the sandbox DB is unreachable (see _setup.requireDb).
  */
-const { requireDb, closeDb, TEST_ACCOUNT_ID } = require('../../integration/_setup');
+const { requireDb, getAppDb, closeDb, TEST_ACCOUNT_ID } = require('../../integration/_setup');
 const jwt = require('jsonwebtoken');
 const supertest = global.supertest || require('supertest');
 const app = require('../../../src/app');
@@ -47,7 +47,7 @@ describe('integration: backend role gates mirror the frontend (fixes 2 & 3)', fu
 
    before(async function () {
       db = await requireDb.call(this);
-      app.set('db', db);
+      app.set('db', await getAppDb());
       // When this file runs as part of the full `npm run test:unit` sweep
       // (not in isolation), an earlier-loaded spec (e.g. test/app.spec.js,
       // which requires src/app.js with no env file loaded) can cause

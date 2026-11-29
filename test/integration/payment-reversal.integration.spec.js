@@ -3,7 +3,7 @@
  * pay it, reverse the payment, and assert the chain, the parent mirror, and
  * the audit engine all tell the same story. Skipped when dev DB unreachable.
  */
-const { requireDb, closeDb, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('./_setup');
+const { requireDb, getAppDb, closeDb, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('./_setup');
 const { reversePayment, getCurrentChainTargets } = require('../../src/endpoints/payments/payment-logic');
 const { auditCustomerLedger } = require('../../src/endpoints/accountAudit/account-audit-logic');
 
@@ -353,7 +353,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
    before(async function () {
       db = await requireDb.call(this);
       app = require('../../src/app');
-      app.set('db', db);
+      app.set('db', await getAppDb());
       token = jwt.sign({ user_id: U }, config.JWT_SECRET, { subject: 'admin+test@example.com', expiresIn: '1h', algorithm: 'HS256' });
    });
 

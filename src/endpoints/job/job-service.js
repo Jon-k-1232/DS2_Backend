@@ -1,4 +1,11 @@
 const jobService = {
+   // Columns a job version row copies from the family's current row
+   // (updateRecentJobTotal). billing_entity_id is deliberately absent: the
+   // billing-entity trigger stamps an inserted row from the request's business
+   // (see getUnscopedLatestFamilyRow), so it is compared, never copied.
+   VERSIONED_JOB_COLUMNS: Object.freeze(['parent_job_id', 'account_id', 'customer_id', 'job_type_id', 'job_quote_amount', 'agreed_job_amount', 'current_job_total',
+      'job_status', 'is_job_complete', 'is_quote', 'created_by_user_id', 'notes']),
+
    async getJobsPage(db, accountID, {limit=20,offset=0,searchTerm='',customerId,sort='customer_job_id',direction='desc',latest=false,jobTypeId,categoryId,currentCycle=false}={}) {
       const allowed={customer_job_id:'j.customer_job_id',customer_name:'c.display_name',job_description:'t.job_description',created_at:'j.created_at',current_job_total:'j.current_job_total',is_job_complete:'j.is_job_complete'};
       if(!Object.hasOwn(allowed,sort))throw require('../payments/ledger-helpers').ruleError('Invalid job sort column.',400);
@@ -180,30 +187,17 @@ const jobService = {
    },
 
    /**
-    * !! Must be in desc order, newest to oldest. to select most recent job.
-    * Does not include the customer_job_id, and created_at fields, used for updating/creating a new job record.
+    * The CURRENT row of a job's version family, as stored: newest created_at,
+    * then highest customer_job_id. Selects customer_job_id plus every column a
+    * new version row copies (VERSIONED_JOB_COLUMNS). undefined when not found.
     * @param {*} db
-    * @param {*} jobId
-    * @returns
+    * @param {*} jobId - any row ID in the family (root or version)
+    * @param {*} accountID
     */
-   async getRecentJob(db, jobId, accountID) {
+   async getLatestJobVersion(db, jobId, accountID) {
       const familyIds = await jobService.getJobFamilyIds(db, jobId, accountID);
       const recent = await db
-         .select(
-            'customer_job_id',
-            'parent_job_id',
-            'account_id',
-            'customer_id',
-            'job_type_id',
-            'job_quote_amount',
-            'agreed_job_amount',
-            'current_job_total',
-            'job_status',
-            'is_job_complete',
-            'is_quote',
-            'created_by_user_id',
-            'notes'
-         )
+         .select('customer_job_id', ...jobService.VERSIONED_JOB_COLUMNS)
          .from('customer_jobs')
          .whereIn('customer_job_id', familyIds)
          .andWhere('account_id', accountID)
@@ -211,6 +205,53 @@ const jobService = {
          .orderBy('customer_job_id', 'desc')
          .limit(1)
          .first();
+      return recent || undefined;
+   },
+
+   /**
+    * The newest row of a job family across EVERY business (newest created_at,
+    * then highest ID — the all-business register's rank 1, getJobsPage), in one
+    * query: `{ customer_job_id, billing_entity_id, stamp_billing_entity_id }`,
+    * or undefined when not found.
+    *
+    * - billing_entity_id is the STORED (raw) column. Reads public.customer_jobs
+    *   on purpose: under a business scope the unqualified name is the
+    *   billing_scope / billing_reads view, which hides rows stamped with another
+    *   business and projects the EFFECTIVE entity
+    *   (migrations/028.billing_entities.sql:162, 049).
+    * - stamp_billing_entity_id is what the entity trigger would stamp on a
+    *   version row inserted now (null = left NULL). A version row never carries
+    *   billing_entity_id, and for customer_jobs ds2_guard_billing_entity sets
+    *   NEW.billing_entity_id := COALESCE(NULL, app.billing_entity_id, NULL)
+    *   (migrations/058.ledger_guard_corrections.sql:30). Pass the open
+    *   transaction the version would be inserted on, so both see one setting.
+    *
+    * The family predicate and ordering match customer_jobs_account_family_idx
+    * (migrations/047.bounded_lookup_indexes.sql:5); keep the expression as is.
+    * @param {*} db
+    * @param {*} rootId - the family root's customer_job_id
+    * @param {*} accountID
+    */
+   getUnscopedLatestFamilyRow(db, rootId, accountID) {
+      return db
+         .select('customer_job_id', 'billing_entity_id', db.raw("NULLIF(current_setting('app.billing_entity_id', true), '')::integer AS stamp_billing_entity_id"))
+         .from('public.customer_jobs')
+         .where('account_id', accountID)
+         .whereRaw('COALESCE(parent_job_id, customer_job_id) = ?', [rootId])
+         .orderBy('created_at', 'desc')
+         .orderBy('customer_job_id', 'desc')
+         .first();
+   },
+
+   /**
+    * !! Must be in desc order, newest to oldest. to select most recent job.
+    * Does not include the customer_job_id, and created_at fields, used for updating/creating a new job record.
+    * @param {*} db
+    * @param {*} jobId
+    * @returns
+    */
+   async getRecentJob(db, jobId, accountID) {
+      const recent = await jobService.getLatestJobVersion(db, jobId, accountID);
       if (!recent) return undefined;
       const { customer_job_id, ...metadata } = recent;
       return { ...metadata, parent_job_id: recent.parent_job_id || customer_job_id };
