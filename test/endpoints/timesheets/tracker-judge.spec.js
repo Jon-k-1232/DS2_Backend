@@ -8,7 +8,7 @@ describe('tracker judge posting boundary', () => {
    const originals = [trackerJudge.preview, jobs.jobForPosting, transactions.addNewTransaction];
    afterEach(() => { [trackerJudge.preview, jobs.jobForPosting, transactions.addNewTransaction] = originals; });
 
-   async function run(mode, verdict, { changed = false, billable = true, manual = false, autonomous = false } = {}) {
+   async function run(mode, verdict, { changed = false, billable = true, billableBlockedBy, manual = false, autonomous = false } = {}) {
       let calls = 0, posts = 0, inTransaction = false;
       const entry = { company_name: 'Fixture Firm', account_id: 1, timesheet_entry_id: 2, user_id: 3, matched_user_id: 3, duration: 6, billing_entity_id: 4 };
       const entity = { billing_entity_id: 4, name: 'Firm', active: true };
@@ -45,7 +45,7 @@ describe('tracker judge posting boundary', () => {
          if (check) check({ jobId: changed ? 77 : 7, typeId: 8 });
          return 7;
       };
-      transactions.addNewTransaction = async () => { posts++; return { is_transaction_billable: billable }; };
+      transactions.addNewTransaction = async () => { posts++; return { is_transaction_billable: billable, billableBlockedBy }; };
       const patterns = { jobs: [{ customer_job_id: 7 }], counts: [], workDescToBillableMap: new Map(), fewShots: [] };
       const catalogs = { customers: [{ customer_id: 5, display_name: 'Fixture Firm', is_business: true }], employees: [{ user_id: 3 }], patternsCache: new Map([[5, patterns]]),
          refData: { general_work_descriptions: [{ id: 6, label: 'Accounting' }] } };
@@ -73,6 +73,13 @@ describe('tracker judge posting boundary', () => {
          if (verdict === 'error') expect(r.payload.judge.error).to.equal('timeout');
       } else expect(r.suggestion).not.to.have.property('judge');
    });
+   it('returns the reason when auto-posting saves time on a non-billable job', async () => {
+      const reasons = [{ kind: 'job', id: 7, label: 'Job: Annual is not billable' }];
+      const r = await run('off', 'agree', { billable: false, billableBlockedBy: reasons });
+      expect(r.result.decision).to.equal('auto_insert');
+      expect(r.result.billableBlockedBy).to.deep.equal(reasons);
+   });
+
    it('emits one committed autonomous outcome and the final judge verdict in each mode', async () => {
       const bedrock = require('../../../src/ai_integrations/bedrock');
       const write = process.stdout.write, flag = process.env.METRICS_EMF;

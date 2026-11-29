@@ -10,7 +10,7 @@ H5 implements definition version **2**. “Billed” now means newly issued stat
 |---|---|---|
 | Billing Performance | `/reports/billing-performance`; compatibility `/reports/billing-performance` | Work, WIP, billed, applied receipts, cash, corrections, realizations, cohort margin, business totals and provenance |
 | Client Rates | `/reports/client-rates` | Issued cohort hours/rates, work entered, realization, estimated/unknown cost and margins |
-| Time Allocation | `/reports/time-allocation` | Actual service hours and standard work value, separately labeled net issued amounts, raw tracker categories |
+| Time Allocation | `/reports/time-allocation` | Actual service hours and standard work value, separately labeled net issued amounts, raw tracker categories; the API also returns [all tracked time and labor cost](#time-allocation-effort-and-labor-cost) by work type, staff, client and month |
 | WIP / Unbilled | `/reports/wip-aging` | Eligible unissued work at cutoff, held/unresolved work and future work separately |
 | Job Budgets | `/reports/job-budgets` | Budget consumption by billable work entered through cutoff, including WIP |
 | Tax Season Capacity | `/reports/tax-capacity` | January 1–April 15 hours, current/prior year, including inactive staff |
@@ -35,8 +35,8 @@ All paths begin `/analytics`; `A=:accountID`, `U=:userID`.
 | GET | `/billingPerformance/A/U/export` | CSV by default; `format=pdf` for PDF. Other formats 400. |
 | GET | `/clientRates/A/U` | `{clientRates:{version:2,definitions,clients,years,firm},status:200}`; `yearsBack=1..15`, default 6 |
 | GET | `/clientRates/A/U/export` | Customer/year CSV, including net issued, cohort hours, work entered, margin, cost basis and unknown-cost count |
-| GET | `/timeAllocation/A/U` | `{timeAllocation:{version:2,definitions,year,availableYears,summary,byWorkDescription,byCustomer,monthly,trackerByCategory},status:200}` |
-| GET | `/timeAllocation/A/U/export` | Matching sections; top 20 customers by actual hours |
+| GET | `/timeAllocation/A/U` | `{timeAllocation:{version:2,definitions,year,availableYears,summary,byWorkDescription,byCustomer,monthly,trackerByCategory,effort},status:200}`; [`effort` shape](#time-allocation-effort-and-labor-cost) |
+| GET | `/timeAllocation/A/U/export` | Matching sections (existing customer section: top 20 by actual hours), followed by every `effort` section with hour, share, labor cost and cost basis columns |
 | GET | `/wipAging/A/U` | `{wipAging:[customer due/future/held amounts, hours, aging buckets],status:200}` |
 | GET | `/jobBudgets/A/U` | `{jobBudgets:[root job budget,actual,work_entered_value,wip,remaining,consumed_pct,is_complete],status:200}` |
 | GET | `/taxSeasonCapacity/A/U` | `{taxSeasonCapacity:{version:2,year,current,prior,basis},status:200}`; stable user IDs and activity labels |
@@ -81,11 +81,55 @@ A duration edit retains the captured rate. Changing a transaction's employee bef
 
 Historical source rows are untouched. `legacy_work_cost_estimates` captures the migration-time known rate once, explicitly estimated; unavailable rate is unknown. The sidecar has insert audit capture and update/delete/truncate guards, and appears in Audit Record. Original tracker links are accepted only when existing training provenance resolves uniquely; no matching by coincident names/dates/amounts is invented.
 
-When Billing Performance uses a legacy estimate for a held tracker (`table_name = 'timesheet_entries'`), it rounds the captured minutes up to whole six-minute units. It multiplies those units by 0.1 hours and the captured hourly billing rate, then rounds the line value to cents. At $75/hour, five minutes is $7.50 and seven or twelve minutes is $15.00. If either minutes or rate is missing, reporting uses the stored standard value. For posted work (`table_name = 'customer_transactions'`), reporting uses the stored quantity × unit cost even when tracker minutes imply a different value. The full-evidence Audit Record labels the original amount “Standard value stored at migration” so readers can reconcile it with the historical row.
+When Billing Performance uses a legacy estimate for a held tracker (`table_name = 'timesheet_entries'`), it rounds the captured minutes up to the ledger business’s increment, expresses the result in hours to four decimal places, then multiplies by the captured hourly rate and rounds to cents. At $75/hour, seven minutes is $15.00 with the six-minute default or $12.50 at five-minute increments. This read-time estimate yields to any captured standard value on the tracker. If either minutes or rate is missing, reporting uses the stored standard value. For posted work (`table_name = 'customer_transactions'`), reporting uses the stored quantity × unit cost even when tracker minutes imply a different value. The full-evidence Audit Record labels the original amount “Standard value stored at migration” so readers can reconcile it with the historical row.
 
 H2's immutable `legacy_billing_scopes.reporting_entity_id/reporting_basis` supplies historical worked-for attribution. Unique tracker entity gets `legacy attribution: tracker entity`; absent/ambiguous source gets `unattributed legacy work`. Revenue remains with the issued document's billed-by business; the allocation detail shows both. Original default-business B/U/P, held credit, statements and AR are unchanged. Aggregate work equals attributed business work plus the explicit unattributed remainder.
 
+### Time Allocation effort and labor cost
+
+`timeAllocation.effort` answers where staff time goes and what it costs for the selected business. It needs no issued statement or revenue. It uses the report's business (worked for), year or dates, As of, Recorded through, customer exclusions and super-admin access. The older Time Allocation fields keep their meanings.
+
+**Which work counts.** Independent manual Time entries each count once. When multiple posted Time entries reference the same tracker, directly or through a migration 045 estimate, the lowest transaction ID supplies the effort row. The report selects that row before filtering by customer, business or date. Every undeleted tracker without a posted entry contributes its own minutes and captured cost, including trackers marked processed.
+
+**Tracker time posted as a flat Charge.** The charge itself carries no hours, so its source row counts once: the minutes captured at posting (else the source row's duration), and the cost captured on the posted entry, else on the source row, else the legacy estimates (source row first). Client, service date, work type, staff, billable flag and standard value come from the posted entry. Nothing is added when a Time entry already carries the same source. If several charges share one source, the lowest transaction ID that passes the customer exclusions carries it. These hours are in `effort` only; the older Time Allocation fields and other reports still give charges no hours.
+
+**Billable status.** Posted Time and tracker-backed Charges use the posted line’s `is_transaction_billable` flag. Unposted tracker time has no posted billing decision and appears in `unposted_hours`. For a Kimmel Financial Advisors report, pass its worked-for business ID as `entityId`. Posted lines flagged non-billable appear in `nonbillable_hours`.
+
+**Unposted rows.** Work type is `Unposted tracker work: <tracker category>`. Staff comes from stored identity only: the matched employee (`matched_user_id`); else, for a legacy row whose cost is an estimate, the employee that estimate priced (`staff_id`); else the tracker's recorded employee name with `user_id: null` and `is_active: null`. Today's names are never used to assign an ID, so a rename or a reused name cannot move captured cost to another person. A row with its own captured cost and no matched employee does not store whom it priced, so it stays under its recorded name, in a separate staff row from that person's identified work. The uploader never determines staff or cost. Client is the suggested client, else `Unassigned tracker work`. A suggested client is not a confirmed one; exclusions apply to it, and cannot hide a row that has none. A row with no resolved business appears only under All businesses. Legacy negative durations are included as stored, as in `summary.held_hours`.
+
+**Cost.** Labor cost is actual minutes × the hourly cost rate captured with the work (section 5), rounded once per entry to cents, half away from zero, in exact decimal arithmetic. Today's staff rate is never used. Cost labels match Client Rates: `cost_status` is `recorded` (captured snapshot), `estimated` (historical rate or quantity-only hours) or `unknown`. If any entry in a row is unknown, `labor_cost` is `null` and `known_labor_cost` totals the rest. An empty report has zero cost and `recorded`.
+
+The exact-cent rounding applies to `effort` only. Billing Performance and Client Rates keep their existing labor calculation, which can round an exact half cent down: one minute at $11.70 is $0.20 in `effort` and $0.19 there. The two can therefore differ by one cent per such entry.
+
+**Response fields.**
+
+| Field | Content |
+|---|---|
+| `effort.definitions` | `{scope,hours,labor_cost,unposted}` text |
+| `effort.availableYears` | Years with posted time, charged tracker time or unposted tracker work for the business, newest first. The top-level `availableYears` still lists posted work only. |
+| `effort.summary` | One measures object |
+| `effort.byWorkType[]` | `{work_type, ...measures}` |
+| `effort.byStaff[]` | `{user_id,staff,is_active, ...measures}`; `user_id` and `is_active` are `null` for unmatched tracker names |
+| `effort.byClient[]` | `{customer_id,customer, ...measures}`; every client, `customer_id:null` for unassigned |
+| `effort.byMonth[]` | `{year,month, ...measures}`, chronological; only months with work |
+| `effort.topClientsByHours[]` | First 10 assigned clients of `byClient` |
+| `effort.topWorkTypesByCost[]` | Up to 10 `byWorkType` rows by `known_labor_cost`, then duration, then name |
+
+Measures: `hours`, `billable_hours`, `nonbillable_hours`, `unposted_hours`, `share_of_hours_pct` (of all tracked time; `null` when the total is not positive), `labor_cost`, `known_labor_cost`, `cost_status`, `estimated_cost_count`, `estimated_labor_cost`, `unknown_cost_count`, `unknown_cost_standard_value`, `standard_work_value`, `entries`. Breakdown rows are ordered longest first unless stated otherwise; ties go by name, then ID.
+
+Shares and order use unrounded durations. Two one-minute clients each show 50% although their displayed hours are 0.02 and 0.01; a displayed hundredth can therefore differ between equal rows.
+
+**Reconciliation.** `hours = billable_hours + nonbillable_hours + unposted_hours` on every row. Total duration is rounded to hundredths of an hour once, from integer minute units (ten-thousandths of a minute). That total is apportioned among the billable, non-billable and unposted buckets, and each bucket among a breakdown's rows (largest remainder). So each full breakdown adds exactly to the summary; the same slice can differ by 0.01 between breakdowns. Eighty minutes (70 non-billable, 10 unposted) are 1.33 hours: 1.17 and 0.16.
+
+The older summary counts posted transaction hours and reports only unprocessed held time in `held_hours`. It rounds each measure separately (`held_hours` is 0.17 in the example). Money and counts add exactly across each full effort breakdown. Rounded shares can differ from 100% in aggregate. Top lists contain up to ten rows.
+
+CSV effort sections carry the same measures. The staff section also has **Active Staff** (`true`, `false`, or empty for an unmatched name).
+
+The effort calculations live in `src/endpoints/analytics/time-effort.js`. The source rows and captured costs are prepared in `reporting-model.js` and covered by `test/endpoints/analytics/time-effort.spec.js`.
+
 ## 6. Historical cutoff and exports
+
+For a held tracker with only a legacy estimate, `recordedThrough` restores the tracker’s business ID and entity text from the audit before-image. The estimate uses **current** business assignments, aliases and increments. Changing a setting can therefore change this estimate for the same cutoff. As in the snapshot trigger, the assigned business takes precedence, followed by a unique active alias, the account default, and finally six minutes. A captured standard value takes precedence, including a stored zero.
 
 `recordedThrough` is an explicit knowledge boundary. Mutable audited source tables rewind from their first change after that boundary; later insertions disappear and deleted/edited records use prior audited values. Immutable effective events and issuance evidence obey the same knowledge cutoff. Work uses service date; bills use statement issue date; corrections/applications use effective date. Pre-audit changes cannot be reconstructed and legacy cost/attribution remains labeled; no report claims otherwise. WIP includes then-unissued work even if it was invoiced later.
 
@@ -105,7 +149,7 @@ Reporting components use one repeatable-read snapshot. AR deliberately uses its 
 
 [H5 hand oracles](../scenarios/H5-honest-analytics.md) and `scenario-H5-analytics`, `path-matrix-H5-analytics`, `migration-H5`, reporting-model and existing analytics/identity/path-matrix specs establish definitions, refusal atomicity, cost capture, attribution and export parity. Every changed analytics screen has Jest and real-server Playwright coverage, including empty/inactive business filters and invalid/failed requests. Existing coverage is updated to assert unissued work is not billed, rather than removed. See [H5 results](../decisions/2026-09-26-run-H5-results.md) for exact acceptance counts and limitations.
 
-Source owners: `src/endpoints/analytics/{analytics-router,analytics-service,reporting-model,reporting-export}.js`; `src/endpoints/transactions/sharedTransactionFunctions.js`; migrations045/046; the six frontend analytics pages. **12 owned endpoint contracts**. No interest, banking, online-payment, collections, period-close or approval feature is added.
+Source owners: `src/endpoints/analytics/{analytics-router,analytics-service,reporting-model,reporting-export,time-effort}.js`; `src/endpoints/transactions/sharedTransactionFunctions.js`; migrations045/046; the six frontend analytics pages. **12 owned endpoint contracts**. No interest, banking, online-payment, collections, period-close or approval feature is added.
 
 The final browser pass exposed and repaired transaction-editor initialization before shared reference lists arrived. The form waits for those lists, retains in-progress edits on later list refreshes, validates required selections and permits only one in-flight save. Jest covers delayed loading and repeat submit; Playwright covers actual employee reassignment and saved cost.
 
@@ -123,7 +167,7 @@ Explicit payment, receipt and correction dates retain their existing meaning. Re
 
 The model encodes selected evidence-sidecar/job columns with `row_to_json`, retaining the original JSON numeric/date types and every input used by reporting. Mutable financial sources and their historical audit rewind remain complete. Work is grouped by document once; Client Rates indexes the already-read rows by customer for its year comparisons. These indexes live only inside that request's prepared snapshot; there is no application or cross-request cache.
 
-The year-end packet loads one reporting snapshot, then applies each worksheet's original period options to that prepared data. It retains the independent AR reconciliation and the same cutoffs. Definitions, CSV/PDF content, cost provenance, financial events and all six public response shapes remain identical. Ordered reports are compared byte-for-byte against frozen pre-H10 readers for each account-1 business, all businesses and synthetic corrections/receipts/recurring activity. [H10 budgets and results](../decisions/2026-09-26-run-H10-results.md).
+The year-end packet loads one reporting snapshot, then applies each worksheet's original period options to that prepared data. It retains the independent AR reconciliation and the same cutoffs. In H10, definitions, CSV/PDF content, cost provenance, financial events and all six public response shapes remained identical (Time Allocation has since added [`effort`](#time-allocation-effort-and-labor-cost)). Ordered reports are compared byte-for-byte against frozen pre-H10 readers for each account-1 business, all businesses and synthetic corrections/receipts/recurring activity. [H10 budgets and results](../decisions/2026-09-26-run-H10-results.md).
 
 ## Cohort corrections (2026-11)
 

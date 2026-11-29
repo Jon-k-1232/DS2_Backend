@@ -248,6 +248,19 @@ describe('cascadeEdit applyTransactionEdit (flow)', () => {
          expect(parentRow(db).remaining_balance_on_invoice).to.equal(130);
       });
 
+      it('keeps four-decimal hours when the reviewer edits only the rate', async () => {
+         const db = makeDb({ txn: { customer_invoice_id: null, quantity: '0.1667', unit_cost: '100.00', total_transaction: '16.67' } });
+         const result = await edit(db, fullRowPayload({ quantity: 0.1667, unit_cost: 137.50, total_transaction: 16.67 }));
+         expect(result.diff).not.to.have.property('quantity');
+         expect(Number(result.updatedTransaction.total_transaction)).to.equal(22.92);
+      });
+
+      it('prices an explicit five-minute quantity correction to the cent', async () => {
+         const db = makeDb({ txn: { customer_invoice_id: null, unit_cost: '137.50' } });
+         const result = await edit(db, { quantity: '0.0833' });
+         expect(result.updatedTransaction).to.include({ quantity: 0.0833, total_transaction: 11.45 });
+      });
+
       it('re-prices from quantity when the total sent is the stale original', async () => {
          const db = makeDb();
          const result = await edit(db, fullRowPayload({ quantity: 2.5 }));

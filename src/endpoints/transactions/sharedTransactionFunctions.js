@@ -1,6 +1,6 @@
 const audit = require('../../utils/auditContext');
 const entityContext = require('../billingEntities/entity-context');
-const { resolveRuleBillability } = require('../billingRules/billingRules-service');
+const { businessIncrement, resolveRuleBillability } = require('../billingRules/billingRules-service');
 const { isAdmin } = require('../auth/jwt-auth');
 const internalCustomers = require('../timesheets/internal-customers');
 const { validateTransactionPrice } = require('./transactionPricing');
@@ -688,17 +688,19 @@ const workMinutesContext = async (trx, input) => {
 const addNewTransaction = async (db, sanitizedNewTransaction) => {
    const scope = require('../billingEntities/entity-context');
    const selected = sanitizedNewTransaction?.entityId ?? sanitizedNewTransaction?.billing_entity_id;
+   if (sanitizedNewTransaction?.billing_entity_id != null && Number(sanitizedNewTransaction.billing_entity_id) !== Number(selected)) {
+      throw ruleError('Conflicting billing entities on this line.', 400);
+   }
    if (selected && scope.current() !== Number(selected)) {
       await scope.requireEntity(db, Number(sanitizedNewTransaction.account_id ?? sanitizedNewTransaction.accountID), selected);
       return scope.run(Number(selected), () => addNewTransaction(db, sanitizedNewTransaction));
    }
-   // Parse before taking any lock (pure; the transaction_type normaliser
-   // throws on bad input). A new entry is never already billed: the invoice
-   // link is set only by finalize.
-   const fields = { ...restoreDataTypesTransactionsTableOnCreate(validateTransactionPrice(sanitizedNewTransaction || {})), customer_invoice_id: null };
-   if (sanitizedNewTransaction.timesheetEntryID) fields.source_timesheet_entry_id = Number(sanitizedNewTransaction.timesheetEntryID);
-
    return withTransaction(db, trx => audit.isolate(trx, async () => {
+      const input = sanitizedNewTransaction || {};
+      const increment = input.minutes != null && input.minutes !== ''
+         ? await businessIncrement(trx, input.account_id ?? input.accountID, scope.current() ?? selected) : undefined;
+      const fields = { ...restoreDataTypesTransactionsTableOnCreate(validateTransactionPrice(input, increment)), customer_invoice_id: null };
+      if (input.timesheetEntryID) fields.source_timesheet_entry_id = Number(input.timesheetEntryID);
       const { account_id, customer_id, customer_job_id, retainer_id } = fields;
       const amount = round2(fields.total_transaction);
 
@@ -770,8 +772,6 @@ const addNewTransaction = async (db, sanitizedNewTransaction) => {
  *    entirely so an edit can never overwrite the original creator.
  */
 const updateTransactionCore = async (db, { accountId, transaction, actorId, markNotBillable = false }) => {
-   const edits = markNotBillable ? null : restoreDataTypesTransactionsTableOnUpdate(validateTransactionPrice(transaction || {}));
-
    return withTransaction(db, trx => audit.isolate(trx, async () => {
       const accountID = Number(accountId);
       const stored = await loadStoredTransactionForWrite(trx, {
@@ -781,10 +781,13 @@ const updateTransactionCore = async (db, { accountId, transaction, actorId, mark
          customerMismatchMessage: 'Moving a transaction to a different customer is not supported. Delete it and re-enter it for the correct customer.'
       });
 
-      const fields = markNotBillable ? { ...stored, is_transaction_billable: false } : { ...edits, account_id: accountID };
-
       // If the STORED transaction is attached to an invoice, do not allow update.
       if (stored.customer_invoice_id) throw ruleError('Transaction is attached to an invoice and cannot be updated.', 423);
+
+      const increment = !markNotBillable && transaction.minutes != null && transaction.minutes !== ''
+         ? await businessIncrement(trx, accountID, stored.billing_entity_id ?? entityContext.current()) : undefined;
+      const fields = markNotBillable ? { ...stored, is_transaction_billable: false } :
+         { ...restoreDataTypesTransactionsTableOnUpdate(validateTransactionPrice(transaction, increment, stored)), account_id: accountID };
 
       await requireAccountRow(trx, 'users', 'user_id', fields.logged_for_user_id, fields.account_id, 'Employee');
       if (Number(stored.logged_for_user_id) !== Number(fields.logged_for_user_id)) {

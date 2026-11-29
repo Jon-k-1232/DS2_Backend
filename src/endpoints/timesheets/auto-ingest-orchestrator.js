@@ -1,3 +1,5 @@
+const { businessIncrement } = require('../billingRules/billingRules-service');
+const { computeTimeAmounts } = require('../../utils/timeAmounts');
 const pLimit = require('p-limit');
 const { matchCustomer, NEEDS_REVIEW_TIER } = require('../../ai_integrations/customerMatching');
 const { inferCategorization } = require('../../ai_integrations/categoryInference');
@@ -603,19 +605,6 @@ const billabilityDecision = ({ entry, suggestion, customerPatterns, internalCust
 };
 const _decideBillable = args => billabilityDecision(args).billable;
 
-// The firm bills time in 6-minute increments, ROUNDED UP (0.1h units) — the
-// same rule the frontend's TimeTrackingIncrements.js already applies
-// (Math.ceil(minutes / 6)). quantity and total are derived from the SAME
-// rounded quantity, in integer cents/hundredths so the invoice's qty × rate
-// always equals the line total. (customer_transactions.quantity is
-// numeric(10,2); rounding hours only in the DB while totalling from the
-// unrounded value made 4.4k prod rows disagree.)
-// Examples: 1 min -> ceil(1/6)=1 -> 0.1h; 68 min -> ceil(68/6)=12 -> 1.2h;
-// 60 min -> ceil(60/6)=10 -> 1.0h.
-const _computeTimeAmounts = (minutes, rate) => {
-   return require('../../utils/timeAmounts').computeTimeAmounts(minutes, rate);
-};
-
 // A reviewer can correct the employee while the tracker owner stays the same.
 // Only legacy rows with neither ID fall back to the free-text name.
 const _resolveEmployeeMatch = (entry, catalogs, ov = {}) => {
@@ -649,7 +638,6 @@ const _autoInsertEntry = async (db, { entry, accountId, userId, suggestion, cust
       throw _holdError(HOLD_REASONS.MISSING_REQUIRED_FIELD, { reason: 'invalid_duration', duration_minutes: Number.isFinite(minutesValue) ? minutesValue : null });
    }
    const employee = (await db('users').where({ user_id: employeeMatch.userId }).select('billing_rate').first()) || {};
-   const { quantity, unitCost, totalTransaction } = _computeTimeAmounts(minutesValue, employee.billing_rate);
    const txnDate = ov.transaction_date ? _toISODate(ov.transaction_date) : _toISODate(entry.date);
    const internalCustomer = Boolean(internalCustomerIds && internalCustomerIds.has(Number(customerMatch.customerId)));
    const billability = billabilityDecision({ entry, suggestion, customerPatterns, internalCustomer,
@@ -675,7 +663,7 @@ const _autoInsertEntry = async (db, { entry, accountId, userId, suggestion, cust
       trackerJudge.check(config.mode, evidence);
    }
 
-   await db.transaction(async trx => {
+   const billableBlockedBy = await db.transaction(async trx => {
       // Claim the entry FIRST, inside the same transaction as the insert. The row
       // lock + `is_processed = false` predicate means two concurrent runs (upload
       // kickoff + "Process pending", a double-clicked reprocess, ...) cannot both
@@ -700,6 +688,7 @@ const _autoInsertEntry = async (db, { entry, accountId, userId, suggestion, cust
          trackerJudge.check(config.mode, evidence, plan.jobId !== basis.customer_job_id || plan.typeId !== basis.job_type_id);
       }));
       await require('./review-work-provenance')(trx, accountId, entry.timesheet_entry_id, { employeeId: employeeMatch.userId, minutes: minutesValue, costChangeReason: ov.costChangeReason });
+      const increment = await businessIncrement(trx, accountId, entry.billing_entity_id);
       const posted = await transactions.addNewTransaction(trx, {
          accountID: accountId,
          entityId: entry.billing_entity_id,
@@ -712,9 +701,7 @@ const _autoInsertEntry = async (db, { entry, accountId, userId, suggestion, cust
          detailedJobDescription: entry.notes || '',
          transactionDate: txnDate,
          transactionType: 'Time',
-         quantity,
-         unitCost,
-         totalTransaction,
+         ...computeTimeAmounts(minutesValue, employee.billing_rate, increment),
          isTransactionBillable,
          isInAdditionToMonthlyCharge: false,
          loggedByUserID: userId,
@@ -751,9 +738,10 @@ const _autoInsertEntry = async (db, { entry, accountId, userId, suggestion, cust
          suggestedCustomer: customerMatch,
          status: 'auto_applied', evidence: { ...evidence, reviewer_assisted: reviewerAssisted }
       });
+      return posted?.billableBlockedBy;
    });
    metrics.outcome(db, reviewerAssisted ? null : 'ai.autoPosted', {}, evidence?.judge);
-   return evidence?.judge.cost_usd || 0;
+   return { costUsd: evidence?.judge.cost_usd || 0, billableBlockedBy };
 };
 
 const _gateDecision = ({ employeeMatch, customerMatch, suggestion }) => {
@@ -927,7 +915,7 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
 
    if (decision.action === 'auto_insert') {
       try {
-         suggestionCost += await _autoInsertEntry(db, {
+         const posted = await _autoInsertEntry(db, {
             catalogs, business: activeEntity.name, config, bedrockInvoker,
             entry,
             accountId,
@@ -940,7 +928,8 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
             overrides: ov,
             internalCustomerIds: catalogs.internalCustomerIds || null
          });
-         return { entryId: entry.timesheet_entry_id, decision: 'auto_insert', reason: null, costUsd: suggestionCost };
+         return { entryId: entry.timesheet_entry_id, decision: 'auto_insert', reason: null,
+            costUsd: suggestionCost + posted.costUsd, ...(posted.billableBlockedBy && { billableBlockedBy: posted.billableBlockedBy }) };
       } catch (err) {
          if (err.code === ALREADY_PROCESSED) return _skipped(entry.timesheet_entry_id, suggestionCost);
          if (!err.holdReason) {
@@ -1063,7 +1052,7 @@ module.exports = {
    _resolveCustomerJob,
    _decideBillable,
    staffFirstNames,
-   _computeTimeAmounts,
+   _computeTimeAmounts: computeTimeAmounts,
    _resolveEmployeeMatch,
    _safePayload
 };

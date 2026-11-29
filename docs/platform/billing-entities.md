@@ -119,3 +119,13 @@ Without this check the credit was stranded. Credit transfers (`POST /credits/tra
 ## H8 assignment-review presentation
 
 Assignment cards prefer the client name supplied with the source rather than showing its raw key; the key remains in a tooltip, and missing names are explicitly unrecorded. Empty queues no longer claim to show rows 1 through 0. Loading and error states do not claim the queue is complete, and page/save controls wait for the current read. Assignment permissions, source checks, reasons and audit writes are unchanged.
+
+## Billing increment
+
+Administrators can read `entity.billing_increment_minutes` from `GET /billing-entities/:entityID` or the billing-rules settings response. To change one business, use `PUT /billing-rules/entity/:accountID/:userID` with, for example, `{"entityId":12,"billingIncrementMinutes":5,"reason":"Use five-minute time entries"}`. The value must be a JSON integer in `[1,5,6,10,15]`. The default is 6. The authenticated admin and reason are recorded with the settings change. Existing issued statements retain their frozen quantities and prices.
+
+Managers and administrators can read `entities[].billing_increment_minutes` from `GET /billing-entities` for the transaction form. The billing-rules settings response exposes the increment to admins, who can also edit it. A tracker reassignment preserves the captured standard value when both businesses use the same increment.
+
+Migration 061 widens `customer_transactions.quantity` from `numeric(10,2)` to a numeric column constrained to four decimal places. It recreates the dependent `billing_scope.customer_transactions` and `billing_reads.customer_transactions` views. PostgreSQL verification before deployment should cover a second application of 061, preservation of view owners and grants, unchanged historical quantities and snapshots, and a four-decimal posting round trip.
+
+**Frontend handoff.** The business selector’s entity row supplies the increment for manual entry. In `TransactionForms/AddTransaction/FormSubComponents/TimeTrackingIncrements.js`, generate minute choices in multiples of the selected increment and calculate hours as `Number((Math.ceil(minutes / i) * i / 60).toFixed(4))`. Pass the selection through add, edit and timer forms. Use the business increment for step controls and help text while accepting finer raw durations typed by the user. Keep raw minutes and the stored quantity on an untouched edit. For displays and request bodies, price integer ten-thousandths of an hour against integer rate cents, rounding once to cents. The admin control should offer all five values and submit the required reason. See [pricing examples](timesheets-and-ingestion.md#business-time-increments-and-retainer-funding).

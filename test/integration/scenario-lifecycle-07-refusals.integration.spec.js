@@ -72,9 +72,9 @@ describe('scenario lifecycle X: input, permission, ownership and state refusals 
    }
    for (const [label, overrides, pattern] of [
       ['incorrect product', { totalTransaction: 99 }, /times rate/i],
-      ['wrong duration', { transactionType: 'Time', minutes: 7, quantity: 1 }, /six-minute/i],
-      ['negative duration', { transactionType: 'Time', minutes: -1 }, /six-minute/i],
-      ['nonnumeric duration', { transactionType: 'Time', minutes: 'no' }, /six-minute/i],
+      ['wrong duration', { transactionType: 'Time', minutes: 7, quantity: 1 }, /rounded up to \d+-minute increments/i],
+      ['negative duration', { transactionType: 'Time', minutes: -1 }, /rounded up to \d+-minute increments/i],
+      ['nonnumeric duration', { transactionType: 'Time', minutes: 'no' }, /rounded up to \d+-minute increments/i],
       ['invalid type', { transactionType: 'Payment' }, /transaction_type/i],
       ['missing customer', { customerID: 999999 }, /customer/i],
       ['foreign customer', { customerID: 70001 }, /customer/i],

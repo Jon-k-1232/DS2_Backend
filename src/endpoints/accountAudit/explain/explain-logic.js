@@ -111,11 +111,12 @@ const wrongBusinessLine = l => isBillable(l) && l.customer_job_id != null &&
 
 /** billed_not_billable_type: an issued line the current rules (or its tracker's business) say is not billable. */
 function detectBilledNotBillableType(lines) {
-   // The business rules AND the tracker's own named business apply to issued lines too.
-   const bad = lines.filter(l => isBilled(l) && isBillable(l) && (list(l.rule_reasons).length || list(l.tracker_reasons).length));
+   // A job can become non-billable after the statement was issued.
+   const issuedReasons = l => [...list(l.rule_reasons).filter(reason => !reason.startsWith('Job: ')), ...list(l.tracker_reasons)];
+   const bad = lines.filter(l => isBilled(l) && isBillable(l) && issuedReasons(l).length);
    return [...groupBy(bad, scopeOf).values()].map(rows => {
       const scope = scopeParts(rows[0]);
-      const reasons = [...new Set(rows.flatMap(r => [...list(r.rule_reasons), ...list(r.tracker_reasons)]))].slice(0, 3).join('; ');
+      const reasons = [...new Set(rows.flatMap(issuedReasons))].slice(0, 3).join('; ');
       return build({ code: 'billed_not_billable_type', severity: 'money', scope, amount: sum(rows, r => num(r.total_transaction)),
          title: `${rows.length} billed line(s) are not billable under the current rules`,
          explanation: `These lines are already on an issued statement, but the business rules now say they should not be billed (${reasons}). The client may have been charged ${money(sum(rows, r => num(r.total_transaction)))} too much.`,

@@ -38,6 +38,7 @@ const { validateSelection } = require('./creditSelection');
 const { ruleError, lockCustomerLedger } = require('../payments/ledger-helpers');
 const { committedResponse } = require('../../utils/committedResponse');
 const phaseTiming = require('../../utils/phaseTiming');
+const gridChecks = require('./createInvoice/gridChecks');
 
 // The firm's billing calendar day (America/Phoenix by default) — see billingDate.js.
 const { billingDateToday } = require('./billingDate');
@@ -172,6 +173,15 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
    let period;
    try { period = workPeriod(req.query.workThroughDate, billingDate); }
    catch (err) { return res.status(400).send({ status: 400, message: err.message }); }
+   // ?checks=deferred (progressive loading): the pre-bill checks phase is skipped entirely (neither its load nor its
+   // logic starts) and every row's checks say { status: 'pending' } with the codes the row itself proves; the frontend
+   // then asks GET /createInvoice/preBillChecks for the real ones. Every other byte of the response is unchanged.
+   // No parameter (or checks=full) = the complete response, as before.
+   const checksMode = req.query.checks;
+   if (checksMode !== undefined && checksMode !== 'deferred' && checksMode !== 'full') {
+      return res.status(400).send({ status: 400, message: "checks must be 'deferred' or 'full'." });
+   }
+   const deferChecks = checksMode === 'deferred';
    // Phases run as early as their inputs allow. Every read here is its own short read-only transaction on a pooled
    // connection (utils/auditContext), so concurrency changes no snapshot semantics: the phases never shared one.
    // Each phase's outcome is captured (settle) and examined in the ORIGINAL order, so the same failure yields the
@@ -222,8 +232,9 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
       .orderByRaw('customer_id, billing_entity_id, created_at DESC')));
 
    // Pre-bill load (explain-service preloadPreBillRows): never rejects, used below only for the same scopes.
+   // Not started at all when the checks are deferred.
    const explainService = require('../accountAudit/explain/explain-service');
-   const preBillPreload = explainService.preloadPreBillRows(db, accountID, listed, { period });
+   const preBillPreload = deferChecks ? null : explainService.preloadPreBillRows(db, accountID, listed, { period });
 
    const late = await lateP;
    if (!late.ok) return res.status(500).send({ status: 500, message: 'Unable to load billing eligibility.' });
@@ -269,19 +280,11 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
    // and never blocks submission. When the detectors cannot run, a clean result is NOT claimed:
    // every row says status 'unavailable' and keeps the warnings its own row already proves.
    // The load started above (preloaded); the logic runs here on balancesWithTotals, as before.
-   let checksMap = new Map(), checksAvailable = true;
-   try {
-      checksMap = await phaseTiming.timed('preBill', () => explainService.preBillChecks(db, accountID, balancesWithTotals, { period, preloaded: preBillPreload }));
-   } catch (e) {
-      checksAvailable = false;
-      console.warn('[AccountsWithBalance] pre-bill checks failed:', e.message);
-   }
+   // Deferred: no detector runs; each row says 'pending' (createInvoice/gridChecks.js, shared with the checks route).
+   const checksFor = deferChecks ? gridChecks.pendingChecks : await gridChecks.resolveChecks(
+      () => phaseTiming.timed('preBill', () => explainService.preBillChecks(db, accountID, balancesWithTotals, { period, preloaded: preBillPreload })),
+      'AccountsWithBalance');
    const responseStart = phaseTiming.begin('response');
-   const known = row => [...(row.openDraftId != null ? ['open_draft'] : []), ...(Number(row.lateCount) > 0 ? ['late_work'] : [])];
-   const checksFor = row => {
-      if (!checksAvailable) { const codes = known(row); return { count: codes.length, codes, status: 'unavailable' }; }
-      return { ...(checksMap.get(`${row.customer_id}:${row.billing_entity_id ?? ''}`) || { count: 0, codes: [] }), status: 'ok' };
-   };
 
    const balancesWithAudits = balancesWithTotals.map(c => {
       const a = lastAuditMap[`${c.customer_id}:${c.billing_entity_id || ''}`];
@@ -316,11 +319,80 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
 
    phaseTiming.end(responseStart);
    phaseTiming.end(routeStart);
+   // The billing day this response was computed for (body unchanged); the preBillChecks route requires it back.
+   res.set(gridChecks.BILLING_DATE_HEADER, billingDate);
    res.send({
       outstandingBalanceList: { activeOutstandingBalancesData },
       message: 'Successfully retrieved balance.',
       status: 200
    });
+});
+
+// Pre-bill checks for rows of the Create invoices grid (progressive loading, second step after
+// AccountsWithBalance?checks=deferred). ?customerIds=7,8&entityIds=1,1 (parallel lists, max 500 rows; an empty
+// entity entry = no business), plus the grid's own workThroughDate and, optionally, ?billingDate= (the grid
+// response's X-Billing-Date header, echoed; omitted = this request's billing day, as the grid uses). Answers { checksByRow: { '<customer>:<entity>': checks } } where checks is EXACTLY
+// what the full grid route puts on that row: the same detectors (explain-service.preBillChecks) fed the same row
+// fields (customer_id, billing_entity_id and attachLateWork's lastWorkThrough/openDraftId/lateCount, read by the same
+// function) for the same period. With billingDate echoed the period is the grid's: when the billing day has changed since the grid loaded
+// (the two requests straddle billing midnight) nothing is checked and the answer is 409 BILLING_DATE_CHANGED, so the
+// frontend reloads the grid instead of mixing two periods. A warning only: it reads no money figure, takes no lock
+// and never blocks submission. :userID is ignored (the session identifies the user).
+invoiceRouter.route('/createInvoice/preBillChecks/:accountID/:userID').get(async (req, res) => {
+   const db = req.app.get('db');
+   const { accountID } = req.params;
+   const today = billingDateToday();
+   let billingDate, period, rows;
+   try {
+      // Omitted: the handler's own billing day, captured once above (exactly what the grid route does).
+      billingDate = gridChecks.parseBillingDate(req.query.billingDate) ?? today;
+      rows = gridChecks.parseCheckRows(req.query);
+      period = workPeriod(req.query.workThroughDate, billingDate);
+   } catch (err) { return res.status(400).send({ status: 400, message: err.message }); }
+   if (billingDate !== today) {
+      res.set(gridChecks.BILLING_DATE_HEADER, today);
+      return res.status(409).send({ status: 409, code: 'BILLING_DATE_CHANGED', billingDate: today,
+         message: 'The billing day changed since the Create invoices grid loaded. Reload the grid.' });
+   }
+   // In a business-scoped request (?entityId=…, entity-context) the grid lists only that business's rows.
+   const scoped = entityContext.current();
+   if (scoped != null && rows.some(r => r.billing_entity_id !== Number(scoped))) {
+      return res.status(400).send({ status: 400, message: 'entityIds must all be the selected business.' });
+   }
+   try {
+      const customerIds = [...new Set(rows.map(r => r.customer_id))];
+      const entityIds = [...new Set(rows.map(r => r.billing_entity_id).filter(e => e != null))];
+      const [owned, entities] = await Promise.all([
+         db('customers').where('account_id', accountID).whereIn('customer_id', customerIds).select('customer_id'),
+         entityIds.length ? db('public.billing_entities').where('account_id', Number(accountID)).whereIn('billing_entity_id', entityIds).select('billing_entity_id') : []
+      ]);
+      if (new Set(owned.map(r => Number(r.customer_id))).size !== customerIds.length) {
+         return res.status(404).send({ status: 404, message: 'Selected customer was not found in this account.' });
+      }
+      if (new Set(entities.map(r => Number(r.billing_entity_id))).size !== entityIds.length) {
+         return res.status(404).send({ status: 404, message: 'Billing entity not found.' });
+      }
+   } catch (e) {
+      return res.status(500).send({ status: 500, message: 'Unable to load pre-bill checks.' });
+   }
+
+   // The pre-bill load reads only customer_id/billing_entity_id, so it starts now, alongside attachLateWork (which
+   // supplies the row fields the detectors read: lastWorkThrough, openDraftId; lateCount for 'unavailable').
+   const explainService = require('../accountAudit/explain/explain-service');
+   const preload = explainService.preloadPreBillRows(db, accountID, rows, { period });
+   let attached;
+   try {
+      attached = await phaseTiming.timed('checksRoute.lateWork', () => attachLateWork(db, accountID, rows, billingDate));
+   } catch (e) {
+      return res.status(500).send({ status: 500, message: 'Unable to load pre-bill checks.' });
+   }
+   const checksFor = await gridChecks.resolveChecks(
+      () => phaseTiming.timed('checksRoute.preBill', () => explainService.preBillChecks(db, accountID, attached, { period, preloaded: preload })),
+      'preBillChecks');
+   const checksByRow = {};
+   for (const row of attached) checksByRow[gridChecks.checksKey(row)] = checksFor(row);
+   res.set(gridChecks.BILLING_DATE_HEADER, billingDate);
+   res.send({ checksByRow, message: 'Successfully retrieved pre-bill checks.', status: 200 });
 });
 
 // Create an invoice or multiple invoices

@@ -4,7 +4,7 @@ const jobService = {
    // billing-entity trigger stamps an inserted row from the request's business
    // (see getUnscopedLatestFamilyRow), so it is compared, never copied.
    VERSIONED_JOB_COLUMNS: Object.freeze(['parent_job_id', 'account_id', 'customer_id', 'job_type_id', 'job_quote_amount', 'agreed_job_amount', 'current_job_total',
-      'job_status', 'is_job_complete', 'is_quote', 'created_by_user_id', 'notes']),
+      'job_status', 'is_job_complete', 'is_billable', 'is_quote', 'created_by_user_id', 'notes']),
 
    async getJobsPage(db, accountID, {limit=20,offset=0,searchTerm='',customerId,sort='customer_job_id',direction='desc',latest=false,jobTypeId,categoryId,currentCycle=false}={}) {
       const allowed={customer_job_id:'j.customer_job_id',customer_name:'c.display_name',job_description:'t.job_description',created_at:'j.created_at',current_job_total:'j.current_job_total',is_job_complete:'j.is_job_complete'};
@@ -141,6 +141,25 @@ const jobService = {
 
    updateJob(db, updatedJob, accountId) {
       return db.update(updatedJob).into('customer_jobs').where('customer_job_id', '=', updatedJob.customer_job_id).andWhere('account_id', accountId);
+   },
+
+   // The policy belongs to the whole family, including versions stamped for
+   // another business. The route has authorized the target and locked its ledger.
+   async updateSiblingBillability(trx, job, billable) {
+      const root = job.parent_job_id || job.customer_job_id;
+      await require('../billingEntities/entity-context').unscoped(() =>
+         trx('public.customer_jobs').where({ account_id: job.account_id })
+            .whereRaw('COALESCE(parent_job_id, customer_job_id) = ?', [root])
+            .whereNot('customer_job_id', job.customer_job_id).update({ is_billable: billable }));
+   },
+
+   async countUnbilledBillableLines(db, accountId, root) {
+      const family = db('public.customer_jobs').where({ account_id: accountId })
+         .whereRaw('COALESCE(parent_job_id, customer_job_id) = ?', [root]).select('customer_job_id');
+      const row = await db('public.customer_transactions')
+         .where({ account_id: accountId, is_transaction_billable: true }).whereNull('customer_invoice_id')
+         .whereIn('customer_job_id', family).count('* as count').first();
+      return Number(row.count);
    },
 
    // Toggle job family completion status

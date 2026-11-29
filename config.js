@@ -1,3 +1,14 @@
+const parseReplyToEmails = value => {
+   if (!value || !value.trim()) return undefined;
+
+   const addresses = value.split(',').map(address => address.trim());
+   const mailbox = /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
+   if (/[\r\n]/.test(value) || addresses.some(address => !mailbox.test(address))) {
+      throw new Error('Invalid REPLY_TO_EMAIL. Use a single email address or a comma-separated list of addresses.');
+   }
+   return addresses;
+};
+
 const config = {
    NODE_PORT: process.env.NODE_ENV === 'production' ? process.env.NODE_PORT_PROD : process.env.NODE_PORT_DEV,
    NODE_ENV: process.env.NODE_ENV,
@@ -16,6 +27,7 @@ const config = {
    GOOGLE_WORKSPACE_DOMAIN: process.env.GOOGLE_WORKSPACE_DOMAIN,
    CORS_ORIGIN: process.env.CORS_ORIGIN,
    FROM_EMAIL: process.env.FROM_EMAIL,
+   REPLY_TO_EMAIL: parseReplyToEmails(process.env.REPLY_TO_EMAIL),
    S3_BUCKET_NAME: process.env.S3_BUCKET_NAME,
    S3_REGION: process.env.S3_REGION,
    S3_ENDPOINT: process.env.S3_ENDPOINT ? process.env.S3_ENDPOINT.replace(/\/+$/, '') : undefined,

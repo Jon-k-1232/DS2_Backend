@@ -1,7 +1,7 @@
 'use strict';
 const router = require('express').Router();
 const { enforceAccountId } = require('../auth/account-scope');
-const { requireAdmin, requireManagerOrAdmin } = require('../auth/jwt-auth');
+const { isAdmin, requireAdmin, requireManagerOrAdmin } = require('../auth/jwt-auth');
 const { id } = require('../../utils/ledgerAction');
 const { ruleError } = require('../payments/ledger-helpers');
 const service = require('./billingRules-service');
@@ -25,7 +25,7 @@ const route = fn => async (req, res) => {
 router.get('/:accountID/:userID', requireManagerOrAdmin, route((db, accountId, req) =>
    db.transaction(async trx => {
       await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      return service.list(trx, accountId, req.query.entityId);
+      return service.list(trx, accountId, req.query.entityId, { includeIncrement: isAdmin(req.user) });
    })));
 router.post('/recheck/:accountID/:userID', requireAdmin, route((db, accountId, req) =>
    require('./recheck')(db, accountId, req.user.user_id, req.body || {})));

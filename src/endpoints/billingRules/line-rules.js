@@ -20,6 +20,7 @@ const joins = `
 const wrongBusiness = `((j.billing_entity_id IS NOT NULL AND j.billing_entity_id IS DISTINCT FROM l.entity_id)
    OR (c.billing_entity_id IS NOT NULL AND c.billing_entity_id IS DISTINCT FROM l.entity_id))`;
 const reasons = `array_remove(ARRAY[
+   CASE WHEN j.is_billable=false THEN concat('Job: ',COALESCE(t.job_description,concat('#',j.customer_job_id)),' is not billable') END,
    CASE WHEN wr.is_billable=false THEN concat('Work description: ',w.general_work_description) END,
    CASE WHEN tr.is_billable=false THEN concat('Job type: ',t.job_description) END,
    CASE WHEN cr.is_billable=false THEN concat('Job category: ',c.customer_job_category) END,

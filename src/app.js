@@ -77,7 +77,9 @@ const corsOrigins = (CORS_ORIGIN || '').split(',').map(s => s.trim()).filter(Boo
 app.use(
    cors({
       origin: corsOrigins.length ? corsOrigins : false,
-      credentials: true
+      credentials: true,
+      // Create invoices grid -> preBillChecks: the frontend echoes the grid's billing day (invoice-router.js).
+      exposedHeaders: ['X-Billing-Date']
    })
 );
 

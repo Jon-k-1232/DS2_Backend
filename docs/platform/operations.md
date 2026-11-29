@@ -9,6 +9,8 @@ Implemented in `src/utils/environmentSwitches.js`, the shared sender and app/orc
 | Variable | Exact behavior |
 |---|---|
 | `SEND_REAL_EMAIL` | In exact `NODE_ENV=production`, on unless the value is exactly `false`; everywhere else off unless exactly `true`. Controls every tracker, reminder, success and failure email through `src/utils/email/sendEmail.js`. |
+| `FROM_EMAIL` | Address shown as the sender. Production SES sends from the firm's verified `kimmeloffice.com` identity. |
+| `REPLY_TO_EMAIL` | Set to the firm's shared Google Workspace mailbox so client replies reach that inbox. Accepts one bare address or a comma-separated list. Unset or blank omits Reply-To, so replies default to the sender. A malformed address or empty list entry prevents backend startup. Suppressed email logs and outbox files include the configured addresses in `replyTo`. |
 | `RUN_SCHEDULED_AUTOMATIONS` | Same defaults/overrides. Off means app startup does not call the scheduler and direct orchestrator calls register no jobs. Per-account preferences only apply after this global gate. |
 | `EMAIL_OUTBOX_DIR` | Optional local directory for suppressed message JSON. Unset logs only; configured writes one UUID file per attempt with text/HTML and attachment metadata (no attachment bytes/paths). Newly created directory0700/files0600, create-only. Outbox failure warns but still suppresses successfully. |
 

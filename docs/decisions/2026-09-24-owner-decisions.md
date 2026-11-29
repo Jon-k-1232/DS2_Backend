@@ -152,6 +152,8 @@ Test isolation: account-provisioning specs must use ds2_clean because they creat
 
 ## Run 3 time-increment audit
 
+**2026-11-29 amendment.** The six-minute rule below is the default. Each business can now select 1, 5, 6, 10 or 15 minutes for newly priced work. See [business settings](../platform/billing-entities.md#billing-increment).
+
 The established manual policy is **round each duration up to six minutes**, `ceil(minutes / 6) / 10` hours. No quarter-hour billing rule or quarter-hour increment list exists in the current manual screens. The numeric hours input now steps by0.1 (previously0.05), accepts an explicitly typed finer duration, converts decimal hours to nearest whole minutes, then prices by the six-minute rule. The source scan is retained with run3 evidence.
 
 | Path | Observed conversion and run3 decision |

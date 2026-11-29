@@ -27,6 +27,14 @@
 //      new route's: responseDeepEqual must be true.
 //      The pool has the server's size (src/utils/db.js: PG_POOL_MAX, default 20), so concurrent phases are measured
 //      with the connections the server would give them.
+//   5. progressive loading (progressiveTimings): RUNS warm rounds of the two-step load the frontend performs, with the
+//      new pre-bill modules: the grid route with ?checks=deferred ("deferred grid"), then GET
+//      /invoices/createInvoice/preBillChecks/1/0 for its distinct row keys (batches of 500, the route's limit; the
+//      grid's X-Billing-Date echoed as ?billingDate=), then the complete grid (no parameter) as the reference. Passes
+//      when the deferred grid answers 200 in < ROUTE_BUDGET_MS with every row 'pending', its response minus the checks
+//      fields deep-equals the complete grid's, the checks route's key set equals the complete grid's DISTINCT
+//      customer:business keys (several rows can share one: eligibility joins active addresses), and for every grid
+//      row the route's object for its key is exactly the checks the complete grid put on it (all 'ok').
 //
 // Target: ONLY the local test database 127.0.0.1:5433/ds2_local (account 1 production copy). Host, port and
 // database are fixed below and verified on the connection before any other query; the session is read-only
@@ -435,35 +443,41 @@ async function planCheck(db, gridRows, period) {
 // per-request middleware app.js puts in front of it (auditContext, the account guard, entityContext). Only
 // authentication is replaced, by an admin user of account 1. No socket is opened.
 const ROUTE = '/createInvoice/AccountsWithBalance/:accountID/:invoiceID';
-function routeHandler() {
+const CHECKS_ROUTE = '/createInvoice/preBillChecks/:accountID/:userID';
+function routeHandler(routePath = ROUTE) {
    const router = require('../../src/endpoints/invoice/invoice-router');
-   const layer = router.stack.find(l => l.route && l.route.path === ROUTE && l.route.methods.get);
-   if (!layer) throw new Error('The AccountsWithBalance route is not registered.');
+   const layer = router.stack.find(l => l.route && l.route.path === routePath && l.route.methods.get);
+   if (!layer) throw new Error(`The ${routePath === ROUTE ? 'AccountsWithBalance' : 'preBillChecks'} route is not registered.`);
    return layer.route.stack[layer.route.stack.length - 1].handle;
 }
-async function callRoute(handler, db) {
+// Default: the grid route without query parameters (the complete response). `query` adds the request's query string
+// values (e.g. { checks: 'deferred' }); `checksRoute` calls GET /createInvoice/preBillChecks/1/0 instead.
+async function callRoute(handler, db, { query = {}, checksRoute = false } = {}) {
    const auditContext = require('../../src/utils/auditContext');
    const { enforceAccountId } = require('../../src/endpoints/auth/account-scope');
-   const urlPath = `/createInvoice/AccountsWithBalance/${ACCOUNT}/0`;
+   const urlPath = checksRoute ? `/createInvoice/preBillChecks/${ACCOUNT}/0` : `/createInvoice/AccountsWithBalance/${ACCOUNT}/0`;
    // The route logs a warning when a phase fails (it never prints data here: the logger is replaced by a counter).
    const warn = console.warn, error = console.error;
    let warnings = 0;
    console.warn = () => { warnings++; }; console.error = () => { warnings++; };
    try {
       const t0 = performance.now();
-      const { status, body } = await new Promise((resolve, reject) => {
+      const { status, body, headers } = await new Promise((resolve, reject) => {
          let code = 200;
-         const res = { headersSent: false, status(c) { code = c; return res; }, send(b) { res.headersSent = true; resolve({ status: code, body: b }); return res; },
-            json(b) { return res.send(b); }, setHeader() {}, set() { return res; }, on() { return res; } };
-         const req = { method: 'GET', path: urlPath, url: urlPath, originalUrl: `/invoices${urlPath}`, params: { accountID: String(ACCOUNT), invoiceID: '0' },
-            query: {}, body: {}, headers: {}, user: { user_id: 0, account_id: ACCOUNT, access_level: 'admin' }, app: { get: k => (k === 'db' ? db : undefined) } };
+         const headers = {}; // response headers, lower-case names (the grid's X-Billing-Date is echoed to the checks route)
+         const setHeader = (k, v) => { if (k && typeof k === 'object') { for (const [n, x] of Object.entries(k)) headers[n.toLowerCase()] = String(x); } else headers[String(k).toLowerCase()] = String(v); };
+         const res = { headersSent: false, status(c) { code = c; return res; }, send(b) { res.headersSent = true; resolve({ status: code, body: b, headers }); return res; },
+            json(b) { return res.send(b); }, setHeader(k, v) { setHeader(k, v); }, set(k, v) { setHeader(k, v); return res; }, on() { return res; } };
+         const req = { method: 'GET', path: urlPath, url: urlPath, originalUrl: `/invoices${urlPath}`,
+            params: checksRoute ? { accountID: String(ACCOUNT), userID: '0' } : { accountID: String(ACCOUNT), invoiceID: '0' },
+            query: { ...query }, body: {}, headers: {}, user: { user_id: 0, account_id: ACCOUNT, access_level: 'admin' }, app: { get: k => (k === 'db' ? db : undefined) } };
          const fail = err => reject(err || new Error('the route called next()'));
          try {
             auditContext.middleware(req, res, () => enforceAccountId(req, res, () =>
                Promise.resolve(scope.middleware(req, res, () => Promise.resolve(handler(req, res, fail)).catch(reject))).catch(reject), req.params.accountID));
          } catch (err) { reject(err); }
       });
-      return { ms: performance.now() - t0, status, body, warnings };
+      return { ms: performance.now() - t0, status, body, headers, warnings };
    } finally {
       console.warn = warn; console.error = error;
    }
@@ -603,10 +617,10 @@ function phaseSummary(events) {
 }
 
 /** Calls the route with the phase hook set; returns the call result and the phase events of that call only. */
-async function callRouteWithPhases(handler, db) {
+async function callRouteWithPhases(handler, db, options) {
    const events = [];
    phaseTiming.hooks.onPhase = e => { events.push(e); };
-   try { return { r: await callRoute(handler, db), events }; } finally { phaseTiming.hooks.onPhase = null; }
+   try { return { r: await callRoute(handler, db, options), events }; } finally { phaseTiming.hooks.onPhase = null; }
 }
 
 /** Warm timings of the complete route: one warm-up each, then RUNS rounds alternating old and new. */
@@ -650,6 +664,94 @@ async function timeRoute(db) {
    return { note: `complete route, in-process, warm, ms (budget ${ROUTE_BUDGET_MS})`, old: runs.old, new: runs.new,
       responseRows: { old: a.length, new: b.length }, rowChecksMismatches, responsesDeepEqual: same(last.old, last.new),
       newUnderBudgetWithChecks: newOk, ok: newOk && rowChecksMismatches === 0 && same(last.old, last.new), phaseBreakdown };
+}
+
+// ─── progressive loading: AccountsWithBalance?checks=deferred, then GET /createInvoice/preBillChecks ──────────────
+const CHECKS_BATCH = 500; // the checks route's row limit (createInvoice/gridChecks.js MAX_CHECK_ROWS)
+const stripChecks = body => {
+   const copy = JSON.parse(JSON.stringify(body || {}));
+   const data = copy.outstandingBalanceList && copy.outstandingBalanceList.activeOutstandingBalancesData;
+   if (data) for (const r of [...(data.activeOutstandingBalances || []), ...((data.grid && data.grid.rows) || [])]) delete r.checks;
+   return copy;
+};
+// The checks key of a grid row. Several grid rows can share one (eligibility joins active customer addresses); the
+// checks route answers each key once.
+const rowKey = r => `${r.customer_id}:${r.billing_entity_id ?? ''}`;
+const distinctKeys = rows => [...new Set(rows.map(rowKey))];
+/**
+ * The checks route for every distinct row key of a grid response (as the frontend sends them), in batches of
+ * CHECKS_BATCH, echoing the grid response's X-Billing-Date as ?billingDate=. Batches run one after the other
+ * (callRoute swaps console.warn per call, so concurrent calls would interleave that swap); with more than one batch
+ * the time is therefore an upper bound of what a frontend sending them concurrently would see.
+ */
+async function callChecksFor(handler, db, rows, billingDate) {
+   const unique = [], seen = new Set();
+   for (const r of rows) if (!seen.has(rowKey(r))) { seen.add(rowKey(r)); unique.push(r); }
+   const batches = [];
+   for (let i = 0; i < unique.length; i += CHECKS_BATCH) batches.push(unique.slice(i, i + CHECKS_BATCH));
+   const t0 = performance.now();
+   const results = [];
+   for (const b of batches) {
+      results.push(await callRoute(handler, db, { checksRoute: true, query: { billingDate,
+         customerIds: b.map(r => r.customer_id).join(','), entityIds: b.map(r => (r.billing_entity_id == null ? '' : r.billing_entity_id)).join(',') } }));
+   }
+   const checksByRow = {};
+   for (const r of results) Object.assign(checksByRow, (r.body && r.body.checksByRow) || {});
+   return { ms: performance.now() - t0, batches: batches.length, statuses: [...new Set(results.map(r => r.status))],
+      warnings: results.reduce((n, r) => n + r.warnings, 0), checksByRow,
+      // Every batch's X-Billing-Date, in batch order (undefined when a batch sent none).
+      billingDates: results.map(r => r.headers && r.headers['x-billing-date']) };
+}
+/**
+ * Warm timings of the two-step load, with the NEW pre-bill modules: one warm-up, then RUNS rounds of
+ *   deferred grid (?checks=deferred) -> checks route for its rows -> complete grid (no parameter, the reference).
+ * Passes when every deferred grid answers 200 in < ROUTE_BUDGET_MS with every row 'pending' and no warning, its
+ * response minus the checks fields deep-equals the complete grid's, and the checks route answers 200 for every row
+ * with exactly the checks object the complete grid put on that row ('ok' on every row).
+ */
+async function timeProgressive(db) {
+   const grid = routeHandler(), checks = routeHandler(CHECKS_ROUTE);
+   const deferredQuery = { query: { checks: 'deferred' } };
+   const runs = [], phases = [];
+   useForRoute('new');
+   const gridDate = r => r.headers && r.headers['x-billing-date'];
+   { const warm = await callRoute(grid, db, deferredQuery); await callChecksFor(checks, db, routeRows(warm.body), gridDate(warm)); await callRoute(grid, db); }
+   let deferredBodiesEqual = true, rowChecksMismatches = 0, missingRows = 0, allPending = true, allOk = true, billingDatesSame = true;
+   for (let i = 0; i < RUNS; i++) {
+      const { r: deferred, events } = await callRouteWithPhases(grid, db, deferredQuery);
+      phases.push(phaseSummary(events));
+      const deferredRows = routeRows(deferred.body);
+      const step2 = await callChecksFor(checks, db, deferredRows, gridDate(deferred));
+      const full = await callRoute(grid, db);
+      const fullRows = routeRows(full.body);
+      if (!same(stripChecks(deferred.body), stripChecks(full.body))) deferredBodiesEqual = false;
+      // A run straddling billing midnight would legitimately 409 (the frontend reloads); it is reported, not hidden.
+      // Deferred grid, every checks batch and the complete grid must all carry the same, present X-Billing-Date.
+      const runDates = [gridDate(deferred), ...step2.billingDates, gridDate(full)];
+      if (!runDates[0] || step2.billingDates.length !== step2.batches || runDates.some(d => d !== runDates[0])) billingDatesSame = false;
+      if (!deferredRows.every(x => x.checks && x.checks.status === 'pending')) allPending = false;
+      // Per grid row: the checks route's object for the row's key equals the checks the complete grid put on that row.
+      for (const row of fullRows) {
+         const got = step2.checksByRow[rowKey(row)];
+         if (got === undefined) { missingRows++; continue; }
+         if (!same(got, row.checks)) rowChecksMismatches++;
+         if (got.status !== 'ok') allOk = false;
+      }
+      // Per key: the route answers exactly the distinct keys of the complete grid (rows sharing a key count once).
+      const fullKeys = distinctKeys(fullRows), gotKeys = Object.keys(step2.checksByRow);
+      const keySetEqual = gotKeys.length === fullKeys.length && fullKeys.every(k => Object.prototype.hasOwnProperty.call(step2.checksByRow, k));
+      runs.push({ deferredGrid: summarize(deferred), checksRoute: { ms: r1(step2.ms), batches: step2.batches, statuses: step2.statuses,
+         keys: gotKeys.length, gridDistinctKeys: fullKeys.length, keySetEqual, warnings: step2.warnings, billingDates: [...new Set(step2.billingDates)] },
+         twoStepMs: r1(deferred.ms + step2.ms), fullGrid: summarize(full) });
+   }
+   const deferredOk = runs.every(r => r.deferredGrid.status === 200 && r.deferredGrid.rows > 0 && r.deferredGrid.warnings === 0 && r.deferredGrid.ms < ROUTE_BUDGET_MS);
+   const checksOk = runs.every(r => r.checksRoute.statuses.length === 1 && r.checksRoute.statuses[0] === 200 && r.checksRoute.warnings === 0
+      && r.checksRoute.keySetEqual);
+   return { note: `progressive load, in-process, warm, ms (deferred grid budget ${ROUTE_BUDGET_MS}); twoStepMs = deferred grid + checks route, one after the other`,
+      runs, deferredPhaseBreakdown: phases, deferredBodiesEqualExceptChecks: deferredBodiesEqual, deferredRowsAllPending: allPending,
+      checksRouteMissingRows: missingRows, checksRouteRowMismatches: rowChecksMismatches, checksRouteAllOk: allOk,
+      deferredUnderBudget: deferredOk, checksRouteOk: checksOk, billingDateHeaderSameAcrossRequests: billingDatesSame,
+      ok: deferredOk && checksOk && deferredBodiesEqual && allPending && missingRows === 0 && rowChecksMismatches === 0 && allOk && billingDatesSame };
 }
 
 async function main() {
@@ -696,6 +798,8 @@ async function main() {
 
       // 4) Timings: the complete route (the endpoint budget), then the pre-bill phase alone (breakdown).
       result.routeTimings = await timeRoute(db);
+      // 5) Progressive loading: deferred grid + checks route, against the complete grid.
+      result.progressiveTimings = await timeProgressive(db);
       result.preBillPhaseTimings = { note: 'pre-bill checks phase only = loadPreBillRows + preBillChecks, grid rows, warm, ms',
          old: await time(db, 'old', gridRows, period), new: await time(db, 'new', gridRows, period) };
    } finally {
@@ -706,14 +810,15 @@ async function main() {
       ...result.equality.flatMap(e => [e.lines.mismatches, e.lines.old !== e.lines.new ? 1 : 0, e.statements.equal ? 0 : 1,
          ...Object.values(e.checks).flatMap(c => [c.mismatches, c.scopesCompared > 0 ? 0 : 1, c.sameOrder ? 0 : 1, c.logicOnlyEqual ? 0 : 1])]),
       result.planCheck.ok ? 0 : 1,
-      result.routeTimings.ok ? 0 : 1
+      result.routeTimings.ok ? 0 : 1,
+      result.progressiveTimings.ok ? 0 : 1
    ].reduce((n, x) => n + x, 0);
    result.summary = {
       scopesCompared: Object.fromEntries(result.equality.map(e => [e.label, Object.fromEntries(Object.entries(e.checks).map(([g, c]) => [g, { scopes: c.scopesCompared, mismatches: c.mismatches }]))])),
       lineMismatches: result.equality.reduce((n, e) => n + e.lines.mismatches, 0),
-      planCheck: result.planCheck.ok, route: result.routeTimings.ok
+      planCheck: result.planCheck.ok, route: result.routeTimings.ok, progressive: result.progressiveTimings.ok
    };
-   result.verdict = failures ? `FAIL (${failures} failing checks)` : 'IDENTICAL, plan ok, route under budget';
+   result.verdict = failures ? `FAIL (${failures} failing checks)` : 'IDENTICAL, plan ok, route under budget, progressive load ok';
    console.log(JSON.stringify(result, null, 2));
    if (failures) process.exitCode = 1;
 }

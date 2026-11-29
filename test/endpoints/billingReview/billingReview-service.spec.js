@@ -33,6 +33,7 @@ describe('billingReview-service applyHeldEntry', () => {
 
    const makeDb = (entry = {}) =>
       buildStubDb({
+         billing_entities: [{ account_id: ACCOUNT, billing_entity_id: 777, billing_increment_minutes: 6 }],
          timesheet_entries: [{ timesheet_entry_id: 11, account_id: ACCOUNT, is_processed: false, is_deleted: false, duration: 20, category: 'Tax', ...entry }],
          customers: [
             { customer_id: 100, account_id: ACCOUNT },
@@ -88,6 +89,13 @@ describe('billingReview-service applyHeldEntry', () => {
       const db2 = makeDb();
       await billingReviewService.applyHeldEntry(db2, ACCOUNT, 11, edits({ transaction_type: 'CHARGE' }), 7);
       expect(addCalls[1].transactionType).to.equal('Charge');
+   });
+
+   it('prices the held row for the business resolved from the tracker', async () => {
+      const db = makeDb({ duration: 7 });
+      db._store.billing_entities = [{ account_id: ACCOUNT, billing_entity_id: 777, billing_increment_minutes: 5 }];
+      await billingReviewService.applyHeldEntry(db, ACCOUNT, 11, edits({ unit_cost: 137.50 }), 7);
+      expect(addCalls[0]).to.include({ minutes: 7, quantity: 0.1667, totalTransaction: 22.92 });
    });
 
    it('uses the reviewer-supplied minutes and rate', async () => {

@@ -18,7 +18,7 @@ Route: `/work/entries`
 
 - What: Record time and charges for a client and the business doing the work.
 - Use: Choose the client, our business and job before entering work. Use Receive payment for money received.
-- Business effect: Billable work adds to unbilled work, not billed revenue until finalized. A billing rule can save a line as not billable; the form then says why. Time rounds up once to six-minute units; actual effort and captured staff cost support reports.
+- Business effect: Billable work adds to unbilled work, not billed revenue until finalized. A billing rule can save a line as not billable; the form then says why. Time rounds up once to the business’s billing increment (six minutes unless the business is set to 1, 5, 10 or 15); actual effort and captured staff cost support reports.
 - Who: Managers, admins, super admins and the legacy owner role can use this page. Only admins and super admins may use Bill anyway, with a reason.
 - Correcting mistakes: Edit or delete unissued work. Bill anyway re-saves the same line as billable; save or undo other edits first. Finalized work is locked; an admin uses a credit memo or Void and rebill. Generated recurring fees are changed through their period controls.
 
@@ -248,7 +248,7 @@ Route: `/reports/time-allocation`
 
 - What: Review where staff effort was spent across clients, services and businesses.
 - Use: Use actual effort to understand workload, including covered or nonbillable time. Use billed-revenue reports to assess issued fees.
-- Business effect: Worked-for business attribution describes effort and does not move historical client balances. Actual minutes and captured costs support margin; six-minute billing rounding is a separate calculation.
+- Business effect: Worked-for business attribution describes effort and does not move historical client balances. Actual minutes and captured costs support margin; rounding up to each business’s billing increment (six minutes by default) is a separate calculation.
 - Who: Super admins can use these reports. Opening or exporting a report does not change the ledger.
 - Correcting mistakes: Correct eligible source time with a reason. Finalized records and captured history remain protected; changing a staff rate does not reprice old labor cost.
 
@@ -298,7 +298,7 @@ Route: `/time-tracking/upload`
 
 - What: Submit a completed spreadsheet of staff work for validation and processing.
 - Use: Use the current template and confirm its owner and dates. When a file is refused, every row to fix is listed at once, grouped by problem, so you can correct the whole file in one pass; use Your trackers to follow progress.
-- Business effect: Accepted rows can become work for billing after matching and business review. Personal or non-work time (for example a haircut or lunch) is rejected: remove it from your tracker. A description that is too vague is rejected or noted with a suggested wording. Time is billed in six-minute units and retains actual effort and initial cost evidence. Duplicate review prevents accidental reposting.
+- Business effect: Accepted rows can become work for billing after matching and business review. Personal or non-work time (for example a haircut or lunch) is rejected: remove it from your tracker. A description that is too vague is rejected or noted with a suggested wording. Time is billed rounded up to the business’s billing increment (six minutes by default) and retains actual effort and initial cost evidence. Duplicate review prevents accidental reposting.
 - Who: Signed-in staff can upload within their permitted ownership scope; managers and admins have the supported staff-management options.
 - Correcting mistakes: Validation failures do not authorize guessing a client or business. Rewrite vague rows with what was done and for which return or engagement, delete personal time, then upload again. When the upload succeeds with notes, nothing was blocked; tidy those rows for next time. Sent work stays locked and needs an admin correction.
 

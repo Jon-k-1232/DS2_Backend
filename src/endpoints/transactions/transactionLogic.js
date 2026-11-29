@@ -1,5 +1,6 @@
 const fetchUserTime = (activeUsers, transactions, unitType) => {
    const unit = unitType === 'Time' ? 'time' : 'count';
+   const precision = unitType === 'Time' ? 4 : 2;
    const normalizedUnitType = String(unitType || '').toLowerCase();
 
    const usersLookup = activeUsers.reduce((acc, user) => ({ ...acc, [user.user_id]: { user, [unit]: 0, customers: [] } }), {});
@@ -33,7 +34,7 @@ const fetchUserTime = (activeUsers, transactions, unitType) => {
          acc[userKey].customers.push(customer);
       }
 
-      customer[unit] = Number((Number(customer[unit]) + Number(quantity)).toFixed(2));
+      customer[unit] = Number((Number(customer[unit]) + Number(quantity)).toFixed(precision));
       let job = customer.jobs.find(item => item.job === job_description);
 
       if (!job) {
@@ -41,7 +42,7 @@ const fetchUserTime = (activeUsers, transactions, unitType) => {
          customer.jobs.push(job);
       }
 
-      job[unit] = Number((Number(job[unit]) + Number(quantity)).toFixed(2));
+      job[unit] = Number((Number(job[unit]) + Number(quantity)).toFixed(precision));
       job.transactions.push({
          quantity: Number(quantity),
          logged_for_user_id,
@@ -49,7 +50,7 @@ const fetchUserTime = (activeUsers, transactions, unitType) => {
          ...transactionDetails
       });
 
-      acc[userKey][unit] = Number((Number(acc[userKey][unit]) + Number(quantity)).toFixed(2));
+      acc[userKey][unit] = Number((Number(acc[userKey][unit]) + Number(quantity)).toFixed(precision));
       return acc;
    }, {});
 

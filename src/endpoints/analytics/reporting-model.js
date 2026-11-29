@@ -1,13 +1,14 @@
 'use strict';
 // Reporting uses issued documents and source events. It never changes the ledger
 // or reuses the AR total as revenue. All allocations are in integer cents.
+const { billedHours } = require('../../utils/timeAmounts');
 const context = require('../billingEntities/entity-context');
 const { ruleError } = require('../payments/ledger-helpers');
 const { day, date, today, utcTimestamp } = require('../payments/receipt-values');
 const { billingDateToday } = require('../invoice/billingDate');
 const round = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const cents = n => Math.round(Number(n || 0) * 100);
-function standardValueCents(row, estimate, fallback) {
+function standardValueCents(row, estimate, fallback, incrementMinutes) {
  if (row.standard_value_snapshot != null) return cents(row.standard_value_snapshot);
  // Migration 045 priced only timesheet estimates from minutes. Posted
  // transactions stored quantity × unit cost, even with a tracker duration.
@@ -15,12 +16,22 @@ function standardValueCents(row, estimate, fallback) {
      estimate.actual_duration_minutes == null || estimate.billing_rate_snapshot == null) {
   return cents(estimate?.standard_value_snapshot ?? fallback);
  }
- const units = BigInt(Math.ceil(Number(estimate.actual_duration_minutes) / 6));
- // The captured hourly rate is NUMERIC(14,4). One tenth of an hour at that
- // scale gives thousandths of a cent. Round the line once, as PostgreSQL does.
+ // Both the hours and the captured rate have four decimal places. Use
+ // signed integer arithmetic for PostgreSQL's half-away-from-zero rounding.
+ const hours = billedHours(estimate.actual_duration_minutes, incrementMinutes);
+ const scaledHours = BigInt(Math.round(hours * 10000));
  const scaledRate = BigInt(Math.round(Number(estimate.billing_rate_snapshot) * 10000));
- const thousandthsOfCent = units * scaledRate;
- return Number((thousandthsOfCent + (thousandthsOfCent < 0n ? -500n : 500n)) / 1000n);
+ const product = scaledHours * scaledRate;
+ return Number((product + (product < 0n ? -500000n : 500000n)) / 1000000n);
+}
+// Time Allocation effort labor: actual minutes × hourly cost rate, in cents. Both
+// are NUMERIC(…,4) values, so multiply them as scaled integers and round the line
+// once, half away from zero. Other reports keep their labor calculation in prepare.
+function laborCents(minutes, rate) {
+ if (rate == null) return 0;
+ const product = BigInt(Math.round(Number(minutes) * 10000)) * BigInt(Math.round(Number(rate) * 10000));
+ // Cents = product / (10^8 scale × 60 minutes / 100 cents).
+ return Number((product + (product < 0n ? -30000000n : 30000000n)) / 60000000n);
 }
 const sum = (rows, fn) => rows.reduce((n, r) => n + fn(r), 0);
 const map = (rows, key) => new Map(rows.map(r => [String(r[key]), r]));
@@ -65,7 +76,7 @@ const MUTABLE = new Set(['work','trackers','invoices','payments','writeoffs','re
 // Select their required fields before JSON encoding; preserve date/numeric JSON
 // types and the historical rewind of every mutable source table.
 const PROJECTIONS={
- estimates:'table_name,record_id,source_timesheet_entry_id,cost_rate_snapshot,cost_rate_source,actual_duration_minutes,duration_source,billing_rate_snapshot,standard_value_snapshot,cost_snapshot_at',
+ estimates:'table_name,record_id,staff_id,source_timesheet_entry_id,cost_rate_snapshot,cost_rate_source,actual_duration_minutes,duration_source,billing_rate_snapshot,standard_value_snapshot,cost_snapshot_at',
  legacyScopes:'table_name,record_id,billing_entity_id,reporting_entity_id,reporting_basis,created_at',
  attributions:'table_name,record_id,billing_entity_id,created_at',
  jobs:'customer_job_id,account_id,customer_id,parent_job_id,job_type_id,billing_entity_id,agreed_job_amount,is_job_complete,created_at'
@@ -90,6 +101,20 @@ async function load(db, accountId, input = {}) {
    }
    const knowledge=Date.parse(o.recordedThrough);
    d[name]=rows.filter(r => !r.created_at || instant(r.created_at)<=knowledge);
+  }
+  // Before-images contain historical tracker fields. Price only unsnapshotted
+  // held estimates, using those fields with the trigger's current business rules.
+  const legacyTrackerIds = new Set(d.estimates.filter(e => e.table_name === 'timesheet_entries').map(e => Number(e.record_id)));
+  const held = d.trackers.filter(t => legacyTrackerIds.has(t.timesheet_entry_id) &&
+   t.standard_value_snapshot == null && !t.is_processed && !t.is_deleted);
+  if (held.length) {
+   const { rows } = await trx.raw(`SELECT t.id, public.ds2_tracker_billing_increment(?,t.id,t.assigned,t.entity) AS increment_minutes
+    FROM unnest(?::integer[],?::integer[],?::text[]) AS t(id,assigned,entity)`,
+    [accountId, held.map(t => t.timesheet_entry_id), held.map(t => t.billing_entity_id), held.map(t => t.entity)]);
+   const increments = map(rows, 'id');
+   for (const tracker of held) {
+    tracker.pricing_increment_minutes = increments.get(String(tracker.timesheet_entry_id)).increment_minutes;
+   }
   }
   d.policy=(await trx.raw('SELECT to_jsonb(p) AS policy FROM public.invoice_lock_policy p')).rows[0]?.policy || {};
   return prepare(d);
@@ -140,14 +165,33 @@ function prepare(d) {
  // statement membership is evidence, not a second work or revenue event.
  const frozen=new Map();
  for(const doc of d.documents)for(const r of doc.payload.transactions?.allTransactionRecords || [])if(r.transaction_id && !frozen.has(String(r.transaction_id)))frozen.set(String(r.transaction_id),{...r,customer_invoice_id:doc.id});
- const allSourceTrackers=new Set(d.work.map(r=>id(r.source_timesheet_entry_id || estimates.get(`customer_transactions/${r.transaction_id}`)?.source_timesheet_entry_id)).filter(Boolean));
+ const sourceOf=r=>id(r.source_timesheet_entry_id || estimates.get(`customer_transactions/${r.transaction_id}`)?.source_timesheet_entry_id);
+ const postedRow=current=>{
+  const snapshot=frozen.get(String(current.transaction_id));
+  return snapshot?{...current,...snapshot}:current;
+ };
+ const isTimeRow=r=>String(r.transaction_type).toLowerCase()==='time';
+ const storedWork=map(d.work,'transaction_id');
  // A skipped recurring period contributes nothing. Occurrence state is rewound
  // with the work, so an earlier knowledge boundary still shows it as generated.
  const skippedWork=new Set(d.occurrences.filter(r=>r.state==='skipped').map(r=>r.transaction_id));
+ // Select the canonical Time copy before customer, business and period filters.
+ // Migration 045 can link several posted rows to the same source via estimates.
+ const postedSources=new Set(),firstTimeBySource=new Map();
+ for(const current of d.work){
+  if(skippedWork.has(current.transaction_id))continue;
+  const r=postedRow(current),source=sourceOf(r);
+  if(source==null)continue;
+  postedSources.add(source);
+  if(isTimeRow(r)){
+   const first=firstTimeBySource.get(source);
+   firstTimeBySource.set(source,Math.min(first ?? Infinity,Number(r.transaction_id)));
+  }
+ }
  d.work=d.work.filter(r=>visibleCustomer(r.customer_id) && !skippedWork.has(r.transaction_id)).map(current=>{
-  const r={...current,...frozen.get(String(current.transaction_id))};
+  const r=postedRow(current);
   const est=estimates.get(`customer_transactions/${r.transaction_id}`),ls=legacy.get(`customer_transactions/${r.transaction_id}`);
-  const isTime=String(r.transaction_type).toLowerCase()==='time';
+  const isTime=isTimeRow(r);
   const job=jobs.get(String(r.customer_job_id));
   const eligible=current.billing_entity_id!=null && (recurringWork.has(r.transaction_id) || (job && job.customer_id===r.customer_id && desc.has(String(r.general_work_description_id))));
   const minutes=isTime?Number(r.actual_duration_minutes ?? est?.actual_duration_minutes ?? Number(r.quantity)*60):0;
@@ -164,18 +208,47 @@ function prepare(d) {
    cost_rate_snapshot:rate==null?null:Number(rate),cost_rate_source:source,cost_snapshot_at:r.cost_snapshot_at || est?.cost_snapshot_at || null,duration_source:durationSource,
    cost_status:!isTime?'not applicable':rate==null?'unknown':source==='estimated' || durationSource.includes('estimated')?'estimated':'recorded',
    labor:isTime && rate!=null?Math.round(minutes/60*Number(rate)*100):0,
-   source_timesheet_entry_id:r.source_timesheet_entry_id || est?.source_timesheet_entry_id || null,document:doc?.id ?? null};
+   source_timesheet_entry_id:sourceOf(r),document:doc?.id ?? null};
  });
  const workMap=map(d.work,'transaction_id');
  const workByDocument=new Map();
  for(const w of d.work){if(!workByDocument.has(w.document))workByDocument.set(w.document,[]);workByDocument.get(w.document).push(w);}
- const usedTrackers=allSourceTrackers;
- // Only unprocessed held rows are added to work totals; processed source
- // copies remain visible in the raw tracker reconciliation, not counted twice.
- d.held=d.trackers.filter(t=>!t.is_deleted && !t.is_processed && !usedTrackers.has(t.timesheet_entry_id) && visibleCustomer(t.suggested_customer_id)).map(t=>{
+ // Staff identity comes only from stored evidence: the matched employee, else the
+ // employee a legacy estimate priced. Today's names never resolve it, because a
+ // rename and a reused name would move captured cost to another person. user_id
+ // can be the uploader and is never used.
+ d.unpostedEffort=d.trackers.filter(t=>!t.is_deleted && !postedSources.has(id(t.timesheet_entry_id)) && visibleCustomer(t.suggested_customer_id)).map(t=>{
   const est=estimates.get(`timesheet_entries/${t.timesheet_entry_id}`);
-  return {...t,worked_for:entityName(t.worked_for_entity_id),date:day(t.date),hours:Number(t.duration)/60,standard:standardValueCents(t,est),cost_rate_source:t.cost_rate_source || est?.cost_rate_source || 'unknown'};
+  // A cost captured on the row itself replaces the estimate, and its identity.
+  const estimatedStaff=t.cost_snapshot_at?null:est?.staff_id;
+  const staffId=t.matched_user_id ?? estimatedStaff ?? null,user=users.get(String(staffId));
+  const rate=t.cost_snapshot_at?t.cost_rate_snapshot:est?.cost_rate_snapshot,source=t.cost_rate_source || est?.cost_rate_source || 'unknown',minutes=Number(t.duration);
+  return {...t,worked_for:entityName(t.worked_for_entity_id),date:day(t.date),minutes,hours:minutes/60,standard:standardValueCents(t,est,undefined,t.pricing_increment_minutes),cost_rate_source:source,
+   staff_user_id:staffId,staff:user?.display_name || String(t.employee_name || '').trim() || 'Unknown staff',staff_active:user?.is_user_active ?? null,
+   cost_rate_snapshot:rate==null?null:Number(rate),cost_status:rate==null?'unknown':source==='estimated'?'estimated':'recorded'};
  });
+ // Held work in the existing reports is limited to unprocessed tracker rows.
+ d.held=d.unpostedEffort.filter(t=>!t.is_processed);
+ d.postedEffort=d.work.filter(w=>w.isTime && (w.source_timesheet_entry_id==null || firstTimeBySource.get(w.source_timesheet_entry_id)===Number(w.transaction_id)));
+ // A tracker posted as a flat Charge leaves held work, and a charge carries no
+ // hours. Count that source once: the tracker's minutes and captured cost, under
+ // the posted entry's client, date, work type, staff and billable flag. A source
+ // that a Time entry carries, and a charge without a source, add nothing. These
+ // rows feed effort only; d.work and every billing measure are unchanged.
+ const trackerRows=map(d.trackers,'timesheet_entry_id'),counted=new Set(firstTimeBySource.keys());
+ for(const w of d.work.filter(w=>!w.isTime && w.source_timesheet_entry_id).sort((a,b)=>a.transaction_id-b.transaction_id)){
+  const source=id(w.source_timesheet_entry_id);
+  if(counted.has(source))continue;
+  counted.add(source);
+  const key=String(w.transaction_id),posted=postedRow(storedWork.get(key));
+  const tracker=trackerRows.get(String(source)),trackerEstimate=estimates.get(`timesheet_entries/${source}`);
+  // Captured on the posted entry (copied from the source, or recaptured by a
+  // staff correction), else on the source, else the legacy estimates.
+  const cost=[posted,tracker].find(r=>r?.cost_snapshot_at) || trackerEstimate || estimates.get(`customer_transactions/${key}`);
+  const minutes=Number(posted.actual_duration_minutes ?? tracker?.duration ?? trackerEstimate?.actual_duration_minutes ?? 0);
+  const rate=cost?.cost_rate_snapshot ?? null;
+  d.postedEffort.push({...w,minutes,hours:minutes/60,cost_rate_snapshot:rate==null?null:Number(rate),cost_status:rate==null?'unknown':cost.cost_rate_source==='estimated'?'estimated':'recorded'});
+ }
  // Assign supporting effort once. Replacement documents reuse original work
  // identity; they never create extra hours or a second cost for the same work.
  // A replacement without line references inherits its original's resolved
@@ -425,4 +498,4 @@ function report(d) {
   events:[...d.billingEvents.map(e=>({...e,amount:e.net/100})),...d.collectionEvents.map(e=>({...e,amount:e.cash/100}))].filter(e=>(o.entityId==null || e.billing_entity_id===o.entityId) && e.date>=o.start && e.date<=o.end && e.date<=o.asOf).map(({date,kind,amount,invoice_id,billing_entity_id})=>({date,kind,amount,invoice_id,billing_entity_id}))
  };
 }
-module.exports={load,prepare,summarize,report,options,round,sum,allocate,standardValueCents,DEFINITIONS};
+module.exports={load,prepare,summarize,report,options,round,sum,allocate,standardValueCents,laborCents,DEFINITIONS};

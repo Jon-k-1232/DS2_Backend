@@ -10,6 +10,7 @@ const baseJob = () => ({
    parent_job_id: null,
    current_job_total: 0,
    is_job_complete: false,
+   is_billable: true,
    is_quote: false,
    job_status: null,
    job_type_id: 1,
@@ -539,6 +540,30 @@ describe('sharedTransactionFunctions.addNewTransaction', () => {
          customer_payments: [],
          ...extra
       });
+
+   it('uses the selected business on create and the stored business on repricing', async () => {
+      const scope = require('../../../src/endpoints/billingEntities/entity-context');
+      const db = fixture({ billing_entities: [
+         { account_id: 1, billing_entity_id: 10, is_default: true, billing_increment_minutes: 6 },
+         { account_id: 1, billing_entity_id: 11, billing_increment_minutes: 5 }
+      ] });
+      const input = baseTransactionPayload({ entityId: 11, transactionType: 'Time', minutes: 7,
+         quantity: 0.1667, unitCost: 137.50, totalTransaction: 22.92, isTransactionBillable: false });
+      const created = await scope.run(11, () => shared.addNewTransaction(db, input));
+      expect(created).to.include({ billing_entity_id: 11, quantity: 0.1667, total_transaction: 22.92 });
+
+      // Simulate the actual minutes captured by the SQL trigger.
+      db._store.customer_transactions[0].actual_duration_minutes = 7;
+      db._store.billing_entities[1].billing_increment_minutes = 15;
+      const form = { ...input, transactionID: created.transaction_id, note: 'Reviewed' };
+      delete form.entityId;
+      const saved = await shared.updateTransactionCore(db, { accountId: 1, transaction: form });
+      expect(saved.transaction).to.include({ quantity: 0.1667, total_transaction: 22.92 });
+      const repriced = await shared.updateTransactionCore(db, { accountId: 1, transaction: {
+         ...form, minutes: 8, quantity: 0.25, totalTransaction: 34.38
+      } });
+      expect(repriced.transaction).to.include({ quantity: 0.25, total_transaction: 34.38 });
+   });
 
    it('refuses (before any writes) when the selected job belongs to a different customer', async () => {
       const db = fixture();

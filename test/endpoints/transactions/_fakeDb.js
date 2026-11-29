@@ -93,6 +93,7 @@ const buildFakeDb = (initialTables = {}) => {
       if (clause.op === 'notnull') return row[unqualify(clause.field)] != null;
       const { field, value } = clause;
       const actual = row[unqualify(field)];
+      if (clause.op === '!=') return actual != null && String(actual) !== String(value);
       if (value && typeof value === 'object' && value[REF]) return false; // column-ref comparisons are unused by tested code paths
       if (Array.isArray(value) && clause.op === 'in') return value.some(v => String(v) === String(actual));
       if (value === null) return actual === null || actual === undefined;
@@ -162,6 +163,7 @@ const buildFakeDb = (initialTables = {}) => {
          return self;
       };
       self.andWhere = self.where;
+      self.whereNot = (field, value) => self.where(field, '!=', value);
       self.whereIn = (field, values) => {
          state.whereClauses.push({ field, op: 'in', value: values });
          return self;

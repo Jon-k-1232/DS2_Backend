@@ -35,6 +35,23 @@ describe('H5 reporting identities and attribution',()=>{
   expect(totals.work_entered_value).to.equal(75);
   expect(totals.held_work_value).to.equal(15);
  });
+ for(const rewind of [false,true])it('prices a legacy held estimate from the '+(rewind?'rewound':'current')+' tracker',async()=>{
+  const tracker={timesheet_entry_id:1,entity:'Advisory',billing_entity_id:null,date:'2025-04-01',duration:7};
+  const estimate={table_name:'timesheet_entries',record_id:1,actual_duration_minutes:7,billing_rate_snapshot:137.50};
+  const db={isTransaction:true,raw:async(sql,bindings=[])=>{
+   if(bindings[0]==='public.timesheet_entries')return {rows:[{row:rewind?{...tracker,entity:'Tax',is_processed:true}:tracker}]};
+   if(bindings[0]==='public.legacy_work_cost_estimates')return {rows:[{row:estimate}]};
+   if(sql.includes('audit_events') && bindings[1]==='timesheet_entries')return {rows:[{entity_id:'1',before_value:tracker}]};
+   if(sql.includes('ds2_tracker_billing_increment')){
+    expect(bindings).to.deep.equal([1,[1],[null],['Advisory']]);
+    return {rows:[{id:1,increment_minutes:5}]};
+   }
+   return {rows:[]};
+  }};
+  const input={year:2025,asOf:'2025-12-31'};
+  if(rewind)input.recordedThrough='2026-09-26T12:00:00Z';
+  expect(model.report(await model.load(db,1,input)).totals.held_work_value).to.equal(22.92);
+ });
  it('prefers the captured tracker value when a legacy estimate also exists',()=>{
   const d=empty();
   d.trackers=[{timesheet_entry_id:1,date:'2025-04-01',duration:12,standard_value_snapshot:0}];

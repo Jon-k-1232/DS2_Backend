@@ -4,6 +4,8 @@
 
 Reviewed against the local source; owner decisions 1–6 implemented on 2026-09-25.
 
+For current time pricing, see [per-business increment settings](platform/billing-entities.md#billing-increment) and [worked examples](platform/timesheets-and-ingestion.md#business-time-increments-and-retainer-funding).
+
 Start with the [owner decision record](decisions/2026-09-24-owner-decisions.md), [sent invoice workflow](invoicing/invoices.md) and [run 1 results](decisions/2026-09-24-run-1-results.md). Run 2 adds [retainer events](ledger/retainers-and-prepayments.md) and [duplicate review](ledger/duplicates.md); see [run 2 results](decisions/2026-09-25-run-2-results.md). Run 3 adds [optional credit statements and time-increment validation](decisions/2026-09-25-run-3-results.md) and the [combined five-decision lifecycle](scenarios/16-owner-combined.md). Run 4 adds the deterministic [Audit Record](platform/audit-ledger.md), separate from AI Audit; see [run 4 results](decisions/2026-09-25-run-4-results.md). Run 5 adds readable Client and Full evidence records with verified source downloads; see [run 5 results](decisions/2026-09-25-run-5-results.md). Run 6 collapses archived statement copies and uses plain client verification wording; see [run 6 results](decisions/2026-09-25-run-6-results.md).
 
 DS2 is an account-scoped practice management and billing application. It connects customer and job records, staff time, invoice statements, payments, retainers and receivables. The browser lives in DS2_Frontend, the Express API in DS2_Backend, and the payment-image processor in DS2_Lambdas. This documentation describes their checked-out implementation, including known defects. It does not certify a deployed environment.

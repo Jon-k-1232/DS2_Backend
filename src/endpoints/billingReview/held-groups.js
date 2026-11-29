@@ -37,14 +37,12 @@ function query(db, accountId, entityId, entryId) {
             e.matched_user_id, e.suggested_customer_id, s.suggested_general_work_description_id AS work_id,
             coalesce(e.ai_payload->'hold',s.ai_payload->'hold') AS d,
             coalesce(e.ai_payload#>>'{suggestion,customer_job_id}',s.ai_payload#>>'{suggestion,customer_job_id}') AS suggested_job,
-            coalesce(public.ds2_effective_entity(e.account_id,'timesheet_entries',e.timesheet_entry_id,e.billing_entity_id),
-               CASE WHEN cardinality(m.ids)=1 THEN m.ids[1] END) AS entity_id,
-            round(ceil(e.duration/6.0)/10 * coalesce(u.billing_rate,0),2) AS estimate
+            public.ds2_tracker_pricing_entity(e.account_id,e.timesheet_entry_id,e.billing_entity_id,e.entity) AS entity_id,
+            coalesce(u.billing_rate,0) AS billing_rate
          FROM public.timesheet_entries e
          LEFT JOIN public.ai_time_tracker_transaction_suggestions s
             ON s.account_id=e.account_id AND s.timesheet_entry_id=e.timesheet_entry_id
          LEFT JOIN public.users u ON u.account_id=e.account_id AND u.user_id=e.matched_user_id
-         CROSS JOIN LATERAL (SELECT public.ds2_entity_match(e.account_id,e.entity) AS ids) m
          WHERE e.account_id=? AND NOT e.is_processed AND NOT e.is_deleted
             ${single ? 'AND e.timesheet_entry_id=? FOR UPDATE OF e' : ''}
       ), lines AS (
@@ -55,7 +53,8 @@ function query(db, accountId, entityId, entryId) {
                ${jsonId("d#>>'{proposed,customer_job_id}'")},${jsonId('suggested_job')}) AS customer_job_id
          FROM held h ${entityId == null ? '' : 'WHERE h.entity_id=?'}
       ), facts AS (
-         SELECT l.*, (l.entity_id IS NOT NULL AND l.matched_user_id IS NOT NULL AND l.customer_id IS NOT NULL
+         SELECT l.*, round(public.ds2_billed_hours(l.duration,coalesce(b.billing_increment_minutes,6)) * l.billing_rate,2) AS estimate,
+            (l.entity_id IS NOT NULL AND l.matched_user_id IS NOT NULL AND l.customer_id IS NOT NULL
             AND w.general_work_description_id IS NOT NULL) AS ready,
             (j.customer_id=l.customer_id AND NOT ${rules.wrongBusiness}) AS resolved,
             cardinality(${rules.reasons})>0 AS blocked

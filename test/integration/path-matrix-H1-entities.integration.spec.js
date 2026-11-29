@@ -11,7 +11,7 @@ describe('H1 business route refusals and roles preserve the whole database',func
  for(const role of ['employee','manager'])it(`${role} cannot change settings, mapping, opening allocations or transfer money`,async()=>{
   await s.db('users').where({user_id:3,account_id:1}).update({access_level:role});
   for(const [method,path,body] of actions())await s.refused(()=>request(method,path,body,'staff',randomUUID()),403,403,/unauthorized/i);
-  expect((await request('get','/transfers',undefined,'staff')).status).to.equal(200);
+  expect((await request('get','/transfers',undefined,'staff')).status).to.equal(role === 'employee' ? 403 : 200);
  });
  it('all new routes require a session before any write',async()=>{for(const [method,path,body] of [...actions(),['get',''],['get','/balances?customerId=1'],['get','/transfers']])await s.refused(()=>request(method,path,body,null,randomUUID()),401,undefined,/unauthorized|missing|authorization/i);});
  for(const [label,patch,status,pattern] of [['missing reason',{reason:''},400,/reason/i],['negative',{amount:-1},400,/positive/i],['three decimals',{amount:'1.001'},400,/decimal/i],['over-application',{amount:101},409,/available/i],['same business',{destinationEntityId:'SOURCE'},400,/different/i],['wrong source',{sourceEntityId:'DEST',destinationEntityId:'SOURCE'},409,/another business/i],['missing credit',{retainerId:2147483646},404,/not found/i],['missing target',{destinationEntityId:2147483646},404,/not found/i],['stale snapshot',{expectedSnapshotId:2147483646},409,/changed/i]])it(`transfer rejects ${label}`,async()=>{

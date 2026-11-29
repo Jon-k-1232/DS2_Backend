@@ -1,6 +1,6 @@
 'use strict';
 const {PathScenario,expect,ok}=require('./_path-matrix'),{today}=require('./_scenario'),{randomUUID}=require('crypto'),{performance}=require('perf_hooks');
-const ctx=require('../../src/endpoints/billingEntities/entity-context'),original=require('../helpers/h10-original'),{bytes}=require('../helpers/h10-equivalence');
+const ctx=require('../../src/endpoints/billingEntities/entity-context'),original=require('../helpers/h10-original'),{bytes,withoutEffort}=require('../helpers/h10-equivalence');
 describe('H10 unchanged balances through synthetic ledger writes',function(){
  this.timeout(180000);let s,a,b,c,j,invoiceB;const timings=[];
  const req=(method,url,body,role='sa')=>{const r=s.request[method](url).set('Authorization','Bearer '+s.token(role)).set('Idempotency-Key',randomUUID());return body===undefined?r:r.send(body);};
@@ -45,8 +45,8 @@ describe('H10 unchanged balances through synthetic ledger writes',function(){
   const options={year:Number(today().slice(0,4)),asOf:today(),recordedThrough:new Date().toISOString(),entityId:'all'},prepared=await model.load(s.db,1,options);
   for(const name of ['getBillingPerformance','getClientRates','getTimeAllocation','getWipAging','getJobBudgets','getTaxSeasonCapacity']){
    const expected=await original(p)[name](s.db,1,options);
-   expect(JSON.stringify(await service[name](s.db,1,options))).eq(JSON.stringify(expected));
-   expect(JSON.stringify(await service[name](s.db,1,options,prepared))).eq(JSON.stringify(expected));
+   expect(JSON.stringify(withoutEffort(await service[name](s.db,1,options)))).eq(JSON.stringify(expected));
+   expect(JSON.stringify(withoutEffort(await service[name](s.db,1,options,prepared)))).eq(JSON.stringify(expected));
   }
  });
  it('eight recurring plans prepare once and unchanged plans require no new ledger writes',async()=>{

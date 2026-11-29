@@ -1,3 +1,5 @@
+const { computeTimeAmounts } = require('../../utils/timeAmounts');
+const { businessIncrement } = require('../billingRules/billingRules-service');
 const { NOT_PROCESSED } = require('./held-groups');
 
 // Recurring fees carry no work description (migration 043; the database allows a
@@ -259,11 +261,8 @@ const HELD_FIELD_LABELS = Object.freeze({
 });
 
 const applyHeldEntry = async (db, accountId, entryId, edits, editingUserId,
-   reason = 'Apply reviewed tracker duration using six-minute billing increments.') => {
+   reason = 'Apply reviewed tracker duration using the business billing increment.') => {
    const { addNewTransaction } = require('../transactions/sharedTransactionFunctions');
-   // Same hours / rate / total arithmetic as the AI auto-insert path, so an entry
-   // costs the same whether the AI or a reviewer applies it.
-   const { _computeTimeAmounts } = require('../timesheets/auto-ingest-orchestrator');
    const internalCustomers = require('../timesheets/internal-customers');
    const { isNonWorkEntry } = require('../../timeTrackerValidation/nonWorkEntries');
    const entry = await db('timesheet_entries')
@@ -296,13 +295,8 @@ const applyHeldEntry = async (db, accountId, entryId, edits, editingUserId,
    const employee = await db('users').where({ user_id: edits.logged_for_user_id, account_id: accountId }).select('billing_rate').first();
    if (!employee) throw _serviceError('INVALID_FIELD', `Employee #${edits.logged_for_user_id} was not found in this account.`, { field: 'logged_for_user_id' });
 
-   // quantity = ceil(minutes / 6) / 10 (manual six-minute policy) and total = quantity × rate
-   // rounded to cents, priced from the SAME rounded hours so quantity × rate
-   // always equals the stored total (integer hundredths/cents —
-   // auto-ingest-orchestrator._computeTimeAmounts).
-   // A client-supplied total_transaction is ignored for the same reason.
    const minutes = Number(edits.duration_minutes ?? entry.duration);
-   if (!Number.isFinite(minutes) || minutes <= 0 || !(_computeTimeAmounts(minutes, 0).quantity > 0)) {
+   if (!Number.isFinite(minutes) || minutes <= 0) {
       throw _serviceError('INVALID_FIELD', 'Duration must be greater than zero minutes.', { field: 'duration_minutes' });
    }
    const rawRate = edits.unit_cost ?? employee.billing_rate ?? 0;
@@ -318,7 +312,6 @@ const applyHeldEntry = async (db, accountId, entryId, edits, editingUserId,
    if (!/^\d+(?:\.\d{1,2})?$/.test(String(rawRate).trim())) {
       throw _serviceError('INVALID_FIELD', 'Rate must have at most 2 decimal places.', { field: 'unit_cost' });
    }
-   const { quantity, unitCost, totalTransaction } = _computeTimeAmounts(minutes, rate);
 
    // The firm's own entities are never billable (internal-customers.js); the
    // hours are still recorded for analytics. Non-work time (vacation / PTO /
@@ -352,6 +345,7 @@ const applyHeldEntry = async (db, accountId, entryId, edits, editingUserId,
       await require('../timesheets/review-work-provenance')(trx, accountId, entryId, { employeeId: edits.logged_for_user_id, minutes, costChangeReason: edits.costChangeReason });
       const currentEntry=await trx('timesheet_entries').where({account_id:accountId,timesheet_entry_id:entryId}).first();
       const entityId=await require('../billingEntities/tracker-entity').resolve(trx,accountId,currentEntry);
+      const increment = await businessIncrement(trx, accountId, entityId);
       createdTxn = await addNewTransaction(trx, {
          entityId,
          accountID: accountId,
@@ -366,9 +360,7 @@ const applyHeldEntry = async (db, accountId, entryId, edits, editingUserId,
          detailedJobDescription: edits.detailed_work_description || '',
          transactionDate: edits.transaction_date,
          transactionType: _normalizeTransactionType(edits.transaction_type),
-         quantity,
-         unitCost,
-         totalTransaction,
+         ...computeTimeAmounts(minutes, rate, increment),
          isTransactionBillable,
          billableOverrideReason: edits.billableOverrideReason,
          isInAdditionToMonthlyCharge: false,
@@ -634,6 +626,7 @@ const reprocessHeldEntryWithOverrides = async (db, accountId, entryId, overrides
    // e.g. ambiguous_customer_match / missing_current_year_job) pass through as-is.
    const outcome = {
       decision: perEntry.decision,
+      ...(perEntry.billableBlockedBy && { billableBlockedBy: perEntry.billableBlockedBy }),
       reason: perEntry.reason || null,
       suggestionError: perEntry.suggestionError || null,
       errorMessage: perEntry.errorMessage || null,

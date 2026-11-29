@@ -1,5 +1,6 @@
 const { committedResponse } = require('../../utils/committedResponse');
 const { requireAccountRow } = require('../../utils/relatedAccount');
+const audit = require('../../utils/auditContext');
 const express = require('express');
 const { enforceAccountId } = require('../auth/account-scope');
 const jobRouter = express.Router();
@@ -47,7 +48,7 @@ const withJobLedger = (db, accountId, jobId, nextCustomerId, fn) =>
       if (!stored || Number(stored.customer_id) !== Number(before.customer_id)) {
          throw ruleError('Job changed while saving. Refresh and retry.', 409);
       }
-      return fn(trx, stored);
+      return audit.isolate(trx, () => fn(trx, stored));
    });
 
 // Job-only receipt/credit links are protected even when the family has no work.
@@ -57,6 +58,13 @@ const assertJobCreditsUnlocked = async (trx, accountId, familyIds) => {
       const rows = await trx(table).where({account_id:Number(accountId)}).whereIn('customer_job_id',familyIds).select(key);
       for (const row of rows) await assertUnlocked(trx,accountId,table,row[key]);
    }
+};
+
+const billabilityReason = value => {
+   if (typeof value !== 'string' || value.trim().length < 3 || value.trim().length > 500 || value.includes('\0')) {
+      throw ruleError('Provide a reason of 3–500 characters for changing job billability.', 400, 'JOB_BILLABILITY');
+   }
+   return value.trim();
 };
 
 // Create a new job
@@ -76,7 +84,7 @@ jobRouter.route('/createJob/:accountID/:userID').post(jsonParser, async (req, re
       // to — only updateRecentJobTotal creates real version rows, internally.
       jobTableFields.parent_job_id = null;
 
-      const createdJob = await withTransaction(db, async trx => {
+      const createdJob = await withTransaction(db, trx => audit.isolate(trx, async () => {
          await lockCustomerLedger(trx, accountID, jobTableFields.customer_id);
          await requireAccountRow(trx, 'customer_job_types', 'job_type_id', jobTableFields.job_type_id, accountID, 'Job type');
 
@@ -84,11 +92,17 @@ jobRouter.route('/createJob/:accountID/:userID').post(jsonParser, async (req, re
          const duplicateJob = await jobService.findDuplicateJob(trx, jobTableFields);
          if (duplicateJob.length) throw new Error('Duplicate job');
 
-         // Post new job
+         if (jobTableFields.is_billable === false) {
+            const reason = billabilityReason(sanitizedNewJob.reason ?? 'Created as a non-billable job.');
+            // The isolated context supplies app.audit_reason on the insert.
+            // Setting ds2.reason here would bypass the inactive-business guard.
+            audit.storage.getStore().reason = reason;
+         }
          return jobService.createJob(trx, jobTableFields);
-      });
+      }));
       await sendUpdatedTableWith200Response(db, res, accountID, undefined, async()=>({ jobs: await jobService.getActiveCustomerJobs(db,accountID,createdJob.customer_id).where('customer_jobs.customer_job_id',createdJob.customer_job_id) }));
    } catch (err) {
+      if (err.code === 'JOB_BILLABILITY') return res.status(400).send({ status: 400, message: err.message });
       console.log(err);
       res.send({
          message: err.message || 'Error creating job.',
@@ -113,6 +127,7 @@ jobRouter.route('/getSingleJob/:customerJobID/:accountID/:userID').get(async (re
          .where('customer_jobs.customer_job_id', job.customer_job_id);
       if (details) Object.assign(job, details);
       const family=db('customer_jobs').where({account_id:Number(accountID)}).where(b=>b.where('customer_job_id',root).orWhere('parent_job_id',root)).select('customer_job_id');
+      job.unbilledBillableLineCount = await jobService.countUnbilledBillableLines(db, accountID, root);
       job.dependencies={};
       for(const [kind,table,key] of [['transactions','customer_transactions','transaction_id'],['writeoffs','customer_writeoffs','writeoff_id'],['payments','customer_payments','payment_id']]){
          const query=db(table).where({account_id:Number(accountID)}).whereIn('customer_job_id',family.clone());
@@ -169,7 +184,7 @@ jobRouter.route('/updateJob/:accountID/:userID').put(jsonParser, async (req, res
       // Trust the account from the (guard-verified) URL, never the request body.
       jobTableFields.account_id = Number(accountID);
 
-      const warning = await withJobLedger(db, accountID, jobTableFields.customer_job_id, jobTableFields.customer_id, async (trx, jobRowBeforeEdits) => {
+      const { warning, unbilledBillableLineCount } = await withJobLedger(db, accountID, jobTableFields.customer_job_id, jobTableFields.customer_id, async (trx, jobRowBeforeEdits) => {
          jobTableFields.parent_job_id = jobRowBeforeEdits.parent_job_id;
          await requireAccountRow(trx, 'customer_job_types', 'job_type_id', jobTableFields.job_type_id, accountID, 'Job type');
          let reassignWarning;
@@ -212,13 +227,26 @@ jobRouter.route('/updateJob/:accountID/:userID').put(jsonParser, async (req, res
             await jobService.toggleJobCompletion(trx, jobTableFields, accountID);
          }
 
-         // Update job
+         const billable = jobTableFields.is_billable;
+         let count;
+         if (billable !== undefined && billable !== jobRowBeforeEdits.is_billable) {
+            await audit.setReason(trx, billabilityReason(sanitizedUpdatedJob.reason));
+            await jobService.updateSiblingBillability(trx, jobRowBeforeEdits, billable);
+            if (!billable) {
+               const root = jobRowBeforeEdits.parent_job_id || jobRowBeforeEdits.customer_job_id;
+               count = await jobService.countUnbilledBillableLines(trx, accountID, root);
+            }
+         }
          await jobService.updateJob(trx, jobTableFields, accountID);
-         return reassignWarning;
+         return { warning: reassignWarning, unbilledBillableLineCount: count };
       });
 
-      await sendUpdatedTableWith200Response(db, res, accountID, warning, async()=>({jobs:await jobService.getSingleJob(db,jobTableFields.customer_job_id,accountID)}));
+      await sendUpdatedTableWith200Response(db, res, accountID, warning, async () => ({
+         jobs: (await jobService.getSingleJob(db, jobTableFields.customer_job_id, accountID))
+            .map(job => ({ ...job, unbilledBillableLineCount }))
+      }));
    } catch (error) {
+      if (error.code === 'JOB_BILLABILITY') return res.status(400).send({ status: 400, message: error.message });
       console.log(error);
       res.send({
          message: error.message || 'An error occurred while updating the Job.',

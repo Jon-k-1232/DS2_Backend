@@ -8,6 +8,23 @@ describe('transaction billability rules', () => {
    const fields = () => ({ account_id: line.accountId, customer_id: 6, general_work_description_id: 2,
       customer_job_id: 3, is_transaction_billable: true });
    const act = (role, fn) => audit.storage.run({ request: { user: { access_level: role } } }, fn);
+   it('blocks only the selected non-billable job even when the business has no restrictions or default', async () => {
+      const db = fixture();
+      db._store.customer_jobs.push({ ...db._store.customer_jobs[0], customer_job_id: 7 });
+      db._store.customer_jobs[0].is_billable = false;
+      for (const entities of [db._store.billing_entities, []]) {
+         db._store.billing_entities = entities;
+         const row = fields();
+         expect(await applyBillabilityPolicy(db, row)).to.deep.equal({
+            billableBlockedBy: [{ kind: 'job', id: 3, label: 'Job: Annual is not billable' }]
+         });
+         expect(row.is_transaction_billable).to.equal(false);
+         const siblingJob = { ...fields(), customer_job_id: 7 };
+         expect(await applyBillabilityPolicy(db, siblingJob)).to.deep.equal({});
+         expect(siblingJob.is_transaction_billable).to.equal(true);
+      }
+   });
+
    for (const reason of [undefined, null, '', '   ']) {
       it('returns the blocking reason without an override (' + JSON.stringify(reason) + ')', async () => {
          const row = { ...fields(), billableOverrideReason: reason };

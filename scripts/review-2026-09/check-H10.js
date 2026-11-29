@@ -18,7 +18,7 @@ async function main(){
   await compare('AR',()=>require('../../'+base+a).getAging(db,1,{...opts,limit:10000}),()=>original(base+a).getAging(db,1,{...opts,limit:10000}));
  });
  for(const method of ['getBillingPerformance','getClientRates','getTimeAllocation','getWipAging','getJobBudgets','getTaxSeasonCapacity']){
-  const a='analytics/analytics-service.js';await compare(method,()=>require('../../'+base+a)[method](db,1,{...opts,entityId:entities[0].billing_entity_id}),()=>original(base+a)[method](db,1,{...opts,entityId:entities[0].billing_entity_id}));
+  const a='analytics/analytics-service.js';await compare(method,async()=>require('../../test/helpers/h10-equivalence').withoutEffort(await require('../../'+base+a)[method](db,1,{...opts,entityId:entities[0].billing_entity_id})),()=>original(base+a)[method](db,1,{...opts,entityId:entities[0].billing_entity_id}));
  }
 }
 main().catch(e=>{console.error(e.message);process.exitCode=1;}).finally(()=>db.destroy());

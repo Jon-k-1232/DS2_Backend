@@ -164,7 +164,7 @@ All paths below include the shown required accountID/userID route segments. user
 | customer_id, general_work_description_id | Positive integer, nonblank; changed references validated in account. |
 | customer_job_id | Positive integer or normalized null; a changed job cannot be null, and must belong to selected customer/account. Legacy unchanged null is tolerated. |
 | transaction_date | Date or parseable input normalized to YYYY-MM-DD and checked as a real date. ISO prefixes are used. Billed changed dates must stay in the invoice's inclusive start/end period unless moving customer. |
-| quantity, unit_cost, total_transaction | Finite numbers 0..99,999,999.99, rounded to 2 decimals. No six-minute rounding in cascade editing. Blank values fail. |
+| quantity, unit_cost, total_transaction | Finite numbers 0..99,999,999.99. Explicit Time quantity corrections accept four decimal places. Charge quantity corrections, unit costs and totals round to two decimals. Submitting an existing quantity preserves its precision. Blank values fail. |
 | is_transaction_billable | true/false, 1/0, or trimmed case-insensitive true/false/t/f/1/0. |
 | note, detailed_work_description | Text or null; objects rejected. Null and empty text compare unchanged. |
 | Disallowed | Any presence of retainer_id is refused with 409, even unchanged. Employee, transaction type, creator and invoice ID are not editable fields. |
@@ -208,16 +208,17 @@ Reprocess selection always requires unprocessed/nondeleted account entries, orde
 
 ## 6. Calculations
 
+### Per-job billability
+
+Manual Time and Charge saves, held-entry apply and tracker auto-posting apply the selected job's `is_billable` setting. If the job blocks a requested billable line, the result includes `billableBlockedBy` with `{ kind: "job", id: <linked job ID>, label: "Job: <job description> is not billable" }`. Tracker source evidence stores the kind and ID. Admin and Super Admin can use the existing `billableOverrideReason` for an individual line.
+
+Editing an existing unbilled line in Time or Charge entry re-applies the billability rules on save. If the job has since become non-billable, the edit makes the line non-billable unless an admin supplies a valid override reason.
+
+Before anyone edits the line, the admin re-check preview lists it with the job reason. Pre-bill and the account explainer flag it as `unbilled_not_billable_type`. For lines already on an issued statement, `billed_not_billable_type` considers business and tracker rules and excludes the job's current flag. See the [job mutation and count fields](../work/jobs.md#per-job-billability).
+
 ### Held apply
 
-The shared helper uses six-minute increments; run3 corrected the stale minutes/60 comment:
-
-1. quantityHundredths = ceil(minutes / 6) × 10.
-2. rateCents = round(rate × 100).
-3. totalCents = round(quantityHundredths × rateCents / 100).
-4. quantity = quantityHundredths / 100; unitCost = rateCents / 100; totalTransaction = totalCents / 100.
-
-68 minutes at $137.50 becomes 1.2 hours and $165.00. Client total is ignored. Sources: `src/endpoints/timesheets/auto-ingest-orchestrator.js:541`, `src/endpoints/billingReview/billingReview-service.js:289`.
+Held apply resolves the tracker business and computes the price from the reviewed minutes and rate. Seven minutes at $137.50/hour yields 0.1667 hours and $22.92 with a five-minute increment, or 0.2 hours and $27.50 with the default six. A client-supplied total is ignored. See [business time increments](../platform/timesheets-and-ingestion.md#business-time-increments-and-retainer-funding).
 
 Internal-customer resolution and the stored non-work classification force billable=false even if the reviewer asks for true. Internal resolution considers configured IDs, canonical account/customer identity and qualifying staff/entity associations. Source: `src/endpoints/billingReview/billingReview-service.js:308`, `src/endpoints/timesheets/internal-customers.js:28`.
 
@@ -300,7 +301,7 @@ Sent locks remain unchanged. Duplicate work removal goes through the ordinary gu
 
 ## Owner run 3
 
-Held review prices raw duration using the same six-minute helper as manual entry and ingestion, and carries session actor/reason inside its transaction. Transaction quantity/rate correction uses shared cent multiplication; explicit total overrides remain supported only on unissued records. Actual tracker hours shown next to billed quantities are not repriced. See the [owner decisions](../decisions/2026-09-24-owner-decisions.md) and [combined scenario](../scenarios/16-owner-combined.md).
+Held review prices raw duration using the same business increment as manual entry and ingestion, and carries session actor/reason inside its transaction. Transaction quantity/rate correction uses shared cent multiplication; explicit total overrides remain supported only on unissued records. Actual tracker hours shown next to billed quantities are not repriced. See the [owner decisions](../decisions/2026-09-24-owner-decisions.md) and [combined scenario](../scenarios/16-owner-combined.md).
 
 
 ## Owner decision 6 — hard Audit Record

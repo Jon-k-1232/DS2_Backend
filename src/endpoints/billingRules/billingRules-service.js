@@ -1,4 +1,5 @@
 'use strict';
+const { BILLING_INCREMENTS, DEFAULT_INCREMENT } = require('../../utils/timeAmounts');
 const { id, text } = require('../../utils/ledgerAction');
 const { ruleError } = require('../payments/ledger-helpers');
 const audit = require('../../utils/auditContext');
@@ -8,35 +9,49 @@ const subjects = new Map([
    ['job_type', ['customer_job_types', 'job_type_id', 'job_description', 'is_job_type_active']],
    ['job_category', ['customer_job_categories', 'customer_job_category_id', 'customer_job_category', 'is_job_category_active']]
 ]);
-const entityColumns = ['billing_entity_id', 'name', 'bill_unlisted_work', 'default_job_type_id'];
+const entityColumns = ['billing_entity_id', 'name', 'bill_unlisted_work', 'default_job_type_id', 'billing_increment_minutes'];
 const key = (kind, subjectId) => kind + ':' + subjectId;
 const indexRules = rows => new Map(rows.map(r => [key(r.subject_kind, r.subject_id), r.is_billable]));
 const inAccount = (db, table, accountId) => db(table).where({ account_id: accountId });
 
+async function pricingEntity(db, accountId, entityId) {
+   const entity = await inAccount(db, 'billing_entities', Number(accountId))
+      .where(entityId == null ? { is_default: true } : { billing_entity_id: Number(entityId) }).first();
+   if (!entity && entityId != null) throw ruleError('Billing entity not found.', 404);
+   return entity;
+}
+
+async function businessIncrement(db, accountId, entityId) {
+   const entity = await pricingEntity(db, accountId, entityId);
+   return entity?.billing_increment_minutes ?? DEFAULT_INCREMENT;
+}
+
 async function resolveRuleBillability(db, { accountId, entityId, workDescriptionId, customerJobId }) {
-   const entity = await inAccount(db, 'billing_entities', accountId)
-      .where(entityId == null ? { is_default: true } : { billing_entity_id: entityId }).first();
+   const entity = await pricingEntity(db, accountId, entityId);
    // Older accounts can have no default. No business-specific rules apply there.
-   if (!entity) {
-      if (entityId != null) throw ruleError('Billing entity not found.', 404);
-      return { billable: true, reasons: [] };
-   }
-   const entityRules = () => inAccount(db, 'billability_rules', accountId).where({ billing_entity_id: entity.billing_entity_id });
-   if (entity.bill_unlisted_work && !await entityRules().where({ is_billable: false }).first('rule_id')) {
-      return { billable: true, reasons: [] };
-   }
+   if (!entity && entityId != null) throw ruleError('Billing entity not found.', 404);
    const lookup = (table, column, value) => value == null ? null :
       inAccount(db, table, accountId).where({ [column]: value }).first();
-   const [work, job] = await Promise.all([
-      lookup('customer_general_work_descriptions', 'general_work_description_id', workDescriptionId),
-      lookup('customer_jobs', 'customer_job_id', customerJobId)
+   const entityRules = () => inAccount(db, 'billability_rules', accountId).where({ billing_entity_id: entity.billing_entity_id });
+   const [job, hasBusinessRules] = await Promise.all([
+      lookup('customer_jobs', 'customer_job_id', customerJobId),
+      entity && (!entity.bill_unlisted_work || entityRules().where({ is_billable: false }).first('rule_id'))
    ]);
+   if (!hasBusinessRules && job?.is_billable !== false) return { billable: true, reasons: [] };
+
    const type = await lookup('customer_job_types', 'job_type_id', job?.job_type_id);
+   const reasons = [];
+   if (job?.is_billable === false) {
+      reasons.push({ kind: 'job', id: job.customer_job_id,
+         label: `Job: ${type?.job_description ?? '#' + job.customer_job_id} is not billable` });
+   }
+   if (!hasBusinessRules) return { billable: false, reasons };
+
+   const work = await lookup('customer_general_work_descriptions', 'general_work_description_id', workDescriptionId);
    const category = await lookup('customer_job_categories', 'customer_job_category_id', type?.customer_job_category_id);
    const rows = { work_description: work, job_type: type, job_category: category };
    const ids = [...subjects].flatMap(([kind, [, pk]]) => rows[kind] ? [rows[kind][pk]] : []);
    const rules = indexRules(await entityRules().whereIn('subject_id', ids));
-   const reasons = [];
    for (const [kind, [, pk, label]] of subjects) {
       const row = rows[kind];
       if (row && rules.get(key(kind, row[pk])) === false) reasons.push({ kind, id: row[pk], label: row[label] });
@@ -48,7 +63,7 @@ async function resolveRuleBillability(db, { accountId, entityId, workDescription
    return { billable: reasons.length === 0, reasons };
 }
 
-async function list(db, accountId, selection) {
+async function list(db, accountId, selection, { includeIncrement = false } = {}) {
    const entities = await inAccount(db, 'billing_entities', accountId)
       .orderBy([{ column: 'is_default', order: 'desc' }, { column: 'name' }])
       .select(...entityColumns, 'is_default');
@@ -73,7 +88,8 @@ async function list(db, accountId, selection) {
    const labels = new Map(jobCategories.map(c => [c.id, c.label]));
    for (const type of jobTypes) type.categoryLabel = labels.get(type.categoryId) ?? null;
    const present = e => ({ billing_entity_id: e.billing_entity_id, name: e.name, bill_unlisted_work: e.bill_unlisted_work,
-      default_job_type_id: e.default_job_type_id ?? null });
+      default_job_type_id: e.default_job_type_id ?? null,
+      ...(includeIncrement && { billing_increment_minutes: e.billing_increment_minutes }) });
    return { entity: present(entity), entities: entities.map(present), workDescriptions, jobTypes, jobCategories };
 }
 
@@ -113,7 +129,7 @@ async function updateRule(db, accountId, actorId, body) {
    });
 }
 
-// Business settings: billUnlistedWork (boolean) and/or defaultJobTypeId (a job type
+// Business settings include the time increment, billUnlistedWork and defaultJobTypeId (a job type
 // id, or null to clear). The default job type is used for tracker work when the
 // business has no job at all for the client (migration 055); the database refuses
 // a type from another account or owned by another business.
@@ -124,7 +140,13 @@ async function updateEntity(db, accountId, actorId, body) {
       changes.bill_unlisted_work = body.billUnlistedWork;
    }
    if ('defaultJobTypeId' in body) changes.default_job_type_id = body.defaultJobTypeId === null ? null : id(body.defaultJobTypeId);
-   if (!Object.keys(changes).length) throw ruleError('Nothing to change: send billUnlistedWork and/or defaultJobTypeId.', 400);
+   if ('billingIncrementMinutes' in body) {
+      if (!BILLING_INCREMENTS.includes(body.billingIncrementMinutes)) {
+         throw ruleError('billingIncrementMinutes must be one of ' + BILLING_INCREMENTS.join(', ') + '.', 400);
+      }
+      changes.billing_increment_minutes = body.billingIncrementMinutes;
+   }
+   if (!Object.keys(changes).length) throw ruleError('Nothing to change: send billUnlistedWork, defaultJobTypeId or billingIncrementMinutes.', 400);
    return write(db, body.reason, async trx => {
       const [row] = await inAccount(trx, 'billing_entities', accountId).where({ billing_entity_id: id(body.entityId) })
          .update({ ...changes, version: trx.raw('version + 1'), updated_at: trx.fn.now() })
@@ -146,4 +168,4 @@ async function updateCategory(db, accountId, actorId, body) {
    });
 }
 
-module.exports = { resolveRuleBillability, list, updateRule, updateEntity, updateCategory };
+module.exports = { businessIncrement, resolveRuleBillability, list, updateRule, updateEntity, updateCategory };

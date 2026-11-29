@@ -2,7 +2,7 @@ const { SESClient, SendEmailCommand } = require('@aws-sdk/client-ses');
 const fs = require('fs').promises;
 const path = require('path');
 const { randomUUID } = require('crypto');
-const { FROM_EMAIL } = require('../../../config');
+const { FROM_EMAIL, REPLY_TO_EMAIL } = require('../../../config');
 const { realEmailEnabled } = require('../environmentSwitches');
 
 const AWS_REGION = process.env.AWS_REGION || 'us-west-2';
@@ -67,6 +67,7 @@ const sendEmail = async ({ recipientEmails, subject, body, html, cc, bcc, attach
          id: randomUUID(),
          timestamp: new Date().toISOString(),
          from: FROM_EMAIL || null,
+         ...(REPLY_TO_EMAIL && { replyTo: REPLY_TO_EMAIL }),
          subject,
          to,
          cc: ccList,
@@ -112,6 +113,7 @@ const sendEmail = async ({ recipientEmails, subject, body, html, cc, bcc, attach
 
    const emailParams = {
       Source: FROM_EMAIL,
+      ...(REPLY_TO_EMAIL && { ReplyToAddresses: REPLY_TO_EMAIL }),
       Destination: {
          ToAddresses: to,
          CcAddresses: ccList.length ? ccList : undefined,

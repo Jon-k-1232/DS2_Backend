@@ -23,9 +23,9 @@ Token verification accepts HS256 only. User lookup and role lookup both require 
 
 ## 3. API reference
 
-Common transport errors: HTTP 401/403 above; HTTP 429 for the general 300/minute limiter unless test/disabled; malformed JSON HTTP 400 and over-1-MB JSON HTTP 413. Uncaught errors use `err.status || 500`, production `{message:'Server error'}`, nonproduction `{message,error}` (`src/app.js:70`, `src/app.js:94`, `src/app.js:100`, `src/app.js:178`). **E500** means HTTP 200, `{message,status:500}`. Job mutation handlers convert **all** caught errors, including ledger errors with intended 400/404/409 statuses, into E500 (`src/endpoints/job/job-router.js:78`, `src/endpoints/job/job-router.js:191`, `src/endpoints/job/job-router.js:231`).
+Common transport errors: HTTP 401/403 above; HTTP 429 for the general 300/minute limiter unless test/disabled; malformed JSON HTTP 400 and over-1-MB JSON HTTP 413. Uncaught errors use `err.status || 500`, production `{message:'Server error'}`, nonproduction `{message,error}` (`src/app.js:70`, `src/app.js:94`, `src/app.js:100`, `src/app.js:178`). **E500** means HTTP 200, `{message,status:500}`. Invalid job billability input returns HTTP 400. Other caught job mutation errors, including ledger errors with intended 400/404/409 statuses, use E500 (`src/endpoints/job/job-router.js:78`, `src/endpoints/job/job-router.js:191`, `src/endpoints/job/job-router.js:231`).
 
-All path parameters below are required. The register and client lookup support bounded paging, search, sorting and business filters, described in [H9 bounded job reads](#h9-bounded-job-reads). Mutation fields remain unchanged.
+All path parameters below are required. The register and client lookup support bounded paging, search, sorting and business filters, described in [H9 bounded job reads](#h9-bounded-job-reads).
 
 ### Create
 
@@ -72,9 +72,19 @@ Envelope **J**: `{accountJobsList:{activeJobData:{activeJobs,pagination,partial:
 | `agreedJobAmount`, `currentJobTotal` | Optional `Number(value) \|\| 0`; zero/omitted/NaN becomes zero. Both stored numeric(10,2). Client can set `currentJobTotal` directly in job CRUD. |
 | `jobStatus` | Optional `Number(value) \|\| null`, numeric(10,2). Zero becomes null; no enum. |
 | `isJobComplete`, `isQuote` | Optional `Boolean(value) \|\| false`; omitted false, string `'false'` true. |
+| `isBillable` | Optional JSON boolean. Creation defaults to true. On update, omission preserves the family setting. |
+| `reason` | Required when an update flips `isBillable`. Supply 3–500 trimmed characters. Creating a non-billable job accepts a reason and otherwise records “Created as a non-billable job.” |
 | `note`, `notes` | Optional notes; `note ?? notes ?? null`, with `note` taking precedence even if empty. |
 
 Mapping and limits: `src/endpoints/job/jobObjects.js:1`, `src/endpoints/job/jobObjects.js:18`, `src/endpoints/job/job-router.js:65`, `src/endpoints/job/job-router.js:146`, `migrations/schema-snapshot-2026-09-22.sql:545`. Strings are recursively XSS-filtered; there is no separate field-schema validator (`src/utils/sanitizeFields.js:8`). This PUT maps the supplied form rather than safely patching arbitrary subsets: omitted numeric/boolean fields may reset values (`src/endpoints/job/jobObjects.js:18`).
+
+### Per-job billability
+
+Job list, detail and saved rows expose `is_billable`. A change applies to the root and every version, including versions of a shared job posted under another business. New versions copy the flag. The existing customer ledger lock serializes edits with postings, and Audit Record captures the actor, reason and before/after values.
+
+Saving an edit to an existing unbilled Time or Charge line re-applies the billability rules. If the job has since become non-billable, the save makes the line non-billable unless an admin supplies a valid override reason.
+
+When an update changes the flag to false, `changed.jobs[0].unbilledBillableLineCount` counts the family’s existing billable transactions with no invoice across all businesses. Single-job detail also returns the current count on `activeJobData.activeJobs[0]`. An admin can preview the existing re-check before deciding whether to change those lines. The re-check covers its selected business or account, so the preview may also contain lines from other jobs. See [billing review](../invoicing/billing-review.md#per-job-billability).
 
 ## 4. Data model
 

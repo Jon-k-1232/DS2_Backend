@@ -55,6 +55,46 @@ const buildClientRatesCsvLines = (clients, years) => {
    return lines;
 };
 
+// Measure columns shared by every effort section: [header, response field].
+const EFFORT_COLUMNS = [
+   ['Hours', 'hours'],
+   ['Billable Hours', 'billable_hours'],
+   ['Non-Billable Hours', 'nonbillable_hours'],
+   ['Unposted Hours', 'unposted_hours'],
+   ['Share of Total Hours %', 'share_of_hours_pct'],
+   ['Labor Cost', 'labor_cost'],
+   ['Known Labor Cost', 'known_labor_cost'],
+   ['Cost Basis', 'cost_status'],
+   ['Estimated Cost Rows', 'estimated_cost_count'],
+   ['Estimated Labor Amount', 'estimated_labor_cost'],
+   ['Unknown Cost Rows', 'unknown_cost_count'],
+   ['Standard Value With Unknown Cost', 'unknown_cost_standard_value'],
+   ['Standard Work Value', 'standard_work_value'],
+   ['Entries', 'entries']
+];
+
+const buildEffortCsvLines = effort => {
+   const lines = [];
+   // identity: [header, response field] pairs naming the row, before the measures.
+   const section = (title, identity, rows) => {
+      const columns = [...identity, ...EFFORT_COLUMNS];
+      lines.push('', csvRow([title]), csvRow(columns.map(([header]) => header)));
+      rows.forEach(r => lines.push(csvRow(columns.map(([, field]) => r[field]))));
+   };
+   const workType = [['Work Type', 'work_type']];
+   const client = [['Customer ID', 'customer_id'], ['Customer', 'customer']];
+   section('Effort Summary (all tracked time)', [], [effort.summary]);
+   section('Effort by Work Type', workType, effort.byWorkType);
+   section('Effort by Staff', [['Staff ID', 'user_id'], ['Staff', 'staff'], ['Active Staff', 'is_active']], effort.byStaff);
+   section('Effort by Client', client, effort.byClient);
+   section('Effort by Month', [['Year', 'year'], ['Month', 'month']], effort.byMonth);
+   section('Top Clients by Hours', client, effort.topClientsByHours);
+   section('Top Work Types by Cost', workType, effort.topWorkTypesByCost);
+   lines.push('');
+   Object.entries(effort.definitions).forEach(entry => lines.push(csvRow(entry)));
+   return lines;
+};
+
 const buildTimeAllocationCsvLines = data => {
    const lines = [];
    lines.push(csvRow([`Time Allocation ${data.year}`]));
@@ -78,6 +118,7 @@ const buildTimeAllocationCsvLines = data => {
    lines.push(csvRow(['Raw Tracker By Category (includes held/unprocessed entries)']));
    lines.push(csvRow(['Category', 'Hours', 'Entries']));
    data.trackerByCategory.forEach(r => lines.push(csvRow([r.category, r.hours, r.entries])));
+   lines.push(...buildEffortCsvLines(data.effort));
    return lines;
 };
 

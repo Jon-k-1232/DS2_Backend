@@ -1,3 +1,4 @@
+const { businessIncrement } = require('../billingRules/billingRules-service');
 const express = require('express');
 const { clientSafeMessage } = require('../../utils/clientError');
 const { enforceAccountId, enforceSelfOrPrivileged, PRIVILEGED_ROLES } = require('../auth/account-scope');
@@ -25,7 +26,7 @@ const { kickOffAutoIngestForEntryIds, _isAccountAllowed: _isAutoIngestAllowed } 
 const timesheetsServiceLocal = require('./timesheets-service');
 const { isInternalCustomer } = require('./internal-customers');
 const { isNonWorkEntry } = require('../../timeTrackerValidation/nonWorkEntries');
-const { _computeTimeAmounts } = require('./auto-ingest-orchestrator');
+const { computeTimeAmounts } = require('../../utils/timeAmounts');
 
 // Firm-wide reads (every employee's pending entries / counts) and the two
 // billing-affecting actions (moveToTransactions, deleteTimesheetEntry) are
@@ -357,15 +358,9 @@ timesheetsRouter.route('/moveToTransactions/:accountID/:userID').post(
                throw badTenancy;
             }
 
-            // A Time row's quantity/total are ALWAYS recomputed server-side
-            // from the STORED minutes (a reviewer's explicit minute override
-            // wins if sent) and the account-scoped employee's rate (a
-            // reviewer's explicit rate override wins if sent) — never taken
-            // from the request's quantity/unitCost/totalTransaction, which
-            // let a client persist stale hundredth-hour pricing (or a
-            // sub-cent rate) even after the AI/held-apply paths were fixed to
-            // price in 6-minute increments. 'Charge' rows are flat amounts,
-            // not time-derived, and are unaffected.
+            mergedForCreate.entityId=await require('../billingEntities/tracker-entity').resolve(trx,accountIdNumber,claimed[0]);
+            if(sanitizedEntry.entityId && Number(sanitizedEntry.entityId)!==mergedForCreate.entityId)throw Object.assign(new Error('This tracker entry belongs to another business. Resolve its assignment first.'),{status:409});
+            // Server-side time pricing uses the claimed tracker and its resolved business.
             if (newTransaction.transaction_type === 'Time') {
                const minutes = Number(sanitizedEntry.minutes ?? claimed[0].duration);
                const rawRate = sanitizedEntry.unitCost ?? employeeRecord.billing_rate;
@@ -375,7 +370,8 @@ timesheetsRouter.route('/moveToTransactions/:accountID/:userID').post(
                   invalidTime.status = 400;
                   throw invalidTime;
                }
-               Object.assign(mergedForCreate, _computeTimeAmounts(minutes, rawRate), { minutes });
+               const increment = await businessIncrement(trx, accountIdNumber, mergedForCreate.entityId);
+               Object.assign(mergedForCreate, computeTimeAmounts(minutes, rawRate, increment), { minutes });
             }
 
             // Non-work time (vacation / PTO / holiday / sick / lunch / personal /
@@ -387,8 +383,6 @@ timesheetsRouter.route('/moveToTransactions/:accountID/:userID').post(
                mergedForCreate.isTransactionBillable = false;
             }
             await require('./review-work-provenance')(trx, accountIdNumber, timesheetEntryID, { employeeId: newTransaction.logged_for_user_id, minutes: mergedForCreate.minutes, costChangeReason: sanitizedEntry.costChangeReason });
-            mergedForCreate.entityId=await require('../billingEntities/tracker-entity').resolve(trx,accountIdNumber,claimed[0]);
-            if(sanitizedEntry.entityId && Number(sanitizedEntry.entityId)!==mergedForCreate.entityId)throw Object.assign(new Error('This tracker entry belongs to another business. Resolve its assignment first.'),{status:409});
             const row = await addNewTransaction(trx, mergedForCreate);
             await timesheetSuggestionsService.updateSuggestion(trx, timesheetEntryID, { status: 'applied' });
             return row.billableBlockedBy;

@@ -7,4 +7,7 @@ const crypto=require('crypto');
 const canonical=value=>Array.isArray(value)?value.map(canonical).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))):value && typeof value==='object' && !(value instanceof Date)?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
 const bytes=value=>JSON.stringify(canonical(value));
 const digest=value=>crypto.createHash('sha256').update(bytes(value)).digest('hex');
-module.exports={canonical,bytes,digest};
+// Time Allocation gained an additive `effort` block after the original readers
+// were frozen. Drop only that key; every earlier field still compares exactly.
+const withoutEffort=report=>{if(!report?.effort)return report;const {effort,...original}=report;return original;};
+module.exports={canonical,bytes,digest,withoutEffort};

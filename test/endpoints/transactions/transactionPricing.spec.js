@@ -14,6 +14,6 @@ it('F11 accepts decimal-hour direct Time entries with absent duration', () => {
 
 it('F11 still requires Time quantity to match supplied duration rounded up to six minutes', () => {
    const fields = { transactionType: 'Time', quantity: 0.25, unitCost: 75, totalTransaction: 18.75, minutes: 15 };
-   expect(() => validateTransactionPrice(fields)).to.throw('Time quantity must match the duration rounded up to six-minute increments.');
+   expect(() => validateTransactionPrice(fields)).to.throw('Time quantity must match the duration rounded up to 6-minute increments.');
    expect(validateTransactionPrice({ ...fields, quantity: 0.3, totalTransaction: 22.5 }).totalTransaction).to.equal(22.5);
 });

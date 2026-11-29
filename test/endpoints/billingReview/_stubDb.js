@@ -95,10 +95,14 @@ const buildStubDb = (tables = {}, rawQuery) => {
          }
          return { [RAW]: true, sql: String(sql), bindings };
       };
-   const resolveRaws = (table, row) => {
+   const resolveRaws = (table, row, current) => {
       const out = { ...row };
       for (const [column, value] of Object.entries(out)) {
          if (!value || value[RAW] !== true) continue;
+         if (column === 'version' && value.sql === 'version + 1') {
+            out.version = current.version + 1;
+            continue;
+         }
          if (!CLOCK_SQL.test(value.sql)) throw new Error(`stubDb: unsupported raw value for ${table}.${column}: ${value.sql}`);
          calls.raws.push({ table, column, sql: value.sql });
          out[column] = tick();
@@ -242,8 +246,7 @@ const buildStubDb = (tables = {}, rawQuery) => {
          const run = () => {
             if (hits) return hits;
             hits = (store[table] || []).filter(r => b._test(r));
-            const resolved = hits.length ? resolveRaws(table, patch) : patch;
-            hits.forEach(h => Object.assign(h, resolved));
+            hits.forEach(h => Object.assign(h, resolveRaws(table, patch, h)));
             return hits;
          };
          return {
@@ -296,6 +299,7 @@ const buildStubDb = (tables = {}, rawQuery) => {
    };
 
    const topLevel = handle => {
+      handle.fn = { now: () => raw('now()') };
       handle.select = (...cols) => ({ from: name => makeBuilder(name).select(...cols) });
       handle.insert = data => ({ into: name => makeBuilder(name).insert(data) });
       return handle;

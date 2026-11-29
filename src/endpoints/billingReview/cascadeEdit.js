@@ -171,7 +171,7 @@ const _sameValue = (field, a, b) => {
    }
    const na = Number(a);
    const nb = Number(b);
-   if (Number.isFinite(na) && Number.isFinite(nb)) return kind === 'amount' ? round2(na) === round2(nb) : na === nb;
+   if (Number.isFinite(na) && Number.isFinite(nb)) return kind === 'amount' && field !== 'quantity' ? round2(na) === round2(nb) : na === nb;
    return String(a) === String(b);
 };
 
@@ -186,7 +186,7 @@ const _diffFields = (original, next) => {
 };
 
 // Validate + canonicalise the requested values (throws invalid_field_value).
-const _normalizeUpdates = filtered => {
+const _normalizeUpdates = (filtered, stored) => {
    const out = {};
    for (const [field, raw] of Object.entries(filtered)) {
       const label = FIELD_LABELS[field] || field;
@@ -216,7 +216,11 @@ const _normalizeUpdates = filtered => {
             if (_isBlank(raw)) throw _invalid(field, `${label} is required.`);
             const n = Number(raw);
             if (!Number.isFinite(n) || n < 0 || n > MAX_AMOUNT) throw _invalid(field, `${label} must be a number between 0 and ${MAX_AMOUNT}.`);
-            out[field] = round2(n);
+            if (field === 'quantity' && stored?.transaction_type?.toLowerCase() === 'time') {
+               out[field] = Math.round((n + Number.EPSILON) * 10000) / 10000;
+            } else {
+               out[field] = field === 'quantity' && n === Number(stored?.quantity) ? n : round2(n);
+            }
             break;
          }
          case 'boolean': {
@@ -821,7 +825,7 @@ const applyTransactionEdit = async ({ db, accountId, transactionId, updates = {}
    const safeUpdates = updates && typeof updates === 'object' && !Array.isArray(updates) ? updates : {};
    if ('retainer_id' in safeUpdates) throw _err(ERRORS.RETAINER_NOT_EDITABLE_HERE, MESSAGES.RETAINER_FIELD);
 
-   const requested = _normalizeUpdates(_filterToEditable(safeUpdates));
+   const requested = _normalizeUpdates(_filterToEditable(safeUpdates), preview);
    if (!_planEdit(preview, requested, confirmCustomerChange)) {
       return { updatedTransaction: preview, sideEffects: [], diff: {} };
    }

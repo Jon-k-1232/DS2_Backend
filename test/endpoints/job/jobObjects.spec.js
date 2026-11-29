@@ -39,3 +39,15 @@ describe('jobObjects notes field fallback', () => {
       });
    });
 });
+
+describe('job create and update billability', () => {
+   for (const restore of [restoreDataTypesJobTableOnCreate, restoreDataTypesJobTableOnUpdate]) {
+      it(restore.name + ' accepts booleans and omits an unspecified setting', () => {
+         expect(restore(basePayload())).not.to.have.property('is_billable');
+         for (const flag of [false, true]) expect(restore(basePayload({ isBillable: flag })).is_billable).to.equal(flag);
+         for (const flag of [null, 0, 1, 'false', 'true', {}]) {
+            expect(() => restore(basePayload({ isBillable: flag }))).to.throw('isBillable must be a boolean.');
+         }
+      });
+   }
+});

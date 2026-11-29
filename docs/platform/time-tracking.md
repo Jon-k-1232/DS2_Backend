@@ -243,7 +243,7 @@ F7 regression: `test/endpoints/timeTracking/template-versions.spec.js` freezes t
 
 ## Owner run 3
 
-Upload duration parsing retains whole raw minutes (explicit hours convert to nearest minute); automatic ingestion and manual/held apply bill up to six minutes using the shared helper. No quarter-hour billing path was found. The full inventory and boundary oracle are in the owner decision record. See the [owner decisions](../decisions/2026-09-24-owner-decisions.md) and [combined scenario](../scenarios/16-owner-combined.md).
+Upload duration parsing retains whole raw minutes (explicit hours convert to nearest minute); automatic ingestion and manual/held apply round each line up using its billing business’s increment. The Run 3 six-minute policy is the default. See [current pricing and examples](timesheets-and-ingestion.md#business-time-increments-and-retainer-funding). The full inventory and boundary oracle are in the owner decision record. See the [owner decisions](../decisions/2026-09-24-owner-decisions.md) and [combined scenario](../scenarios/16-owner-combined.md).
 
 
 ## Owner decision 6 — hard Audit Record

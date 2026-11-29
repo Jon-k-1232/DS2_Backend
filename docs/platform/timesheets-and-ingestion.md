@@ -4,7 +4,7 @@
 
 ## Owner decision update — 2026-09-25
 
-Imported/approved/reprocessed transactions meet the same SQL sent-record guard as manual routes. A write attempting to edit/delete/relink frozen work raises P0409 and rolls back the transaction; user-facing route errors normalize to HTTP 409 with the invoice number. New unstamped work still ingests normally. Existing six-minute ingestion rounding remains unchanged. [Sent contract](../invoicing/invoices.md).
+Imported/approved/reprocessed transactions meet the same SQL sent-record guard as manual routes. A write attempting to edit/delete/relink frozen work raises P0409 and rolls back the transaction; user-facing route errors normalize to HTTP 409 with the invoice number. New unstamped work still ingests normally. Six minutes is the default billing increment. [Sent contract](../invoicing/invoices.md).
 
 
 Source review: 2026-09-24. Citations are backend-relative unless prefixed `../DS2_Frontend/`. Tests were read, not run. Workbook validation, duplicate detection and original-file ownership are in [time-tracking.md](time-tracking.md).
@@ -192,15 +192,13 @@ Within those candidates, the picker checks monthly/payroll/bookkeeping work, an 
 
 Internal customers are configured positive IDs plus exact canonical matches to account name or an established tracker entity used by at least two distinct employees by default. Entity evidence includes nondeleted entries, not only pending entries; one employee's typo is insufficient. Internal/non-work time retains hours and amount but is never billable. Other auto billability: strong administrative/payment-processing note patterns make false unless client-work overrides apply; historical GWD sample ≥5 with nonbillable fraction ≥0.70 means false, ≤0.30 means true; otherwise default true. Sources: `src/endpoints/timesheets/internal-customers.js:37`, `src/endpoints/timesheets/internal-customers.js:75`, `src/endpoints/timesheets/auto-ingest-orchestrator.js:493`, `src/endpoints/timesheets/auto-ingest-orchestrator.js:521`, `src/ai_integrations/customerHistoricalPatterns.js:164`.
 
-### Six-minute pricing and retainer funding
+### Business time increments and retainer funding
 
-1. Convert minutes to billed tenths of an hour: increments=ceil(minutes/6).
-2. Represent hours in hundredths: quantityHundredths=increments×10.
-3. Convert hourly rate to cents: rateCents=round(Number(rate)×100).
-4. Compute total cents: round(quantityHundredths×rateCents/100).
-5. Store quantity=quantityHundredths/100, cost_per_unit=rateCents/100, total_transaction=totalCents/100.
+Each business chooses 1, 5, 6, 10 or 15 minutes per increment. The default is 6. Manual entry, tracker posting and held review round each line up independently. For increment `i`, billed hours are `round(ceil(minutes / i) * i / 60, 4)`. Multiply those stored hours by the hourly rate in cents and round once to the nearest cent. Raw duration remains available for labor cost and actual-time reports.
 
-For 20 minutes at $150/hour: ceil(20/6)=4, quantity=0.4, total=$60. For 68 minutes at $137.50: 12 increments, 1.2 hours, $165. This rounds **up**, not to nearest six minutes. Auto conversion uses Number(rate || 0): a falsy rate becomes zero, but a truthy nonnumeric string becomes NaN; manual routes apply the stricter rate validators above. Source: `src/endpoints/timesheets/auto-ingest-orchestrator.js:541`.
+Seven minutes at $137.50/hour bills as 0.2 hours ($27.50) for a six-minute business, or 0.1667 hours ($22.92) for a five-minute business. A tracker uses its assigned ledger business or a unique active name/alias match. New work with an unresolved business stays in review. Group estimates use the same rounding. Captured standard values use the captured hourly rate.
+
+Changing the setting applies to subsequent posting or repricing. Existing quantities, captured values and issued statement amounts remain stored. See [business settings](billing-entities.md#billing-increment) and [transaction pricing](../work/transactions.md).
 
 Manual create with selected retainer draws only for billable positive amount. Available credit=max(0,−latest.current_amount), rounded cents; chain must belong to account/customer, be active and cover the entire amount. A $500 credit stored −500 and $60 work creates a −440 remaining snapshot and a −60 customer payment with `[retainer_draw:<snapshot ID>]`; the positive $60 work remains. Job family totals are recomputed by shared ledger code. Sources: `src/endpoints/transactions/sharedTransactionFunctions.js:131`, `src/endpoints/transactions/sharedTransactionFunctions.js:200`, `src/endpoints/transactions/sharedTransactionFunctions.js:461`.
 
@@ -258,7 +256,7 @@ H2's legacy amendment releases pre-cutover work to the default opening scope. Hi
 
 ## H5 — preserve first-recorded labor evidence
 
-Migration045 installs cost/standard-value/actual-minute capture on source trackers and work. Validated uploads supply the actual owner as `matched_user_id` before insertion, so a manager uploader or duplicate employee display name cannot select the wrong labor rate. Held and nonbillable rows capture cost at entry; later approval copies that source rate and actual minutes rather than the current staff rate. Billing remains six-minute round-up; labor uses actual minutes. Unknown cost remains explicitly unknown, and historical rows use a migration-time estimated sidecar without source rewrites.
+Migration045 installs cost/standard-value/actual-minute capture on source trackers and work. Validated uploads supply the actual owner as `matched_user_id` before insertion, so a manager uploader or duplicate employee display name cannot select the wrong labor rate. Held and nonbillable rows capture cost at entry; later approval copies that source rate and actual minutes rather than the current staff rate. Billing uses the business increment and labor uses actual minutes. Unknown cost remains explicitly unknown, and historical rows use a migration-time estimated sidecar without source rewrites.
 
 Posting persists unique `source_timesheet_entry_id`. Source tenancy, employee, customer and effective/unique exact-alias business are checked inside the transaction; duplicates/conflicts refuse atomically. Reporting deduplicates posted/source copies and uses historical tracker worked-for attribution separately from the billed-by business. See [analytics](../invoicing/analytics.md) and [H5 oracle](../scenarios/H5-honest-analytics.md).
 

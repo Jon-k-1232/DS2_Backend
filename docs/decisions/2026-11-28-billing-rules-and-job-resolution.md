@@ -39,6 +39,7 @@
 `resolveRuleBillability(db, { accountId, entityId, workDescriptionId, customerJobId })` returns `{ billable: boolean, reasons: [{ kind, id, label }] }`.
 
 A line is **not billable** when any of these holds for business `entityId`:
+- the selected client job has `customer_jobs.is_billable = false` (migration 060). This applies across the job family in every business, including businesses with no type rules. The reason is `Job: <job description> is not billable`;
 - a `work_description` rule says false;
 - a rule says false for the line's job type;
 - a rule says false for the job type's category;
@@ -57,7 +58,7 @@ Other policy stays as it is:
 In `sharedTransactionFunctions.applyBillabilityPolicy`, which every create, update and cascade-edit path already calls. The rule check runs after the customer and internal checks.
 
 - **Business:** the line's business is `scope.current()` (entity context), falling back to `fields.billing_entity_id`.
-- **Forced non-billable:** if billable was requested but the rules say no, store `is_transaction_billable = false`. Return `billableBlockedBy` (the reasons) so callers can tell the user. Ingest records the reason in the row's `ai_payload` / suggestion.
+- **Forced non-billable:** if billable was requested but the rules say no, store `is_transaction_billable = false`. Return `billableBlockedBy` (the reasons) so callers can tell the user. Ingest returns the reason on the posting result and stores its kind and ID on the tracker row’s `ai_payload.billableBlockedBy`.
 - **Override:** a reviewer can bill one line anyway by sending `billableOverrideReason` (a non-empty string, at most 500 characters).
   - Allowed for Admin and Super Admin only (`isAdmin(req.user)`); anyone else gets 403 "Only an admin can bill a non-billable work type."
   - The reason goes into the audit event via `set_config('app.audit_reason', …, true)` inside the same transaction.
@@ -72,7 +73,7 @@ Router `src/endpoints/billingRules/billingRules-router.js`, mounted at `/billing
   - Body `{ entityId, subjectKind, subjectId, isBillable: true|false|null, reason }`. `null` deletes the rule.
   - Returns only the changed row.
 - `PUT /billing-rules/entity/:accountID/:userID` (Admin)
-  - Body `{ entityId, billUnlistedWork, reason }`.
+  - Body includes `entityId`, `reason` and at least one of `billUnlistedWork`, `defaultJobTypeId` or `billingIncrementMinutes`. Admin settings reads return `billing_increment_minutes` for the selected business and in the business list. See [allowed increments and examples](../platform/billing-entities.md#billing-increment).
 - `PUT /billing-rules/category/:accountID/:userID` (Admin)
   - Body `{ categoryId, billingEntityId: int|null, reason }`.
 - **Validation:** ids must be integers in this account; `reason` is required, 3–500 characters. Errors are 400, 403, 404 or 409 with `{ status, message }`. Nothing is written on any error.
@@ -89,6 +90,7 @@ Router `src/endpoints/billingRules/billingRules-router.js`, mounted at `/billing
   - **Non-billable work types (default business):** types people billed less than 50% of the time before the current calendar year, with at least 5 samples. The firm's own clients (`loadInternalCustomerIds`) are excluded from the counts.
   - **Non-billable job types and work types by keyword**, for every business: PTO, sick, vacation, holiday, lunch, personal appointment, office staff meeting, staff meeting, training, professional development, time sheet, time tracker, post office, office supplies, computer maintenance.
 - **Output:** a CSV of every proposal (kind, id, label, business, proposed value, evidence). Re-running it is a no-op.
+- **One rule later:** `scripts/billing-rules/set-billability-rule.js --account <id> --business "<exact name>" --kind work_description|job_type|job_category --subject "<exact label>" --billable true|false|clear --reason "…" --out <file>` sets or clears one rule through the same service call as `PUT /billing-rules`, so the audit records the actor and reason. It previews by default; `--apply --actor <Admin id>` writes, and production also needs `--i-am-applying-to-production`. The report gives the rule before and after, and the effective value for a new line of that type before and after.
 
 ## 2. Job resolution (tracker ingest)
 

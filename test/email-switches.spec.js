@@ -24,11 +24,11 @@ const fresh = (relative, stubs = {}) => {
 };
 
 describe('H0 email and scheduled automation switches', () => {
-   const keys = ['NODE_ENV', 'SEND_REAL_EMAIL', 'RUN_SCHEDULED_AUTOMATIONS', 'EMAIL_OUTBOX_DIR'];
+   const keys = ['NODE_ENV', 'SEND_REAL_EMAIL', 'RUN_SCHEDULED_AUTOMATIONS', 'EMAIL_OUTBOX_DIR', 'REPLY_TO_EMAIL'];
    let savedEnv, savedConsole, logs, warnings, temporaryDirectory, constructed, commands, sender, sesError;
    const suppressed = () => logs.filter(line => line.startsWith('{')).map(line => JSON.parse(line)).filter(row => row.event === 'email_suppressed');
    const makeSender = (from = 'sender@example.invalid') => fresh('src/utils/email/sendEmail.js', {
-      '../../../config': { FROM_EMAIL: from },
+      '../../../config': { FROM_EMAIL: from, REPLY_TO_EMAIL: fresh('config.js').REPLY_TO_EMAIL },
       '@aws-sdk/client-ses': {
          SESClient: class {
             constructor() { constructed += 1; }
@@ -49,6 +49,7 @@ describe('H0 email and scheduled automation switches', () => {
       process.env.SEND_REAL_EMAIL = 'false';
       process.env.RUN_SCHEDULED_AUTOMATIONS = 'false';
       delete process.env.EMAIL_OUTBOX_DIR;
+      delete process.env.REPLY_TO_EMAIL;
       logs = []; warnings = []; commands = []; constructed = 0; sesError = null;
       savedConsole = { log: console.log, warn: console.warn, error: console.error };
       console.log = (...args) => logs.push(args.join(' '));
@@ -102,6 +103,7 @@ describe('H0 email and scheduled automation switches', () => {
       expect(result).to.include({ suppressed: true, MessageId: null, outboxPath: null });
       expect(suppressed()).to.have.length(1);
       expect(suppressed()[0]).to.include({ subject: message.subject, from: null });
+      expect(suppressed()[0]).not.to.have.property('replyTo');
       expect(suppressed()[0].to).to.deep.equal(['a@example.invalid', 'b@example.invalid']);
       expect(suppressed()[0].cc).to.deep.equal(['c@example.invalid']);
       expect(suppressed()[0].bcc).to.deep.equal(['d@example.invalid']);
@@ -124,6 +126,8 @@ describe('H0 email and scheduled automation switches', () => {
    });
 
    it('writes separate private JSON messages concurrently with content and attachment metadata only', async () => {
+      process.env.REPLY_TO_EMAIL = 'shared@example.invalid';
+      sender = makeSender();
       temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'ds2-email-test-'));
       process.env.EMAIL_OUTBOX_DIR = path.join(temporaryDirectory, 'private-outbox');
       const results = await Promise.all(Array.from({ length: 8 }, () => sender.sendEmail({ ...message,
@@ -137,6 +141,7 @@ describe('H0 email and scheduled automation switches', () => {
          expect(fs.statSync(result.outboxPath).mode & 0o777).to.equal(0o600);
          const row = JSON.parse(fs.readFileSync(result.outboxPath, 'utf8'));
          expect(row).to.include({ body: 'Synthetic body', html: '<p>Preview</p>', event: 'email_suppressed' });
+         expect(row.replyTo).to.deep.equal(['shared@example.invalid']);
          expect(row.attachments).to.deep.equal([{ filename: 'test.txt', contentType: 'text/plain' }]);
          expect(row.id).to.equal(result.suppressionId);
       }
@@ -166,10 +171,33 @@ describe('H0 email and scheduled automation switches', () => {
       const result = await sender.sendEmail({ ...message, html: '<p>Body</p>', cc: 'copy@example.invalid', bcc: ['hidden@example.invalid'], attachments: [{ filename: 'unsupported.txt' }] });
       expect(result).to.deep.equal({ MessageId: 'stubbed-message-id' });
       expect(commands[0].Source).to.equal('sender@example.invalid');
+      expect(commands[0]).not.to.have.property('ReplyToAddresses');
       expect(commands[0].Destination).to.deep.equal({ ToAddresses: ['staff@example.invalid'], CcAddresses: ['copy@example.invalid'], BccAddresses: ['hidden@example.invalid'] });
       expect(commands[0].Message).to.deep.equal({ Subject: { Data: 'Synthetic notice', Charset: 'UTF-8' }, Body: { Text: { Data: 'Synthetic body', Charset: 'UTF-8' }, Html: { Data: '<p>Body</p>', Charset: 'UTF-8' } } });
       expect(fs.readdirSync(temporaryDirectory)).to.deep.equal([]);
       expect(warnings.some(line => line.includes('Attachments are not supported'))).to.equal(true);
+   });
+
+   it('sets the configured reply addresses on each SES command and records them during suppression', async () => {
+      process.env.REPLY_TO_EMAIL = ' shared@example.invalid, backup+replies@example.invalid ';
+      sender = makeSender();
+      const expected = ['shared@example.invalid', 'backup+replies@example.invalid'];
+      process.env.SEND_REAL_EMAIL = 'true';
+      await sender.sendEmail(message);
+      await sender.sendEmail({ ...message, attachments: [{ filename: 'unsupported.txt' }] });
+      expect(commands.map(command => command.ReplyToAddresses)).to.deep.equal([expected, expected]);
+      process.env.SEND_REAL_EMAIL = 'false';
+      await sender.sendEmail(message);
+      expect(suppressed()[0].replyTo).to.deep.equal(expected);
+   });
+
+   it('ignores blank REPLY_TO_EMAIL and rejects malformed lists at config load', () => {
+      process.env.REPLY_TO_EMAIL = '  ';
+      expect(fresh('config.js').REPLY_TO_EMAIL).to.equal(undefined);
+      for (const value of ['invalid', 'a@example.invalid, bad', 'a@example.invalid,', 'a@-bad.invalid', 'a@example.invalid\r\nBcc: b@example.invalid']) {
+         process.env.REPLY_TO_EMAIL = value;
+         expect(() => fresh('config.js')).to.throw('Invalid REPLY_TO_EMAIL');
+      }
    });
 
    it('requires FROM_EMAIL only when enabled and propagates enabled SES rejection', async () => {

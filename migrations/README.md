@@ -522,5 +522,9 @@ Apply it by hand after 055 in one transaction (`psql -X -1 -v ON_ERROR_STOP=1 -f
   - a reasoned owner correction recomputes at the new owner's rate;
   - every guard trigger is still enabled.
 
-Inventory: **54 forward files, 002–056 (no 050); next free 057.**
+## 060 — per-job billability
+
+`060.job_billable.sql` adds `customer_jobs.is_billable`, a non-null boolean that defaults to true for existing and new jobs. It exposes the flag in both `billing_scope.customer_jobs` and `billing_reads.customer_jobs`. The existing job audit trigger captures changes to the flag. The migration does not rewrite work lines or issued statements.
+
+There are 58 forward files through 060 (002–060, excluding 050). The billing increment change uses 061. **The next free number is 062.**
 

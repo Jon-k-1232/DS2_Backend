@@ -37,6 +37,22 @@ describe('explainer detectors', () => {
          expect(first.suggestedFix.route).to.match(/^\/invoices\/corrections\?/);
          expect(first.explanation).to.include('Job type: Payroll');
       });
+      it('uses the current job setting only for unbilled lines and keeps other reasons on billed lines', () => {
+         const jobReason = 'Job: Payroll is not billable';
+         const typeReason = 'Job type: Payroll';
+         const lines = [
+            line({ transaction_id: 1, customer_invoice_id: 10, rule_reasons: [jobReason] }),
+            line({ transaction_id: 2, customer_invoice_id: 10, rule_reasons: [jobReason, typeReason] }),
+            line({ transaction_id: 3, rule_reasons: [jobReason] })
+         ];
+         const [issued] = logic.detectBilledNotBillableType(lines);
+         expect(issued.refs).to.deep.equal([{ kind: 'transaction', id: 2 }]);
+         expect(issued.amount).to.equal(100);
+         expect(issued.explanation).to.include(typeReason).and.not.include(jobReason);
+         const [unbilled] = logic.detectUnbilledNotBillableType(lines);
+         expect(unbilled.refs).to.deep.equal([{ kind: 'transaction', id: 3 }]);
+         expect(unbilled.explanation).to.include(jobReason);
+      });
       it('flags an issued line that only its tracker\'s named business refuses', () => {
          const [issue] = logic.detectBilledNotBillableType([
             line({ transaction_id: 6, customer_invoice_id: 10, total_transaction: 75, tracker_reasons: ['Tracker business Other Co: not billable there'] })

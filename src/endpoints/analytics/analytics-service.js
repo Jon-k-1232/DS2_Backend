@@ -1,5 +1,6 @@
 'use strict';
 const model=require('./reporting-model');
+const {buildEffort}=require('./time-effort');
 const {lockCustomerLedger}=require('../payments/ledger-helpers');
 const {billingDateToday}=require('../invoice/billingDate');
 const {round,sum}=model;
@@ -46,7 +47,8 @@ const service={
  async getTimeAllocation(db,accountId,input={},prepared){
   const y=Number(input.year || billingDateToday().slice(0,4));
   const d=await load(db,accountId,{...input,year:y,asOf:input.asOf || `${y}-12-31`},prepared);
-  const work=d.work.filter(w=>selected(d,w) && w.date>=d.options.start && w.date<=d.options.end && w.date<=d.options.asOf);
+  const inPeriod=w=>selected(d,w) && w.date>=d.options.start && w.date<=d.options.end && w.date<=d.options.asOf;
+  const work=d.work.filter(inPeriod);
   const summaryRows=rows=>{const h=sum(rows,w=>w.hours),b=sum(rows.filter(w=>w.is_transaction_billable),w=>w.hours);return {hours:round(h),billable_hours:round(b),nonbillable_hours:round(h-b),work_entered_value:sum(rows,w=>w.standard)/100,entries:rows.length};};
   const events=d.billingEvents.filter(e=>(d.options.entityId==null || e.billing_entity_id===d.options.entityId) && e.date>=d.options.start && e.date<=d.options.end && e.date<=d.options.asOf);
   const descBilled=new Map();
@@ -54,12 +56,17 @@ const service={
   const descriptions=new Map(groups(work,w=>w.work_description));for(const k of descBilled.keys())if(!descriptions.has(k))descriptions.set(k,[]);
   const customerIds=new Set([...work.map(w=>w.customer_id),...events.map(e=>e.customer_id)]);
   const totals=summaryRows(work),billed=sum(events,e=>e.net)/100;
-  return {version:2,definitions:model.DEFINITIONS,year:y,availableYears:[...new Set(d.work.filter(w=>selected(d,w)).map(w=>Number(w.date.slice(0,4))))].filter(n=>n<=Number(billingDateToday().slice(0,4))+1).sort((a,b)=>b-a),
-   summary:{...totals,total_hours:totals.hours,billable_pct:totals.hours>0?round(totals.billable_hours/totals.hours*100):null,billed_amount:billed,held_hours:round(sum(d.held.filter(w=>selected(d,w) && w.date>=d.options.start && w.date<=d.options.end && w.date<=d.options.asOf),w=>w.hours))},
+  const held=d.held.filter(inPeriod);
+  const customerName=customerId=>d.customers.find(c=>c.customer_id===customerId)?.display_name || `Client ${customerId}`;
+  const yearsOf=rows=>[...new Set(rows.filter(w=>selected(d,w)).map(w=>Number(w.date.slice(0,4))))].filter(n=>n<=Number(billingDateToday().slice(0,4))+1).sort((a,b)=>b-a);
+  return {version:2,definitions:model.DEFINITIONS,year:y,availableYears:yearsOf(d.work),
+   summary:{...totals,total_hours:totals.hours,billable_pct:totals.hours>0?round(totals.billable_hours/totals.hours*100):null,billed_amount:billed,held_hours:round(sum(held,w=>w.hours))},
    byWorkDescription:[...descriptions].map(([label,rows])=>({work_description:label,...summaryRows(rows),billed_amount:(descBilled.get(label)||0)/100})).sort((a,b)=>b.hours-a.hours),
-   byCustomer:[...customerIds].map(customerId=>({customer_id:customerId,customer:d.customers.find(c=>c.customer_id===customerId)?.display_name || `Client ${customerId}`,...summaryRows(work.filter(w=>w.customer_id===customerId)),billed_amount:sum(events.filter(e=>e.customer_id===customerId),e=>e.net)/100})).sort((a,b)=>b.hours-a.hours || a.customer_id-b.customer_id).slice(0,20),
+   byCustomer:[...customerIds].map(customerId=>({customer_id:customerId,customer:customerName(customerId),...summaryRows(work.filter(w=>w.customer_id===customerId)),billed_amount:sum(events.filter(e=>e.customer_id===customerId),e=>e.net)/100})).sort((a,b)=>b.hours-a.hours || a.customer_id-b.customer_id).slice(0,20),
    monthly:[...new Set([...work.map(w=>Number(w.date.slice(5,7))),...events.map(e=>Number(e.date.slice(5,7)))])].sort((a,b)=>a-b).map(month=>({month,...summaryRows(work.filter(w=>Number(w.date.slice(5,7))===month)),billed_amount:sum(events.filter(e=>Number(e.date.slice(5,7))===month),e=>e.net)/100})),
-   trackerByCategory:groups(d.trackers.filter(t=>!t.is_deleted && selected(d,t) && !d.options.excludeIds.includes(t.suggested_customer_id) && require('../payments/receipt-values').day(t.date)>=d.options.start && require('../payments/receipt-values').day(t.date)<=d.options.end && require('../payments/receipt-values').day(t.date)<=d.options.asOf),t=>String(t.category||'').trim() || '(uncategorized)').map(([category,rows])=>({category,hours:round(sum(rows,r=>Number(r.duration)/60)),entries:rows.length}))
+   trackerByCategory:groups(d.trackers.filter(t=>!t.is_deleted && selected(d,t) && !d.options.excludeIds.includes(t.suggested_customer_id) && require('../payments/receipt-values').day(t.date)>=d.options.start && require('../payments/receipt-values').day(t.date)<=d.options.end && require('../payments/receipt-values').day(t.date)<=d.options.asOf),t=>String(t.category||'').trim() || '(uncategorized)').map(([category,rows])=>({category,hours:round(sum(rows,r=>Number(r.duration)/60)),entries:rows.length})),
+   // All tracked time, billed or not, with its labor cost.
+   effort:{availableYears:yearsOf([...d.postedEffort,...d.unpostedEffort]),...buildEffort({posted:d.postedEffort.filter(inPeriod),unposted:d.unpostedEffort.filter(inPeriod),customerName})}
   };
  },
  upsertRateAgreement(db,accountId,{customerId,year,agreedRate,notes,userId}){return db.transaction(async trx=>{await lockCustomerLedger(trx,accountId,customerId);return trx.raw(`INSERT INTO customer_rate_agreements(account_id,customer_id,agreement_year,agreed_rate,notes,created_by_user_id) VALUES(?,?,?,?,?,?) ON CONFLICT(account_id,customer_id,agreement_year) DO UPDATE SET agreed_rate=EXCLUDED.agreed_rate,notes=EXCLUDED.notes RETURNING *`,[accountId,customerId,year,agreedRate,notes||null,userId]).then(r=>r.rows[0]);});},
