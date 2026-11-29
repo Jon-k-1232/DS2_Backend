@@ -15,7 +15,7 @@ const cases=[
   ['/quotes/getActiveQuotes/1/1','quotes','getLabeledQuotes',200,500],
   ['/recurringCustomer/getActiveRecurringCustomers/1/1','recurringCustomer','getActiveRecurringCustomers',500],
   ['/user/fetchSingleUser/1/1','user','fetchUser',500],
-  ['/notifications/1/1','notifications','listForUser',500],
+  ['/notifications/1/1','notifications','listForUser',500,500,/^Unable to load notifications\.$/],
   ['/notifications/1/1/unread-count','notifications','unreadCount',500],
   ['/time-tracker-staff/1/1','timeTrackerStaff','listByAccount',500],
   ['/accountsReceivable/aging/1/1','accountsReceivable','getAging',500,500,undefined,'accounts-receivable-service'],
@@ -29,7 +29,7 @@ const cases=[
   ['/analytics/yearEndPacket/1/1','analytics','getClientRates',500,500],
   ['/billing-review/distinct-entities/1/1','billingReview','listDistinctEntities',500],
   ['/billing-review/earliest-unbilled-month/1/1','billingReview','earliestUnbilledMonth',500],
-  ['/billing-review/pending/1/1','billingReview','listPendingHeldEntries',500]
+  ['/billing-review/pending/1/1','billingReview','listPendingHeldEntries',500,500,/^Unable to load billing review data\.$/]
 ];
 describe('Path matrix: database read failures preserve all rows',function(){
   this.timeout(180000);let s;
