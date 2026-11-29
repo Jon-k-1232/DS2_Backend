@@ -496,3 +496,31 @@ Behavior that ships with it:
 - **Audit.** Changes go through the existing `billing_entities` audit capture.
 - **Behavior.** It is NULL everywhere after the migration, so nothing changes until an admin sets a default on Billing businesses.
 
+## 056 — tracker standard value rounds 6-minute units up (2026-11-28)
+
+`056.tracker_standard_value_round_up.sql` fixes the tracker standard value. The firm bills in 6-minute units, rounded **up**. 045 and 046 computed `ceil(NEW.duration/6)` on the integer `duration` column. Integer division ran first, so `ceil` never rounded up: a 5-minute row stored $0.00 instead of $7.50 at $75/h, and a 7-minute row stored $7.50 instead of $15.00. 045 and 046 are already applied in production and are not edited.
+
+Apply it by hand after 055 in one transaction (`psql -X -1 -v ON_ERROR_STOP=1 -f`). It is plain SQL with no BEGIN/COMMIT and is safe to re-run.
+
+- **What it changes.** It replaces `ds2_work_cost_snapshot()` with the 046 body, with two changes to the timesheet standard value. The customer-transaction branch is unchanged.
+  - It uses `ceil(NEW.duration/6.0)`, so 5, 6, 7 and 12 minutes give 1, 1, 2 and 2 units.
+  - It is recomputed only when a billing input changes. 046 recomputed it on every UPDATE. 056 recomputes on INSERT, on a `duration` correction, on a reasoned owner/employee correction (which recaptures the rate), and if the captured `billing_rate_snapshot` differs. Any other UPDATE keeps `OLD.standard_value_snapshot` and ignores a value the caller supplies. Examples: a note edit, or first matching an unknown employee.
+- **No backfill, and no trigger is disabled.** Applying it writes no business row and no audit event.
+- **Existing rows are not corrected.** There is no supported append-only correction path:
+  - **`legacy_work_cost_estimates`:** the 045 tracker estimates were frozen with the truncated value. The table is guarded against UPDATE, DELETE and TRUNCATE (`ds2_audit_immutable`, 045/026) and allows one row per record (`UNIQUE(account_id,table_name,record_id)`), so a corrected row cannot be appended either. Those estimates stay understated by up to one unit per row. Correcting them would need a separately reviewed append-only correction sidecar, and readers (`reporting-model.js`) would have to prefer it. That is out of scope here.
+  - **`timesheet_entries.standard_value_snapshot`:** rows written between 045 and 056 keep their stored value. A bulk UPDATE is not an append-only correction. It would also write one audit event per tracker row, which the H2 amendment planner reads as resumed financial decisions (see 051). Disabling `ds2_work_cost_snapshot` to avoid that is not allowed.
+- **New rows only. Historical values survive ordinary edits.** A tracker row written before 056 keeps its stored, truncated value through edits that change no billing input, such as a note change. Only a legitimate billing-input correction applies the rounded-up rule to it: a reviewer `duration` correction (at the row's captured rate) or a reasoned owner correction (at the newly captured rate). Each one goes through the normal audited UPDATE. Pre-045 rows have a NULL rate snapshot, so a recompute still gives NULL and reports keep using their estimate.
+- **Tests.** `test/scripts/migration-056.spec.js` builds through 044 and writes a 5-minute tracker. It then applies 045–055 in order, so 045 freezes a `legacy_work_cost_estimates` row for that tracker. Next it writes a 5-minute and a 7-minute row under the 046 function. It records the function definition and a baseline of tracker rows, estimates and audit events, then applies 056 once with `psql -X -1` in setup, so every case runs against 056. It checks:
+  - the pre-056 rows show the defect: a non-null $0.00 and $7.50;
+  - 045 froze a non-null $0.00 estimate for the pre-045 tracker, and that estimate is unchanged after each application of 056;
+  - it is plain SQL, and a second application is idempotent;
+  - neither application changes a row, estimate or audit event;
+  - 5, 6, 7 and 12 minutes give 1, 1, 2 and 2 units;
+  - a duration correction recomputes the value at the captured rate;
+  - a note edit on the pre-056 5-minute row keeps the exact stored `0.00` (not NULL), even with a supplied value, and writes one valid audit event;
+  - a duration correction on the pre-056 7-minute row gives 2 units;
+  - a reasoned owner correction recomputes at the new owner's rate;
+  - every guard trigger is still enabled.
+
+Inventory: **54 forward files, 002–056 (no 050); next free 057.**
+
