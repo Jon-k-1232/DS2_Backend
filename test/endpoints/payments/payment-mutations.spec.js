@@ -106,6 +106,58 @@ describe('legacy payment mutations', () => {
       });
    }
 
+   it('restores each allocation on its NSF date and keeps that history through a note edit', async () => {
+      const base = { account_id: 1, customer_id: 2, billing_entity_id: 6 };
+      const original = { ...payment, ...base, note: null };
+      const reversal = { ...original, payment_id: 8, payment_amount: 500, payment_date: '2026-11-10', note: '[reversal of payment #3] NSF' };
+      const stored = fixture(original, []);
+      stored._store.customer_payments.push(reversal);
+      stored._store.ar_derivations = [base];
+      const first = { ...base, application_id: 1, obligation_id: 1, amount: '300.00', direction: 1,
+         source_kind: 'legacy_payment', compatibility_payment_id: original.payment_id, effective_date: original.payment_date };
+      const previousNSF = { ...first, application_id: 2, reversal_of: 1, direction: -1, source_kind: 'reversal',
+         compatibility_payment_id: null, effective_date: '2026-11-04', reason: 'Legacy payment reversal #7' };
+      const apps = stored._store.ar_applications = [
+         first, previousNSF, { ...first, application_id: 3, effective_date: previousNSF.effective_date },
+         { ...first, application_id: 4, obligation_id: 2, amount: '200.00', effective_date: '2026-11-12' },
+         { ...previousNSF, application_id: 5, reversal_of: 3, reason: 'Legacy payment reversal #8', effective_date: reversal.payment_date },
+         { ...previousNSF, application_id: 6, reversal_of: 4, obligation_id: 2, amount: '200.00', reason: 'Legacy payment reversal #8', effective_date: '2026-11-12' }
+      ];
+
+      // The shared fake has no correlated NOT EXISTS or self-join.
+      const db = Object.assign(table => {
+         const query = stored(table);
+         if (table === 'ar_applications') query.whereNotExists = () => query.whereIn('application_id',
+            apps.filter(a => !apps.some(r => r.reversal_of === a.application_id)).map(a => a.application_id));
+         if (table === 'ar_applications as r') query.join = () => ({
+            where(filters) {
+               const rows = apps.filter(r => r.reversal_of).flatMap(r => {
+                  const a = apps.find(app => app.application_id === r.reversal_of);
+                  const matches = Object.entries(filters).every(([key, value]) => {
+                     const [alias, col] = key.split('.');
+                     return (alias === 'a' ? a : r)[col] === value;
+                  });
+                  return matches ? [{ ...r, original_kind: a.source_kind }] : [];
+               });
+               return { select: () => rows };
+            }
+         });
+         return query;
+      }, stored, { client: {} });
+
+      await deletePaymentCore(db, { accountId: 1, paymentId: reversal.payment_id, allowReversal: true });
+      const restored = apps.slice(6);
+      assert.deepEqual(restored.map(a => [a.obligation_id, a.source_key, a.amount, a.effective_date, a.compatibility_payment_id]), [
+         [1, 'restore/5', '300.00', '2026-11-10', original.payment_id], [2, 'restore/6', '200.00', '2026-11-12', original.payment_id]
+      ]);
+      const applied = day => apps.filter(a => a.effective_date <= day)
+         .reduce((sum, a) => sum + Number(a.amount) * (a.direction ?? 1), 0);
+      assert.deepEqual(['2026-11-01', '2026-11-09', '2026-11-10', '2026-11-12'].map(applied), [300, 300, 300, 500]);
+      await update(db, { note: 'updated reference', transactionDate: original.payment_date });
+      assert.equal(apps.length, 8);
+      assert.equal(stored._store.customer_payments[0].payment_date, original.payment_date);
+   });
+
    it('still deletes an ordinary unbilled payment without adjustment authority', async () => {
       const db = fixture({ ...payment, customer_invoice_id: null, note: null });
       await deletePaymentCore(db, { accountId: 1, paymentId: 3 });

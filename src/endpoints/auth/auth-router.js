@@ -6,19 +6,6 @@ const asyncHandler = require('../../utils/asyncHandler');
 const authentication = express.Router();
 const jsonParser = express.json();
 
-const getClientIP = req => {
-   const forwardedFor = req.headers['x-forwarded-for'];
-
-   if (forwardedFor) {
-      const ips = forwardedFor.split(',').map(ip => ip.trim());
-      const internalIP = ips.find(ip => ip.startsWith('192.168.') || ip.startsWith('172.31.'));
-      if (internalIP) return internalIP;
-      if (ips.length > 0 && ips[0]) return ips[0];
-   }
-
-   return req.ip || 'unknown';
-};
-
 // Google OAuth login - accepts a Google ID token, verifies it, returns DS2 JWT + user info
 authentication.post(
    '/google',
@@ -26,7 +13,7 @@ authentication.post(
    asyncHandler(async (req, res) => {
       const db = req.app.get('db');
       const { credential } = req.body;
-      const login_ip = getClientIP(req);
+      const login_ip = req.ip || 'unknown';
 
       if (!credential) {
          return res.status(400).json({

@@ -17,6 +17,16 @@
 //      (the real router handler, no socket), 3 warm runs each with the old and the new pre-bill phase swapped
 //      in; plus the pre-bill phase alone. The new route must answer 200 in < ROUTE_BUDGET_MS with checks
 //      available ('ok') on every row, and its response must deep-equal the old one.
+//      routeTimings.phaseBreakdown (report only, not part of the verdict): for every warm run of the NEW route, each
+//      phase's start offset and duration, collected through src/utils/phaseTiming (a hook that is a no-op unless this
+//      script sets it): internal ids, eligibility, late work, engine (total, per business: queries and calculation),
+//      audits, pre-bill checks (load, its two queries, logic, the time the route waited for them), response build.
+//      Phases overlap (the route starts each one as soon as its inputs exist), so they do not add up to routeMs.
+//      phaseBreakdown.sequentialReference runs a copy of the route as it was before the phases ran concurrently
+//      (everything one after the other, eligibility one business at a time) and deep-compares its response with the
+//      new route's: responseDeepEqual must be true.
+//      The pool has the server's size (src/utils/db.js: PG_POOL_MAX, default 20), so concurrent phases are measured
+//      with the connections the server would give them.
 //
 // Target: ONLY the local test database 127.0.0.1:5433/ds2_local (account 1 production copy). Host, port and
 // database are fixed below and verified on the connection before any other query; the session is read-only
@@ -39,6 +49,7 @@ const ACCOUNT = 1;
 const RUNS = 3;
 const EXPECTED_CLIENTS = 339; // account 1 of the production copy loaded into ds2_local
 const ROUTE_BUDGET_MS = 1000;
+const POOL_MAX = Number(process.env.PG_POOL_MAX || 20); // the server's pool size (src/utils/db.js)
 
 process.env.NODE_ENV = 'test';
 require('../../test/setup'); // test mode, no outbound switches; refuses any non-local socket
@@ -55,6 +66,7 @@ const { loadInternalCustomerIds } = require('../../src/endpoints/timesheets/inte
 const { allowedJob } = require('../../src/endpoints/job/tracker-job-patterns');
 const queries = require('../../src/endpoints/accountAudit/explain/explain-queries');
 const logic = require('../../src/endpoints/accountAudit/explain/explain-logic');
+const phaseTiming = require('../../src/utils/phaseTiming');
 
 // ════════════════════════════════════════════════════════════════════════════════════════════════
 // OLD IMPLEMENTATION (verbatim copy, commit 1df9fbc) — explain-queries.js
@@ -325,7 +337,7 @@ function connect() {
    if (!fs.existsSync(envPath)) throw new Error('.env.local is missing from the worktree root.');
    const env = require('dotenv').parse(fs.readFileSync(envPath));
    if (!env.DATABASE_USER) throw new Error('.env.local defines no DATABASE_USER.');
-   return require('knex')({ client: 'pg', pool: { min: 0, max: 4 },
+   return require('knex')({ client: 'pg', pool: { min: 0, max: POOL_MAX },
       connection: { ...TARGET, user: env.DATABASE_USER, password: env.DATABASE_PASSWORD, ssl: false,
          options: '-c default_transaction_read_only=on' } });
 }
@@ -463,30 +475,181 @@ const summarize = r => {
    return { ms: +r.ms.toFixed(1), status: r.status, rows: rows.length, rowsWithChecksOk: rows.filter(x => x.checks && x.checks.status === 'ok').length, warnings: r.warnings };
 };
 
+// ─── sequential reference: the route handler as it was before its phases ran concurrently ─────────────────────────
+// A copy of the AccountsWithBalance handler at commit 8035b9a: internal ids, eligibility (one business after the
+// other, as invoiceEligibility looped then), late work, the engine one business after the other, audits, pre-bill
+// checks (loaded by preBillChecks itself), response, each awaited before the next starts. Only used to prove the
+// new route's response is identical (phaseBreakdown.sequentialReference); its numbers are never part of the verdict.
+async function sequentialHandler(req, res) {
+   const auditContext = require('../../src/utils/auditContext');
+   const { createGrid, filterGridByColumnName } = require('../../src/utils/gridFunctions');
+   const { fetchInitialQueryItems } = require('../../src/endpoints/invoice/createInvoice/createInvoiceQueries');
+   const { calculateInvoices } = require('../../src/endpoints/invoice/createInvoice/invoiceCalculations/calculateInvoices');
+   const findSequential = async (db, accountID, today, period) => {
+      if (auditContext.storage.getStore()?.billingScope && !scope.current()) {
+         const rows = []; for (const entity of await scope.entities(db, accountID)) rows.push(...await scope.run(entity.billing_entity_id, () => findCustomersNeedingInvoices(db, accountID, today, period)));
+         return rows;
+      }
+      return findCustomersNeedingInvoices(db, accountID, today, period);
+   };
+   const db = req.app.get('db');
+   const { accountID } = req.params;
+   const billingDate = billingDateToday();
+   let period;
+   try { period = workPeriod(req.query.workThroughDate, billingDate); }
+   catch (err) { return res.status(400).send({ status: 400, message: err.message }); }
+   let internalIds;
+   try {
+      internalIds = await loadInternalCustomerIds(db, Number(accountID));
+   } catch (e) {
+      return res.status(500).send({ status: 500, message: 'Unable to identify internal clients. Refresh before selecting invoices.' });
+   }
+   let eligibleRows;
+   try {
+      eligibleRows = await attachLateWork(db, accountID,
+         await findSequential(db, accountID, billingDate, period), billingDate);
+   } catch (err) {
+      return res.status(500).send({ status: 500, message: 'Unable to load billing eligibility.' });
+   }
+   const activeOutstandingBalances = eligibleRows.filter(c => !internalIds.has(Number(c.customer_id)));
+   const internalExcludedCount = new Set(eligibleRows.filter(c => internalIds.has(Number(c.customer_id))).map(c => Number(c.customer_id))).size;
+   let invoiceTotalMap = {};
+   const creditMap={};
+   try {
+      const groups=[...new Set(activeOutstandingBalances.map(c=>c.billing_entity_id || null))];
+      for(const entityId of groups) await scope.run(entityId,async()=>{
+         const invoicesToCreate=activeOutstandingBalances.filter(c=>(c.billing_entity_id || null)===entityId).map(c=>({customer_id:c.customer_id,showWriteOffs:false}));
+         const invoiceQueryData=await fetchInitialQueryItems(db,Object.fromEntries(invoicesToCreate.map(c=>[c.customer_id,c])),accountID,{billingDate,...period});
+         for(const inv of calculateInvoices(invoicesToCreate,invoiceQueryData)){const key=`${inv.customer_id}:${entityId || ''}`;invoiceTotalMap[key]=Number(inv.invoiceTotal || 0);creditMap[key]={held_credit_available:inv.heldCreditAvailable,held_credit_applied:inv.heldCreditApplied,pre_credit_total:inv.preCreditInvoiceTotal};}
+      });
+   } catch (e) {
+      return res.status(500).send({ status: 500, message: 'Unable to calculate statement balances. Refresh before selecting invoices.' });
+   }
+   const balancesWithTotals = activeOutstandingBalances.map(c => ({
+      ...c,...creditMap[`${c.customer_id}:${c.billing_entity_id || ''}`],
+      invoice_total: invoiceTotalMap[`${c.customer_id}:${c.billing_entity_id || ''}`] ?? 0,
+      is_credit_statement: Number(invoiceTotalMap[`${c.customer_id}:${c.billing_entity_id || ''}`]) < 0
+   }));
+   const customerIds = balancesWithTotals.map(c => c.customer_id);
+   let lastAuditMap = {};
+   try {
+      const latestAudits = await db('account_audits')
+         .select(db.raw('DISTINCT ON (customer_id, billing_entity_id) customer_id, billing_entity_id, created_at AS last_audit_at, audit_balance AS last_audit_balance, app_invoice_total AS last_app_invoice_total'))
+         .where('account_id', accountID)
+         .whereIn('customer_id', customerIds)
+         .where('status', 'completed')
+         .orderByRaw('customer_id, billing_entity_id, created_at DESC');
+      lastAuditMap = latestAudits.reduce((map, a) => ({ ...map, [`${a.customer_id}:${a.billing_entity_id || ''}`]: a }), {});
+   } catch (e) {
+      console.warn('[AccountsWithBalance] audit lookup failed:', e.message);
+   }
+   let checksMap = new Map(), checksAvailable = true;
+   try {
+      checksMap = await require('../../src/endpoints/accountAudit/explain/explain-service').preBillChecks(db, accountID, balancesWithTotals, { period });
+   } catch (e) {
+      checksAvailable = false;
+      console.warn('[AccountsWithBalance] pre-bill checks failed:', e.message);
+   }
+   const known = row => [...(row.openDraftId != null ? ['open_draft'] : []), ...(Number(row.lateCount) > 0 ? ['late_work'] : [])];
+   const checksFor = row => {
+      if (!checksAvailable) { const codes = known(row); return { count: codes.length, codes, status: 'unavailable' }; }
+      return { ...(checksMap.get(`${row.customer_id}:${row.billing_entity_id ?? ''}`) || { count: 0, codes: [] }), status: 'ok' };
+   };
+   const balancesWithAudits = balancesWithTotals.map(c => {
+      const a = lastAuditMap[`${c.customer_id}:${c.billing_entity_id || ''}`];
+      const passed = a && a.last_app_invoice_total != null && a.last_audit_balance != null &&
+         Math.abs(Number(a.last_audit_balance) - Number(a.last_app_invoice_total)) < 0.01;
+      return { ...c, last_audit_at: passed ? a.last_audit_at : null, checks: checksFor(c) };
+   });
+   const fullGrid = createGrid(balancesWithAudits);
+   const activeOutstandingBalancesData = {
+      activeOutstandingBalances: balancesWithAudits,
+      internalExcludedCount,
+      grid: filterGridByColumnName(fullGrid, [
+         'billing_entity_id', 'billing_entity_name', 'entity_key', 'customer_id', 'business_name', 'customer_name', 'display_name',
+         'write_off_count', 'retainer_event_count', 'outstanding_invoice_total', 'billable_transactions_total',
+         'lastWorkThrough', 'lateCount', 'lateAmount', 'lateOldestDate', 'lateAlert', 'openDraftId',
+         'invoice_total', 'is_credit_statement', 'last_audit_at', 'last_invoice_number', 'last_invoice_date', 'billed_today', 'checks'
+      ])
+   };
+   res.send({ outstandingBalanceList: { activeOutstandingBalancesData }, message: 'Successfully retrieved balance.', status: 200 });
+}
+
+// ─── phase breakdown of one NEW route run (src/utils/phaseTiming events), counts and ms only ─────────────────────
+const r1 = n => +n.toFixed(1);
+function phaseSummary(events) {
+   const route = events.find(e => e.name === 'route');
+   const t0 = route ? route.start : Math.min(...events.map(e => e.start));
+   const one = name => { const e = events.find(x => x.name === name); return e ? { startMs: r1(e.start - t0), ms: r1(e.ms) } : null; };
+   const all = name => events.filter(x => x.name === name).sort((a, b) => a.start - b.start)
+      .map(e => ({ clients: e.info && Number.isInteger(e.info.clients) ? e.info.clients : null, startMs: r1(e.start - t0), ms: r1(e.ms) }));
+   const load = one('preBill.load'), logicPhase = one('preBill.logic'), waited = one('preBill');
+   return {
+      routeMs: route ? r1(route.ms) : null,
+      internalIds: one('internalIds'),
+      eligibility: one('eligibility'),
+      lateWork: one('lateWork'),
+      engine: { total: one('engine'), perBusinessQueries: all('engine.business'), perBusinessCalculate: all('engine.calculate') },
+      audits: one('audits'),
+      preBill: {
+         // From the start of the load to the end of the logic; the load overlaps late work, the engine and the audits.
+         wallMs: load && logicPhase ? r1(logicPhase.startMs + logicPhase.ms - load.startMs) : null,
+         load, queries: { lines: one('preBill.lines'), statements: one('preBill.statements') }, logic: logicPhase,
+         // How long the route itself waited at the pre-bill step (after the engine and the audits were in).
+         routeWait: waited
+      },
+      response: one('response')
+   };
+}
+
+/** Calls the route with the phase hook set; returns the call result and the phase events of that call only. */
+async function callRouteWithPhases(handler, db) {
+   const events = [];
+   phaseTiming.hooks.onPhase = e => { events.push(e); };
+   try { return { r: await callRoute(handler, db), events }; } finally { phaseTiming.hooks.onPhase = null; }
+}
+
 /** Warm timings of the complete route: one warm-up each, then RUNS rounds alternating old and new. */
 async function timeRoute(db) {
    const handler = routeHandler();
-   const runs = { old: [], new: [] }, last = {};
+   const runs = { old: [], new: [] }, last = {}, phases = [];
+   const reference = { ms: [], warnings: 0 };
    try {
       for (const which of ['old', 'new']) { useForRoute(which); await callRoute(handler, db); } // warm-up, not reported
       for (let i = 0; i < RUNS; i++) {
          for (const which of ['old', 'new']) {
             useForRoute(which);
-            const r = await callRoute(handler, db);
+            const { r, events } = which === 'new' ? await callRouteWithPhases(handler, db) : { r: await callRoute(handler, db), events: null };
             runs[which].push(summarize(r));
             last[which] = r.body;
+            if (events) phases.push(phaseSummary(events));
          }
+      }
+      // Sequential reference, with the current (new) pre-bill modules: one warm-up, then RUNS runs.
+      useForRoute('new');
+      await callRoute(sequentialHandler, db);
+      for (let i = 0; i < RUNS; i++) {
+         const r = await callRoute(sequentialHandler, db);
+         reference.ms.push(r1(r.ms));
+         reference.warnings += r.warnings;
+         reference.status = r.status;
+         last.reference = r.body;
       }
    } finally {
       useForRoute('new');
    }
+   const phaseBreakdown = { note: 'NEW route, each warm run: phase start offset and duration, ms; phases overlap, so they do not add up to routeMs',
+      poolMax: POOL_MAX, runs: phases,
+      sequentialReference: { note: 'the route as before (every phase awaited in turn), warm, ms; report only',
+         ms: reference.ms, status: reference.status, warnings: reference.warnings,
+         responseRows: routeRows(last.reference).length, responseDeepEqual: same(last.reference, last.new) } };
    const a = routeRows(last.old), b = routeRows(last.new);
    let rowChecksMismatches = 0;
    for (let i = 0; i < Math.max(a.length, b.length); i++) if (!same(a[i] && a[i].checks, b[i] && b[i].checks)) rowChecksMismatches++;
    const newOk = runs.new.every(r => r.status === 200 && r.rows > 0 && r.rowsWithChecksOk === r.rows && r.warnings === 0 && r.ms < ROUTE_BUDGET_MS);
    return { note: `complete route, in-process, warm, ms (budget ${ROUTE_BUDGET_MS})`, old: runs.old, new: runs.new,
       responseRows: { old: a.length, new: b.length }, rowChecksMismatches, responsesDeepEqual: same(last.old, last.new),
-      newUnderBudgetWithChecks: newOk, ok: newOk && rowChecksMismatches === 0 && same(last.old, last.new) };
+      newUnderBudgetWithChecks: newOk, ok: newOk && rowChecksMismatches === 0 && same(last.old, last.new), phaseBreakdown };
 }
 
 async function main() {

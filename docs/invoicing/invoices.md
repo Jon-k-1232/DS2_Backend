@@ -39,7 +39,7 @@ File downloads remain at `/invoices/downloadFile/:accountID/:userID`; see [stora
 
 Migration `023.sent_invoice_locks.sql` adds `invoice_issues`, `invoice_statement_members`, `invoice_exceptions`, `invoice_exception_payments`, `invoice_revisions`, `invoice_history` and the single migration-cutover row `invoice_lock_policy`. It does not rewrite existing business rows.
 
-An issue saves the exact renderer input, artifact key, actor and timestamp. Membership saves row IDs and JSON snapshots for the customer ledger basis through issuance, including previously stamped work, balance-forward snapshots, receipts, hidden/netted write-offs and retainers. A row may support multiple statements. Pending unbilled work remains editable. Details use the exact frozen renderer groups, not cumulative membership as a period filter; legacy snapshots fall back to saved membership.
+An issue saves the exact renderer input, artifact key, actor and timestamp. Membership saves row IDs and JSON snapshots for the customer ledger basis through issuance, including previously stamped work, balance-forward snapshots, receipts, hidden/netted write-offs and retainers. A row may support multiple statements. Pending unbilled work remains editable. So does the unstamped auto `Retainer` payment of such work: it is not a member until the statement that bills its entry stamps it ([engine gate](create-invoice-engine.md)). Details use the exact frozen renderer groups, not cumulative membership as a period filter; legacy snapshots fall back to saved membership.
 
 SQL triggers refuse changes/deletion of every protected invoice, transaction, receipt, write-off and retainer, plus direct insertion/relinking into an issued statement. Customer deletion and job reassignment/deletion cannot strand protected work. Imports receive the same barrier. Customer row locks serialize ledger writers with finalize. Application preflight and response normalization expose HTTP 409 before any partial mutation can commit.
 
@@ -87,7 +87,7 @@ Deleting an allowed empty, unissued legacy invoice confirms the committed deleti
 
 ## H1 business scope (2026-09-26)
 
-Invoice register and selectors expose the billing business and accept `entityId`. New numbering is per business/year with a unique account prefix; the default keeps INV. Original finalized business/number/letterhead cannot switch. Reviewed legacy source IDs may appear as one virtual opening row per business; the UI uses a composite key for those rows to prevent one company replacing another in the grid. All-business views are reports; creation requires a single business.
+Invoice register and selectors expose the billing business and accept `entityId`. Invoice detail, approval-copy PDFs and individual archived reprints accept an optional `entityId`. They return 404 when the business belongs to another account or the requested invoice belongs to a different business. Combined exports use the account’s storage key. New numbering is per business/year with a unique account prefix; the default keeps INV. Original finalized business/number/letterhead cannot switch. Reviewed legacy source IDs may appear as one virtual opening row per business; the UI uses a composite key for those rows to prevent one company replacing another in the grid. All-business views are reports; creation requires a single business.
 
 [Business entity contracts and rules](../platform/billing-entities.md) and [H1 results](../decisions/2026-09-26-run-H1-results.md) supersede earlier account-wide scope descriptions.
 

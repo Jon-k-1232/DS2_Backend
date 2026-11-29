@@ -473,7 +473,12 @@ const updateRecentJobTotal = async (db, customerJobID, accountID, transactionTot
    // Grabbing every transaction on any job id in this job's version family to add them all together.
    const familyIds = await jobService.getJobFamilyIds(db, customerJobID, accountID);
    const matchingCustomerJobs = await transactionsService.getTransactionsByJobID(db, accountID, familyIds);
-   const transactionTotals = matchingCustomerJobs ? matchingCustomerJobs.map(transaction => Number(transaction.total_transaction)) : 0;
+   // A skipped recurring period adds $0. Skipping makes its charge nonbillable,
+   // so only nonbillable rows need the occurrence lookup.
+   const nonbillableIds = matchingCustomerJobs.filter(transaction => transaction.is_transaction_billable === false).map(transaction => transaction.transaction_id);
+   const skippedRows = nonbillableIds.length ? await transactionsService.getSkippedRecurringTransactions(db, accountID, nonbillableIds) : [];
+   const skippedIds = new Set(skippedRows.map(row => row.transaction_id));
+   const transactionTotals = matchingCustomerJobs.filter(transaction => !skippedIds.has(transaction.transaction_id)).map(transaction => Number(transaction.total_transaction));
    const totalsWithNewTransactionAmount = transactionTotals.concat(Number(transactionTotalDifference));
 
    const { parent_job_id } = recentJob;

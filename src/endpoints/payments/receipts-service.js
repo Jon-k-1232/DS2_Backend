@@ -39,6 +39,43 @@ async function write(db,{accountId,actorId,key,body,receiptId,applicationId},ope
  }));
 }
 const fingerprint=(body,state)=>{if(typeof body.ledgerFingerprint!=='string' || !body.ledgerFingerprint)throw ruleError('Load the open invoices before recording this payment.',400);if(body.ledgerFingerprint!==state.ledgerFingerprint)throw ruleError('The open invoices or credit changed. Refresh and review the amounts before submitting again.',409,'STALE_LEDGER');};
+// Check each day on which the selected debt can change. A balance that is
+// open both on the receipt date and today can still be fully paid in between.
+async function checkAllocationHistory(trx,scope,state,lines,date){
+   if(!lines.length || date>=state.asOf)return;
+   const targets=new Set(lines.map(line=>line.obligation.obligation_id));
+   const events=state.applications.filter(a=>targets.has(a.obligation_id)).sort((a,b)=>v.day(a.effective_date).localeCompare(v.day(b.effective_date)));
+   const dates=new Set([date,...events.map(a=>v.day(a.effective_date)).filter(d=>d>=date)]);
+   let derivation;
+   if(lines.some(l=>l.obligation.source_key.startsWith('legacy/'))){
+      derivation=await trx('ar_derivations').where(ledger.base(scope)).first();
+      if(date<v.day(derivation.as_of)){
+         const add=d=>{if(d>=date && d<=v.day(derivation.as_of))dates.add(d);};
+         add(v.day(derivation.as_of));
+         for(const row of derivation.manifest.sources){
+            add(v.day(row.invoice_date));
+            if(row.parent_invoice_id)add(v.today(legacy.recorded(row)));
+         }
+         for(const p of derivation.manifest.paymentSources || [])add(v.day(p.payment_date));
+      }
+   }
+   const applied=new Map();
+   let index=0;
+   for(const asOf of [...dates].sort()){
+      while(index<events.length && v.day(events[index].effective_date)<=asOf){
+         const a=events[index++];
+         applied.set(a.obligation_id,(applied.get(a.obligation_id) || 0)+v.cents(a.amount)*a.direction);
+      }
+      const opening=derivation && asOf<v.day(derivation.as_of)
+         ?new Map(legacy.openingAt(derivation.manifest,{asOf,recordedThrough:state.recordedThrough}).obligations.map(o=>[legacy.openingKey(o),o.openCents])):null;
+      for(const {obligation:o,amount} of lines){
+         const face=opening && o.source_key.startsWith('legacy/')?(opening.get(legacy.openingKey(o)) || 0):v.cents(o.amount);
+         if(asOf<v.day(o.effective_date) || amount>face-(applied.get(o.obligation_id) || 0)){
+            throw ruleError(`This allocation exceeds the invoice balance on ${asOf}. Choose an invoice with enough open debt. For a new receipt, reduce the allocation and hold the remainder as credit.`,409);
+         }
+      }
+   }
+}
 async function create(db,args){
  const {accountId,actorId,body}=args;
  const scope={accountId,customerId:id(body.customerId),entityId:id(body.entityId)};
@@ -64,10 +101,15 @@ async function create(db,args){
   if(duplicates.length)reason(body.duplicateReason);
   await legacy.ensure(trx,scope);
   const state=await ledger.read(trx,scope);
+  const selected=lines.map(line=>({
+     obligation:line.obligationId.startsWith('legacy-')?state.obligations.find(o=>o.source_key===`legacy/${scope.customerId}/${scope.entityId}/${line.obligationId.slice(7)}`):state.obligations.find(o=>String(o.obligation_id)===line.obligationId),
+     amount:line.cents
+  }));
+  await checkAllocationHistory(trx,scope,state,selected,date);
   const [receipt]=await trx('payment_receipts').insert({...ledger.base(scope),amount:v.dollars(amount),receipt_date:date,method:body.method,reference,reason:why,created_by:actorId}).returning('*');
   const applications=[];
-  for(const line of lines){const o=line.obligationId.startsWith('legacy-')?state.obligations.find(o=>o.source_key===`legacy/${scope.customerId}/${scope.entityId}/${line.obligationId.slice(7)}`):state.obligations.find(o=>String(o.obligation_id)===line.obligationId);
-   applications.push(await ledger.application(trx,scope,{obligation:o,amountCents:line.cents,receiptId:receipt.receipt_id,date,actorId,reason:why,reference,sourceKey:`receipt/${receipt.receipt_id}/${o.obligation_id}`}));
+  for(const {obligation:o,amount:amountCents} of selected){
+   applications.push(await ledger.application(trx,scope,{obligation:o,amountCents,receiptId:receipt.receipt_id,date,actorId,reason:why,reference,sourceKey:`receipt/${receipt.receipt_id}/${o.obligation_id}`}));
   }
   let credit=null;
   if(amount>applied)[credit]=await trx('client_credit_lots').insert({...ledger.base(scope),receipt_id:receipt.receipt_id,origin_receipt_id:receipt.receipt_id,amount:v.dollars(amount-applied),kind:'held_receipt',source_key:`receipt/${receipt.receipt_id}/excess`,effective_date:date}).returning('*');
@@ -122,6 +164,7 @@ async function correct(db,args){
   if(amount>target.openCents)throw ruleError('The target invoice has insufficient remaining balance.',409);
   const date=v.date(args.body.date || v.today());if(target.obligation_date && date<v.day(target.obligation_date))throw ruleError('Correction predates the target invoice.',400);
   if(date<v.day(r.receipt_date) || date<v.day(app.effective_date))throw ruleError('Correction cannot precede the receipt or the original application.',400);
+  await checkAllocationHistory(trx,scope,state,[{obligation:target,amount}],date);
   const reversed=await ledger.reverseApplication(trx,scope,app,{date,actorId:args.actorId,reason:args.body.reason});
   const replacement=await ledger.application(trx,scope,{obligation:target,amountCents:amount,receiptId:r.receipt_id,date,actorId:args.actorId,reason:args.body.reason,reference:r.reference});
   await trx('receipt_events').insert({...ledger.base(scope),receipt_id:r.receipt_id,kind:'application_corrected',reason:args.body.reason,effective_date:date,detail:{reversedApplicationId:reversed.application_id,replacementApplicationId:replacement.application_id}});

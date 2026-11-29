@@ -6,6 +6,7 @@ const knex = require('knex');
 const jwt = require('jsonwebtoken');
 const supertest = require('supertest');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
@@ -49,10 +50,24 @@ class Scenario {
       require('../fixtures/entity-fixtures')(this.db);
       app.set('db', this.db);
       config.JWT_SECRET = process.env.JWT_SECRET;
-      this.request = supertest(app);
+      this.request = await this.serve(app);
       return this;
    }
+   // One listening server per app for the life of the scenario. supertest(app)
+   // would instead listen on a new ephemeral port as requests are built and close
+   // it when the request that opened it ends, even if other built requests still
+   // target that port. Bind the same address supertest dials (127.0.0.1) so the
+   // port cannot be one that another process already holds on loopback.
+   async serve(handler) {
+      const server = http.createServer(handler);
+      await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+      (this.servers = this.servers || []).push(server);
+      return supertest(server);
+   }
    async close() {
+      for (const server of (this.servers || []).splice(0)) {
+         await new Promise(resolve => { server.close(resolve); if (server.closeAllConnections) server.closeAllConnections(); });
+      }
       if (this.db) await this.db.destroy();
       if (this.scratch) fs.rmSync(this.scratch, { recursive: true, force: true });
    }

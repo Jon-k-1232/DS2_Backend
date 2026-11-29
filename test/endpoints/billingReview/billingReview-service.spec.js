@@ -382,25 +382,69 @@ describe('billingReview-service reprocessHeldEntryWithOverrides', () => {
    });
 });
 
-describe('billingReview-service listPendingHeldEntries', () => {
-   // Real knex SQL compiler with no connection: every query records its SQL and
-   // resolves canned rows (the stub DB has no queryBuilder()).
-   const sqlDb = rows => {
-      const compiler = require('knex')({ client: 'pg' });
-      const sql = [];
-      return {
-         sql,
-         queryBuilder: () => {
-            const qb = compiler.queryBuilder();
-            qb.then = (resolve, reject) => {
-               const compiled = qb.toSQL().sql;
-               sql.push(compiled);
-               return Promise.resolve(/^select count\(/i.test(compiled) ? [{ count: rows.length }] : rows).then(resolve, reject);
-            };
-            return qb;
-         }
-      };
+// Real knex SQL compiler with no connection: every query records its SQL and
+// bindings and resolves canned rows (the stub DB has no queryBuilder()).
+const sqlDb = rows => {
+   const compiler = require('knex')({ client: 'pg' });
+   const sql = [];
+   const bindings = [];
+   return {
+      sql,
+      bindings,
+      queryBuilder: () => {
+         const qb = compiler.queryBuilder();
+         qb.then = (resolve, reject) => {
+            const compiled = qb.toSQL();
+            sql.push(compiled.sql);
+            bindings.push(compiled.bindings);
+            return Promise.resolve(/^select count\(/i.test(compiled.sql) ? [{ count: rows.length }] : rows).then(resolve, reject);
+         };
+         return qb;
+      }
    };
+};
+
+describe('billingReview-service listPendingHeldEntries', () => {
+   it('queues every unprocessed, undeleted row, in both the page and the total, and keys a missing reason as not_processed', async () => {
+      const db = sqlDb([{ timesheet_entry_id: 32, hold_reason: null }, { timesheet_entry_id: 33, hold_reason: 'entity_unknown' }]);
+      const result = await billingReviewService.listPendingHeldEntries(db, ACCOUNT);
+
+      expect(db.sql).to.have.lengthOf(2);
+      for (const sql of db.sql) {
+         expect(sql).to.include('"te"."is_processed" = ?');
+         expect(sql).to.include('"te"."is_deleted" = ?');
+         // no predicate on the hold reason at all
+         expect(/"te"\."hold_reason" (is|=)/.test(sql), sql).to.equal(false);
+      }
+      expect(result.total).to.equal(2);
+      expect(result.entries.map(e => e.hold_reason)).to.deep.equal(['not_processed', 'entity_unknown']);
+   });
+
+   it('filters hold_reason=not_processed to rows with no stored reason', async () => {
+      const db = sqlDb([]);
+      await billingReviewService.listPendingHeldEntries(db, ACCOUNT, { holdReason: 'not_processed' });
+      db.sql.forEach((sql, i) => {
+         expect(sql).to.include('"te"."hold_reason" is null');
+         expect(db.bindings[i]).to.not.include('not_processed');
+      });
+   });
+
+   it('still filters a stored hold reason by equality', async () => {
+      const db = sqlDb([]);
+      await billingReviewService.listPendingHeldEntries(db, ACCOUNT, { holdReason: 'bedrock_error' });
+      db.sql.forEach((sql, i) => {
+         expect(sql).to.include('"te"."hold_reason" = ?');
+         expect(db.bindings[i]).to.include('bedrock_error');
+      });
+   });
+
+   it('sorts by hold_reason using the not_processed key for rows without one', async () => {
+      for (const sortDirection of ['asc', 'desc']) {
+         const db = sqlDb([]);
+         await billingReviewService.listPendingHeldEntries(db, ACCOUNT, { sortField: 'hold_reason', sortDirection });
+         expect(db.sql[0]).to.include(`order by coalesce(te.hold_reason, 'not_processed') ${sortDirection}`);
+      }
+   });
 
    it('returns timesheet_entries.ai_payload (the hold detail the Review dialog reads) untouched', async () => {
       const payload = {
@@ -420,6 +464,39 @@ describe('billingReview-service listPendingHeldEntries', () => {
 
       expect(result.total).to.equal(1);
       expect(result.entries[0].ai_payload).to.deep.equal(payload);
+   });
+});
+
+describe('billingReview-service listConsolidatedTransactions', () => {
+   const range = { startDate: '2026-09-01', endDate: '2026-09-30', unbilledOnly: true };
+
+   it('left joins the work description, so recurring charges stay in the rows and the totals', async () => {
+      const db = sqlDb([]);
+      await billingReviewService.listConsolidatedTransactions(db, ACCOUNT, range);
+
+      expect(db.sql).to.have.lengthOf(2);
+      for (const sql of db.sql) {
+         expect(sql).to.include('left join "customer_general_work_descriptions" as "g"');
+         expect(sql).to.not.include('inner join "customer_general_work_descriptions"');
+      }
+   });
+
+   it('labels a row with no work description and leaves other labels alone', async () => {
+      const db = sqlDb([
+         { transaction_id: 1, general_work_description_id: null, general_work_description: null, total_transaction: '250.00' },
+         { transaction_id: 2, general_work_description_id: 50, general_work_description: 'Tax preparation', total_transaction: '100.00' }
+      ]);
+      const result = await billingReviewService.listConsolidatedTransactions(db, ACCOUNT, range);
+
+      expect(result.transactions.map(t => t.general_work_description)).to.deep.equal(['Recurring charge', 'Tax preparation']);
+      expect(result.transactions[0].general_work_description_id).to.equal(null);
+      expect(result.pageSum).to.equal(350);
+   });
+
+   it('sorts by work description using the shown label', async () => {
+      const db = sqlDb([]);
+      await billingReviewService.listConsolidatedTransactions(db, ACCOUNT, { ...range, sortField: 'work_description', sortDirection: 'asc' });
+      expect(db.sql[0]).to.include("order by coalesce(g.general_work_description, 'Recurring charge') asc");
    });
 });
 

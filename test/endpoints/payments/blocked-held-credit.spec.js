@@ -7,6 +7,7 @@ const {calculateInvoices}=require('../../../src/endpoints/invoice/createInvoice/
 const balances=require('../../../src/endpoints/billingEntities/balances');
 const corrections=require('../../../src/endpoints/corrections/corrections-service');
 const rebill=require('../../../src/endpoints/corrections/void-rebill');
+const invoices=require('../../../src/endpoints/invoice/invoice-service');
 
 const scope={accountId:1,customerId:2,entityId:3},base=ledger.base(scope);
 const date='2020-01-01',created_at=date+'T12:00:00Z',cutoff='2020-01-03T12:00:00Z';
@@ -87,8 +88,15 @@ describe('held credit from an origin receipt with an exception',()=>{
    invoice_statement_members:[{account_id:1,table_name:'customer_invoices',record_id:10,invoice_id:10}],
    invoice_issues:[{account_id:1,invoice_id:10,invoice_number:'INV-10'}],
    ar_obligations:[{...base,obligation_id:11,original_invoice_id:10,created_at,effective_date:date,amount:'37.50',source_kind:'issued_charges'}]}});
-  const {impact}=await rebill.preview(db,{accountId:1,invoiceId:10,body:{entityId:3,replacementEntityId:3,date,reason:'Correct charge',lines:[{description:'Work',amount:'37.50'}]}});
-  assert.equal(impact.creditApplied,'0.00');
-  assert.equal(impact.replacementBalance,'37.50');
+  // This fixture has no pending compatibility payments or write-offs.
+  const {getLastInvoiceMarkersByCustomerID,getPaymentsByCustomerID,getWriteOffsByCustomerID}=invoices;
+  invoices.getLastInvoiceMarkersByCustomerID=async()=>({});
+  invoices.getPaymentsByCustomerID=async()=>({});
+  invoices.getWriteOffsByCustomerID=async()=>({});
+  try{
+   const {impact}=await rebill.preview(db,{accountId:1,invoiceId:10,body:{entityId:3,replacementEntityId:3,date,reason:'Correct charge',lines:[{description:'Work',amount:'37.50'}]}});
+   assert.equal(impact.creditApplied,'0.00');
+   assert.equal(impact.replacementBalance,'37.50');
+  }finally{Object.assign(invoices,{getLastInvoiceMarkersByCustomerID,getPaymentsByCustomerID,getWriteOffsByCustomerID});}
  });
 });

@@ -27,6 +27,28 @@ const applyLastBillGate = (query, createdAtColumn, marker) => {
    }
    return query.andWhere(createdAtColumn, '>=', marker);
 };
+// Whether applyLastBillGate restricts anything for this marker.
+const hasLastBillGate = marker =>
+   Boolean(marker) && !(typeof marker === 'object' && !(marker instanceof Date) && !marker.created_at && !marker.invoice_date);
+
+/**
+ * Match every literal draw marker in the batch's notes. Compare as text so a
+ * padded or oversized number in a free-form note cannot alias an ID or throw.
+ * Keep every matching charge: one outside the period vetoes the payment even
+ * when another charge in the same note qualifies.
+ */
+const unbilledLinkedCharges = (db, accountID, customerIDs) => db('customer_payments as draw_payment')
+   .where('draw_payment.account_id', accountID)
+   .modify(q => { if (customerIDs.length) q.whereIn('draw_payment.customer_id', customerIDs); })
+   .whereRaw("strpos(draw_payment.note, '[retainer_draw:') > 0")
+   .joinRaw("CROSS JOIN LATERAL regexp_matches(draw_payment.note, ?, 'g') AS draw(marker)", [String.raw`\[retainer_draw:(-?[0-9]+)\]`])
+   .join('customer_transactions as linked_charge', function () {
+      this.on('linked_charge.account_id', 'draw_payment.account_id')
+         .on('linked_charge.customer_id', 'draw_payment.customer_id')
+         .on(db.raw('linked_charge.retainer_id::text = draw.marker[1]'));
+   })
+   .whereNull('linked_charge.customer_invoice_id')
+   .whereNotNull('linked_charge.retainer_id');
 
 const toISODateString = value => {
    if (value instanceof Date && !Number.isNaN(value.getTime())) {
@@ -310,14 +332,27 @@ const invoiceService = {
       }, {});
    },
 
-   async getPaymentsByCustomerID(db, accountID, customerIDs, lastBillDateLookup) {
+   // An auto 'Retainer' payment follows its still-unbilled entry: it bills on
+   // the statement that bills the entry (same work-period gate as
+   // getTransactionsByCustomerID), never earlier. A future-dated funded entry's
+   // payment is held back, and is picked up later even though it was created
+   // before that later statement's marker. Every other payment keeps the
+   // created_at statement gate.
+   async getPaymentsByCustomerID(db, accountID, customerIDs, lastBillDateLookup, options = {}) {
+      const { restrictWork } = require('./workPeriod');
+      const work = { workThroughDate: options.billingDate || billingDateToday(), ...options };
+      const chargeInPeriod = query => restrictWork(query, db, 'linked_charge', work);
+      const linkedPaymentIDs = () => db('linked_charges as linked_charge').select('payment_id');
       const data = await db('customer_payments')
+         .with('linked_charges', unbilledLinkedCharges(db, accountID, customerIDs)
+            .select('draw_payment.payment_id', 'linked_charge.transaction_id', 'linked_charge.transaction_date'))
          // switched to left join to include payments that are not attached to an invoice through a transaction. was just a 'join'.
          .leftJoin('customer_invoices', 'customer_invoices.customer_invoice_id', '=', 'customer_payments.customer_invoice_id')
          .select('customer_payments.*', db.raw('customer_invoices.invoice_number'))
          .where({
             'customer_payments.account_id': accountID
          })
+         .modify(q => { if (customerIDs.length) q.whereIn('customer_payments.customer_id', customerIDs); })
          .andWhere(builder => {
             customerIDs.forEach(id => {
                // Statement gate — see applyLastBillGate: rows already reflected on
@@ -327,7 +362,13 @@ const invoiceService = {
                   applyLastBillGate(subQuery, 'customer_payments.created_at', lastBillDateLookup[id]);
                });
             });
-         });
+            if (customerIDs.some(id => hasLastBillGate(lastBillDateLookup[id]))) {
+               builder.orWhere(deferred => deferred.whereNull('customer_payments.customer_invoice_id')
+                  .whereIn('customer_payments.payment_id', linkedPaymentIDs().where(chargeInPeriod)));
+            }
+         })
+         .whereNotExists(linkedPaymentIDs()
+            .whereColumn('linked_charge.payment_id', 'customer_payments.payment_id').whereNot(chargeInPeriod));
 
       return data.reduce((result, payment) => {
          const { customer_id } = payment;
@@ -682,4 +723,5 @@ const invoiceService = {
 };
 
 invoiceService.applyLastBillGate = applyLastBillGate;
+invoiceService.unbilledLinkedCharges = unbilledLinkedCharges;
 module.exports = invoiceService;

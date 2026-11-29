@@ -6,11 +6,40 @@ const {id,reason,text,record}=require('../../utils/ledgerAction'),{ruleError}=re
 const invoices=require('../invoice/invoice-service'),locks=require('../invoice/sentInvoiceLocks');
 const {sha}=require('../billingEntities/entities-service');
 const {availableHeldCents}=require('../payments/receipt-exceptions');
+const {groupAndTotalPayments}=require('../invoice/createInvoice/invoiceCalculations/paymentsCalculations');
+const {groupAndTotalRetainers}=require('../invoice/createInvoice/invoiceCalculations/retainerCalculations');
 const base=ledger.base;
 // Only a write-off (or other non-cash adjustment) application is cancelled with the voided
 // charge. Legacy payments, pending payments and retainer draws are real money: they still
 // become client credit, exactly as before (statement credit, or held receipt credit).
 const isWriteOffApplication=app=>app.compatibility_writeoff_id!=null || app.source_kind==='legacy_writeoff';
+async function pendingStatementItems(trx,{accountId,customerId},billingDate){
+ const ids=[customerId],markers=await invoices.getLastInvoiceMarkersByCustomerID(trx,accountId,ids);
+ // Rebilling issues corrected lines only. A draw paired with an unbilled work
+ // entry stays with that entry, even when its work date has already arrived.
+ const options={billingDate,allowList:{transactionIds:[],occurrenceIds:[]}};
+ const [customerPayments,customerWriteOffs,customerRetainers,customerRetainerEvents]=await Promise.all([
+  invoices.getPaymentsByCustomerID(trx,accountId,ids,markers,options),
+  invoices.getWriteOffsByCustomerID(trx,accountId,ids,markers),
+  invoices.getRetainersByCustomerID(trx,accountId,ids),
+  invoices.getRetainerEventsByCustomerID(trx,accountId,ids,markers)
+ ]);
+ // Linked rows have already affected the balance. Only print and apply the
+ // newly captured, unlinked rows. Order them consistently for the preview hash.
+ const pendingPayments=(customerPayments[customerId] || []).filter(p=>p.customer_invoice_id==null).sort((a,b)=>a.payment_id-b.payment_id);
+ const writeOffs=(customerWriteOffs[customerId] || []).filter(w=>w.customer_invoice_id==null).sort((a,b)=>a.writeoff_id-b.writeoff_id);
+ const payments=groupAndTotalPayments(customerId,{customerPayments:{[customerId]:pendingPayments}});
+ const retainers=groupAndTotalRetainers(customerId,{customerRetainers,customerRetainerEvents},false);
+ return {writeOffs,payments,retainers};
+}
+// Draws are included in paymentTotal. Retainer snapshots and refund/adjustment
+// events describe availability and never reduce the billed balance again.
+function replacementAmounts({billedCents,heldCents,chargeCents,writeOffs,payments}){
+ const writeOffCents=writeOffs.reduce((n,w)=>n+Math.round(Number(w.writeoff_amount)*100),0);
+ const paymentCents=Math.round(payments.paymentTotal*100);
+ const preCreditCents=billedCents+chargeCents+writeOffCents+paymentCents,use=Math.min(heldCents,Math.max(0,preCreditCents));
+ return {writeOffCents,paymentCents,preCreditCents,use,totalCents:preCreditCents-use};
+}
 function input(body){
  const why=reason(body.reason),targetId=id(body.replacementEntityId),date=v.date(body.date || v.today());
  if(!Array.isArray(body.lines) || !body.lines.length || body.lines.length>100)throw ruleError('Provide 1 to 100 corrected charge lines.',400);
@@ -49,10 +78,24 @@ async function plan(trx,scope,parent,body){
  const sourceAfter=p.state.billedCents+releasedHeld+cancelledCents-p.remainingCents;
  const targetBefore=same?sourceAfter:targetState.billedCents;
  const held=availableHeldCents(targetState.credits)+(same?releasedHeld:movedHeld);
- const use=Math.min(held,Math.max(0,targetBefore+spec.total));
- const impact={originalInvoiceId:parent.customer_invoice_id,originalNumber:parent.invoice_number,sourceEntityId:scope.entityId,replacementEntityId:target.entityId,chargesReversed:v.dollars(p.remainingCents),correctedCharges:v.dollars(spec.total),chargeDelta:v.dollars(spec.total-p.remainingCents),releasedReceiptCredit:v.dollars(releasedHeld),transferredCredit:v.dollars(movedHeld),sourceBalanceAfter:v.dollars(same?targetBefore+spec.total-use:sourceAfter),replacementBalance:v.dollars(targetBefore+spec.total-use),creditApplied:v.dollars(use),reason:spec.why,date:spec.date,lines:spec.lines};
- const fingerprint=sha(JSON.stringify({source:p.state.ledgerFingerprint,target:targetState.ledgerFingerprint,spec,voided:p.voided,memos:p.memos,cancelledCents:cancelledCents || undefined}));
- return {p,target,targetState,spec,apps,memoLots,issueLots,impact,fingerprint};
+ const pending=await ctx.run(target.entityId,()=>pendingStatementItems(trx,target,spec.date));
+ const {payments,writeOffs,retainers}=pending;
+ const {writeOffCents,paymentCents,use,totalCents}=replacementAmounts({billedCents:targetBefore,heldCents:held,chargeCents:spec.total,writeOffs,payments});
+ const impact={
+  originalInvoiceId:parent.customer_invoice_id,originalNumber:parent.invoice_number,sourceEntityId:scope.entityId,replacementEntityId:target.entityId,
+  chargesReversed:v.dollars(p.remainingCents),correctedCharges:v.dollars(spec.total),chargeDelta:v.dollars(spec.total-p.remainingCents),
+  pendingWriteOffsApplied:v.dollars(writeOffCents),pendingPaymentsApplied:v.dollars(paymentCents),
+  retainerAppliedToInvoice:v.dollars(Math.round(payments.retainerPaymentTotal*100)),
+  releasedReceiptCredit:v.dollars(releasedHeld),transferredCredit:v.dollars(movedHeld),
+  sourceBalanceAfter:v.dollars(same?totalCents:sourceAfter),replacementBalance:v.dollars(totalCents),creditApplied:v.dollars(use),
+  reason:spec.why,date:spec.date,lines:spec.lines
+ };
+ const pendingKey=writeOffs.length?writeOffs.map(w=>[Number(w.writeoff_id),String(w.writeoff_amount)]):undefined;
+ const fingerprint=sha(JSON.stringify({source:p.state.ledgerFingerprint,target:targetState.ledgerFingerprint,spec,voided:p.voided,memos:p.memos,cancelledCents:cancelledCents || undefined,pendingWriteOffs:pendingKey,
+  pendingPayments:payments.paymentRecords.length?payments.paymentRecords:undefined,
+  retainerEvents:retainers.events.length?retainers.events:undefined,
+  retainerBalances:retainers.retainerRecords.length?retainers.retainerRecords:undefined}));
+ return {p,target,targetState,spec,apps,memoLots,issueLots,pending,impact,fingerprint};
 }
 async function preview(db,args){
  const {scope,parent}=await service.source(db,args.accountId,args.invoiceId);
@@ -78,25 +121,40 @@ async function release(trx,scope,app,{date,why},actorId,voidId){
  if(kind==='held_receipt')await service.post(trx,scope,v.cents(app.amount),actorId,why,'rebill_payment_release',voidId,date,app.carrying_invoice_id);
  return {...saved,releasedCents:v.cents(app.amount)};
 }
-async function replacement(trx,scope,original,spec,actorId,voidId){
+function replacementCalculation({scope,state,targets,spec,writeOffs,payments,retainers,correctionSummary}){
+ const held=availableHeldCents(state.credits);
+ const {writeOffCents,preCreditCents,use,totalCents}=replacementAmounts({
+  billedCents:state.billedCents,heldCents:held,chargeCents:spec.total,writeOffs,payments
+ });
+ const retainerCents=Math.round(payments.retainerPaymentTotal*100);
+ return {customer_id:scope.customerId,lastInvoiceDate:null,invoiceTotal:totalCents/100,
+  preRetainerInvoiceTotal:(preCreditCents-retainerCents)/100,retainerAppliedToInvoice:retainerCents/100,remainingRetainer:retainers.retainerTotal,
+  preCreditInvoiceTotal:preCreditCents/100,heldCreditAvailable:held/100,heldCreditApplied:use/100,
+  outstandingInvoices:{outstandingInvoiceTotal:state.billedCents/100,outstandingInvoiceRecords:targets.filter(t=>t.remaining!==0).map(t=>t.latestRow)},
+  payments,retainers,writeOffs:{writeOffTotal:writeOffCents/100,writeOffsListedTotal:writeOffCents/100,writeOffRecords:writeOffs,allWriteOffRecords:writeOffs},
+  transactions:{transactionsTotal:spec.total/100,transactionRecords:spec.lines.map((l,i)=>({jobID:i+1,jobDescription:l.description,jobTotal:Number(l.amount)})),allTransactionRecords:spec.lines.map(l=>({total_transaction:Number(l.amount),is_transaction_billable:true,original_transaction_id:l.originalTransactionId}))},correctionLines:spec.lines,correctionSummary,receiptSummary:[]};
+}
+async function replacement(trx,scope,original,spec,actorId,pending){
  await require('../payments/receipt-finalize').prepare(trx,scope,spec.date);
  const state=await ledger.read(trx,scope),targets=await require('../payments/payment-logic').getCurrentChainTargets(trx,scope.accountId,scope.customerId);
  const map={[scope.customerId]:{customer_id:scope.customerId,invoiceNote:`Replacement of ${original.invoice_number}. Original preserved and marked void. ${spec.why}`,issueReason:spec.why,includeCreditStatement:true}};
- const query=await require('../invoice/createInvoice/createInvoiceQueries').fetchInitialQueryItems(trx,map,scope.accountId,{billingDate:spec.date});
  const account=await require('../billingEntities/invoice-entity').letterhead(trx,scope.accountId,(await invoices.getAccountPayToInfo(trx,scope.accountId)));
- const held=availableHeldCents(state.credits),use=Math.min(held,Math.max(0,state.billedCents+spec.total));
- const total=(state.billedCents+spec.total-use)/100;
- const calculated={customer_id:scope.customerId,lastInvoiceDate:null,invoiceTotal:total,preRetainerInvoiceTotal:total,retainerAppliedToInvoice:0,remainingRetainer:0,preCreditInvoiceTotal:(state.billedCents+spec.total)/100,heldCreditAvailable:held/100,heldCreditApplied:use/100,
-  outstandingInvoices:{outstandingInvoiceTotal:state.billedCents/100,outstandingInvoiceRecords:targets.filter(t=>t.remaining!==0).map(t=>t.latestRow)},
-  payments:{paymentTotal:0,retainerPaymentTotal:0,paymentRecords:[],allPaymentRecords:[]},writeOffs:{writeOffTotal:0,writeOffRecords:[],allWriteOffRecords:[]},retainers:{retainerTotal:0,retainerRecords:[],events:[]},
-  transactions:{transactionsTotal:spec.total/100,transactionRecords:spec.lines.map((l,i)=>({jobID:i+1,jobDescription:l.description,jobTotal:Number(l.amount)})),allTransactionRecords:spec.lines.map(l=>({total_transaction:Number(l.amount),is_transaction_billable:true,original_transaction_id:l.originalTransactionId}))},correctionLines:spec.lines,correctionSummary:await service.statementItems(trx,scope),receiptSummary:[]};
+ const billingEntity=account.entity_letterhead,billingYear=Number(spec.date.slice(0,4));
+ const [lastInvoiceNumber,customerInformation]=await Promise.all([
+  invoices.getLastInvoiceNumber(trx,scope.accountId,{year:billingYear,prefix:billingEntity.invoice_prefix}),
+  invoices.getCustomerInformation(trx,scope.accountId,[scope.customerId])
+ ]);
+ const query={billingEntity,billingYear,lastInvoiceNumber,customerInformation};
+ const calculated=replacementCalculation({scope,state,targets,spec,...pending,correctionSummary:await service.statementItems(trx,scope)});
  const [detail]=await require('../invoice/createInvoice/addDetailToInvoice/addInvoiceDetail').addInvoiceDetails([calculated],query,map,account,'',spec.date);
  await require('../billingEntities/invoice-entity').commitNumbers(trx,scope.accountId,[detail.invoiceNumber]);
  const buffer=await require('../../pdfCreator/templateOne/templateOneOrchestrator').createPDF(detail);
  const path=await require('../../pdfCreator/zipOrchestrator').createAndSaveZip([{buffer,metadata:{customerID:scope.customerId,type:'pdf',displayName:'Corrected_invoice'}}],account,'invoicing/invoice_images',`${detail.invoiceNumber}.zip`,{runID:randomUUID(),customerID:scope.customerId});
- const object=require('../invoice/invoiceDataInsertions/dataInsertionOrchestrator').newInvoiceObject(detail,{[scope.customerId]:path},actorId,spec.date);
+ const {newInvoiceObject,stampPayments}=require('../invoice/invoiceDataInsertions/dataInsertionOrchestrator');
+ const object=newInvoiceObject(detail,{[scope.customerId]:path},actorId,spec.date);
  const parent=await invoices.createInvoice(trx,{...object,billing_entity_id:scope.entityId});
  await invoices.zeroOutAbsorbedInvoices(trx,scope.accountId,scope.customerId,parent,targets.map(t=>t.parent.customer_invoice_id));
+ await stampPayments(trx,parent,detail.payments.allPaymentRecords.map(p=>p.payment_id));
  await require('../payments/receipt-finalize').append(trx,scope,parent,detail,actorId);
  return {parent,detail};
 }
@@ -122,7 +180,7 @@ async function commit(db,args){
   for(const lot of p.memoLots){let available=lot.availableCents;for(const o of state.obligations.filter(o=>Number(o.original_invoice_id)===parent.customer_invoice_id)){const n=Math.min(available,o.openCents);if(n<=0)continue;await ledger.consumeCredit(trx,scope,lot,o,n,{date:spec.date,actorId:args.actorId,reason:spec.why,compatibility:false});available-=n;o.openCents-=n;}}
   if(spec.transfer)for(const lot of released.filter(l=>l.kind==='held_receipt')){const transferKey=randomUUID();await trx('client_credit_events').insert({...base(scope),credit_id:lot.credit_id,amount:v.dollars(lot.releasedCents),direction:-1,kind:'transfer',transfer_key:transferKey,effective_date:spec.date,reason:spec.why});await trx('client_credit_lots').insert({...base(target),kind:'held_receipt',amount:v.dollars(lot.releasedCents),origin_receipt_id:lot.origin_receipt_id,source_key:`transfer/${transferKey}`,effective_date:spec.date,derivation_label:`Explicit rebill credit transfer from business ${scope.entityId}`});}
   await service.assertReconciled(trx,scope);
-  const result=await ctx.run(target.entityId,()=>replacement(trx,target,parent,spec,args.actorId,vid));
+  const result=await ctx.run(target.entityId,()=>replacement(trx,target,parent,spec,args.actorId,p.pending));
   const [link]=await trx('rebill_links').insert({...base(scope),void_id:vid,original_invoice_id:parent.customer_invoice_id,replacement_invoice_id:result.parent.customer_invoice_id,replacement_entity_id:target.entityId,lines:JSON.stringify(spec.lines),source_evidence:JSON.stringify(p.p.issue?.payload || {original:parent}),reason:spec.why,actor_id:args.actorId,effective_date:spec.date}).returning('*');
   await ctx.run(target.entityId,()=>locks.captureIssue(trx,result.parent,result.detail,args.actorId));
   const originalIssue=p.p.issue || await locks.captureIssue(trx,parent,null,args.actorId);
@@ -131,4 +189,4 @@ async function commit(db,args){
   return {void:voided,rebill:link,replacement:result.parent,impact:p.impact,message:'Original preserved and marked void. Corrected invoice finalized with a new number.'};
  });
 }
-module.exports={preview,commit,release};
+module.exports={preview,commit,release,pendingStatementItems,replacementCalculation};

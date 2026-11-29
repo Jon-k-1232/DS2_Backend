@@ -1,3 +1,9 @@
+const { NOT_PROCESSED } = require('./held-groups');
+
+// Recurring fees carry no work description (migration 043; the database allows a
+// NULL only for them).
+const RECURRING_WORK_LABEL = 'Recurring charge';
+
 const _pad2 = n => String(n).padStart(2, '0');
 // Local calendar date — node-postgres parses DATE columns to local midnight.
 const _localISODate = d => `${d.getFullYear()}-${_pad2(d.getMonth() + 1)}-${_pad2(d.getDate())}`;
@@ -52,10 +58,10 @@ const listPendingHeldEntries = async (
    const offset = Math.max(0, (Number(page) - 1) * Number(limit));
 
    const applyFilters = qb => {
-      qb = qb
-         .where({ 'te.account_id': accountId, 'te.is_processed': false, 'te.is_deleted': false })
-         .whereNotNull('te.hold_reason');
-      if (holdReason) qb = qb.andWhere('te.hold_reason', holdReason);
+      // Every unprocessed row is in the queue, with or without a hold reason.
+      qb = qb.where({ 'te.account_id': accountId, 'te.is_processed': false, 'te.is_deleted': false });
+      if (holdReason === NOT_PROCESSED) qb = qb.whereNull('te.hold_reason');
+      else if (holdReason) qb = qb.andWhere('te.hold_reason', holdReason);
       if (timesheetName) qb = qb.andWhere('te.timesheet_name', timesheetName);
       if (dateStart) qb = qb.andWhere('te.date', '>=', dateStart);
       if (dateEnd) qb = qb.andWhere('te.date', '<=', dateEnd);
@@ -110,7 +116,11 @@ const listPendingHeldEntries = async (
    };
    const heldDir = sortDirection === 'asc' ? 'asc' : 'desc';
    const heldOrderCol = typeof sortField === 'string' && Object.hasOwn(HELD_SORT_MAP, sortField) ? HELD_SORT_MAP[sortField] : 'te.created_at';
-   const finalEntries = await entries.orderBy(heldOrderCol, heldDir).limit(limit).offset(offset);
+   // Rows without a stored reason sort and read as NOT_PROCESSED.
+   if (heldOrderCol === 'te.hold_reason') entries.orderByRaw(`coalesce(te.hold_reason, '${NOT_PROCESSED}') ${heldDir}`);
+   else entries.orderBy(heldOrderCol, heldDir);
+   const finalEntries = (await entries.limit(limit).offset(offset))
+      .map(e => ({ ...e, hold_reason: e.hold_reason ?? NOT_PROCESSED }));
 
    const [{ count }] = await applyFilters(baseFromJoin(db.queryBuilder())).count({ count: '*' });
 
@@ -169,7 +179,7 @@ const listConsolidatedTransactions = async (
    const baseFromJoin = q => q
       .from('customer_transactions as t')
       .innerJoin('customers as c', 'c.customer_id', 't.customer_id')
-      .innerJoin('customer_general_work_descriptions as g', 'g.general_work_description_id', 't.general_work_description_id')
+      .leftJoin('customer_general_work_descriptions as g', 'g.general_work_description_id', 't.general_work_description_id')
       .leftJoin('users as u', 'u.user_id', 't.logged_for_user_id')
       .leftJoin('customer_invoices as i', 'i.customer_invoice_id', 't.customer_invoice_id')
       .leftJoin('customer_jobs as cj', 'cj.customer_job_id', 't.customer_job_id')
@@ -222,7 +232,11 @@ const listConsolidatedTransactions = async (
    };
    const dir = sortDirection === 'asc' ? 'asc' : 'desc';
    const orderCol = typeof sortField === 'string' && Object.hasOwn(SORT_MAP, sortField) ? SORT_MAP[sortField] : 't.transaction_date';
-   const finalTransactions = await transactionsQuery.orderBy(orderCol, dir).limit(limit).offset(offset);
+   // Sort by the label the row shows, including the one filled in below.
+   if (orderCol === 'g.general_work_description') transactionsQuery.orderByRaw(`coalesce(g.general_work_description, '${RECURRING_WORK_LABEL}') ${dir}`);
+   else transactionsQuery.orderBy(orderCol, dir);
+   const finalTransactions = (await transactionsQuery.limit(limit).offset(offset))
+      .map(t => ({ ...t, general_work_description: t.general_work_description ?? RECURRING_WORK_LABEL }));
 
    const [{ count: totalCount, sum: totalSumRaw }] = await applyFilters(baseFromJoin(db.queryBuilder())).count('* as count').sum('t.total_transaction as sum');
    const pageSum = finalTransactions.reduce((acc, t) => acc + Number(t.total_transaction || 0), 0);
@@ -377,8 +391,8 @@ const applyHeldEntry = async (db, accountId, entryId, edits, editingUserId,
 };
 
 /**
- * Lists timesheet_entry IDs that haven't yet been processed through the
- * Bedrock orchestrator (legacy backlog from before the rewrite, plus any
+ * Lists timesheet_entry IDs to send (or send again) through the Bedrock
+ * orchestrator (legacy backlog from before the rewrite, rows never run, and
  * rows that errored out on a previous Bedrock attempt). Used by the
  * "Process pending with AI" button on the Billing Review page so the
  * billing person can clear the backlog without re-uploading every tracker.
@@ -388,7 +402,8 @@ const applyHeldEntry = async (db, accountId, entryId, edits, editingUserId,
  *      and any row whose hold_reason was set without ai_attempted_at being
  *      written.
  *   'errored' — just rows that errored on Bedrock. Use after fixing IAM.
- *   'all_held' — every still-held row regardless of why. Use sparingly.
+ *   'all_held' — every row in the Work review queue: held for any reason, or
+ *      with no hold reason (not processed yet). Use sparingly.
  */
 const listEntriesForReprocess = async (db, accountId, { mode = 'unprocessed', limit = 500 } = {}) => {
    let query = db('timesheet_entries')
@@ -398,9 +413,7 @@ const listEntriesForReprocess = async (db, accountId, { mode = 'unprocessed', li
       query = query.whereNull('ai_attempted_at');
    } else if (mode === 'errored') {
       query = query.where('hold_reason', 'bedrock_error');
-   } else if (mode === 'all_held') {
-      query = query.whereNotNull('hold_reason');
-   } else {
+   } else if (mode !== 'all_held') {
       throw _serviceError('BAD_MODE', `unknown reprocess mode: ${mode}`);
    }
 
@@ -409,6 +422,7 @@ const listEntriesForReprocess = async (db, accountId, { mode = 'unprocessed', li
 };
 
 const invoiceAnomalyCheck = async (db, accountId, { customerId, periodStart, periodEnd, lookbackPeriods = 6 }) => {
+   const { excludeSkippedRecurring } = require('../transactions/transactions-service');
    const periodStartDate = new Date(periodStart);
    const periodEndDate = new Date(periodEnd);
    const periodMs = periodEndDate.getTime() - periodStartDate.getTime();
@@ -420,12 +434,14 @@ const invoiceAnomalyCheck = async (db, accountId, { customerId, periodStart, per
       .where({ account_id: accountId, customer_id: customerId })
       .where('transaction_date', '>=', periodStart)
       .where('transaction_date', '<=', periodEnd)
+      .modify(excludeSkippedRecurring, db)
       .sum({ sum_current: 'total_transaction' });
 
    const [{ sum_lookback }] = await db('customer_transactions')
       .where({ account_id: accountId, customer_id: customerId })
       .where('transaction_date', '>=', lookbackStart.toISOString().slice(0, 10))
       .where('transaction_date', '<', periodStart)
+      .modify(excludeSkippedRecurring, db)
       .sum({ sum_lookback: 'total_transaction' });
 
    const current = Number(sum_current || 0);

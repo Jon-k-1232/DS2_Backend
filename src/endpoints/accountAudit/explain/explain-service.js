@@ -7,6 +7,8 @@ const { ruleError } = require('../../payments/ledger-helpers');
 const logic = require('./explain-logic');
 const queries = require('./explain-queries');
 const flags = require('../integrity/integrity-flags');
+const util = require('util');
+const { timed } = require('../../../utils/phaseTiming');
 
 const SEVERITY_RANK = { money: 0, record: 1, info: 2 };
 const sumOf = (parts, pick) => logic.round2(parts.reduce((n, p) => n + Number(pick(p) || 0), 0));
@@ -204,9 +206,35 @@ function assemble({ customer, customerId, entityId = null, parts }) {
  * `period` is the grid's billing period ({ billingDate, workThroughDate }), so a line the
  * statement could not include (future or out of period) never raises a warning.
  */
-async function preBillChecks(db, accountId, rows, { legacyGate = legacyGateSetting(), period = null } = {}) {
-   const data = await queries.loadPreBillRows(db, accountId, rows, { period });
-   return logic.preBillChecks({ rows, ...data, legacyGate });
+async function preBillChecks(db, accountId, rows, { legacyGate = legacyGateSetting(), period = null, preloaded = null } = {}) {
+   let data;
+   if (preloaded && preloaded.matches(db, accountId, rows, period)) {
+      const loaded = await preloaded.result;
+      if (!loaded.ok) throw loaded.error;
+      data = loaded.data;
+   } else {
+      data = await timed('preBill.load', () => queries.loadPreBillRows(db, accountId, rows, { period }));
+   }
+   return timed('preBill.logic', () => logic.preBillChecks({ rows, ...data, legacyGate }), { rows: rows.length });
 }
 
-module.exports = { explain, assemble, explainScope, preBillChecks, computeEngine, arOutstanding, readScope, newestThrough };
+// loadPreBillRows reads only each row's customer_id and billing_entity_id, in order (its scope list).
+const preBillScopeKeys = rows => rows.map(r => `${r.customer_id}:${r.billing_entity_id ?? ''}`);
+
+/**
+ * Starts the pre-bill load (queries.loadPreBillRows) early, as soon as the listed clients are known, and returns a
+ * handle to pass as preBillChecks({ preloaded }). The handle is used only for the SAME db, account, period and the
+ * same customer/business sequence (the only row fields the load reads); otherwise preBillChecks loads again. It never
+ * rejects: a load error is kept and rethrown by preBillChecks, so a handle nobody consumes (the route answered with
+ * an earlier error) leaves no unhandled rejection and logs nothing.
+ */
+function preloadPreBillRows(db, accountId, rows, { period = null } = {}) {
+   const keys = preBillScopeKeys(rows);
+   const result = timed('preBill.load', () => queries.loadPreBillRows(db, accountId, rows, { period }))
+      .then(data => ({ ok: true, data }), error => ({ ok: false, error }));
+   const matches = (db2, accountId2, rows2, period2) => db2 === db && String(accountId2) === String(accountId) && period2 === period
+      && util.isDeepStrictEqual(preBillScopeKeys(rows2), keys);
+   return { result, matches };
+}
+
+module.exports = { explain, assemble, explainScope, preBillChecks, preloadPreBillRows, computeEngine, arOutstanding, readScope, newestThrough };

@@ -6,6 +6,12 @@ const validRelations = (query, db, staff = true) => query.andWhere(function () {
       if (staff) this.whereNotNull('users.user_id').whereNotNull('customer_general_work_descriptions.general_work_description_id');
    }).orWhereExists(db('public.recurring_charge_occurrences as ro').select(db.raw('1')).whereRaw('ro.transaction_id=customer_transactions.transaction_id AND ro.account_id=customer_transactions.account_id AND ro.customer_id=customer_transactions.customer_id'));
 });
+// A skipped recurring period keeps its nonbillable charge row and amount as
+// evidence (registers still show it), but it is never earned or billed. Money
+// totals and statement eligibility leave it out. For queries on customer_transactions.
+const excludeSkippedRecurring = (query, db) => query.whereNotExists(db('public.recurring_charge_occurrences as skipped').select(db.raw('1'))
+   .where('skipped.state', 'skipped')
+   .whereRaw('skipped.transaction_id=customer_transactions.transaction_id AND skipped.account_id=customer_transactions.account_id'));
 const buildActiveTransactionsQuery = (db, accountID) => {
    return db
       .select(
@@ -68,6 +74,12 @@ const applyTransactionsSearchFilter = (query, searchTerm) => {
 };
 
 const transactionsService = {
+   excludeSkippedRecurring,
+
+   getSkippedRecurringTransactions(db, accountID, transactionIDs) {
+      return db('public.recurring_charge_occurrences').select('transaction_id').where({ account_id: accountID, state: 'skipped' }).whereIn('transaction_id', transactionIDs);
+   },
+
    // Must stay desc, used in finding if an invoice has to be created
    getActiveTransactions(db, accountID) {
       return buildActiveTransactionsQuery(db, accountID).orderBy('customer_transactions.created_at', 'desc');

@@ -1,6 +1,7 @@
 const express = require('express');
 const path = require('path');
 const { enforceAccountId } = require('../auth/account-scope');
+const entityContext = require('../billingEntities/entity-context');
 const invoiceRouter = express.Router();
 invoiceRouter.param('accountID', enforceAccountId);
 const { workPeriod } = require('./workPeriod');
@@ -36,6 +37,7 @@ const { randomUUID } = require('crypto');
 const { validateSelection } = require('./creditSelection');
 const { ruleError, lockCustomerLedger } = require('../payments/ledger-helpers');
 const { committedResponse } = require('../../utils/committedResponse');
+const phaseTiming = require('../../utils/phaseTiming');
 
 // The firm's billing calendar day (America/Phoenix by default) — see billingDate.js.
 const { billingDateToday } = require('./billingDate');
@@ -170,37 +172,72 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
    let period;
    try { period = workPeriod(req.query.workThroughDate, billingDate); }
    catch (err) { return res.status(400).send({ status: 400, message: err.message }); }
-   let internalIds;
-   try {
-      internalIds = await loadInternalCustomerIds(db, Number(accountID));
-   } catch (e) {
+   // Phases run as early as their inputs allow. Every read here is its own short read-only transaction on a pooled
+   // connection (utils/auditContext), so concurrency changes no snapshot semantics: the phases never shared one.
+   // Each phase's outcome is captured (settle) and examined in the ORIGINAL order, so the same failure yields the
+   // same response and the same log lines; a phase nobody examines (an earlier one failed) is simply discarded.
+   const settle = promise => promise.then(value => ({ ok: true, value }), error => ({ ok: false, error }));
+   const routeStart = phaseTiming.begin('route');
+   const internalP = settle(phaseTiming.timed('internalIds', () => loadInternalCustomerIds(db, Number(accountID))));
+   const foundP = settle(phaseTiming.timed('eligibility', () => findCustomersNeedingInvoices(db, accountID, billingDate, period)));
+   const internal = await internalP;
+   if (!internal.ok) {
       return res.status(500).send({ status: 500, message: 'Unable to identify internal clients. Refresh before selecting invoices.' });
    }
-   let eligibleRows;
-   try {
-      eligibleRows = await attachLateWork(db, accountID,
-         await findCustomersNeedingInvoices(db, accountID, billingDate, period), billingDate);
-   } catch (err) {
-      return res.status(500).send({ status: 500, message: 'Unable to load billing eligibility.' });
-   }
-   const activeOutstandingBalances = eligibleRows.filter(c => !internalIds.has(Number(c.customer_id)));
-   const internalExcludedCount = new Set(eligibleRows.filter(c => internalIds.has(Number(c.customer_id))).map(c => Number(c.customer_id))).size;
+   const internalIds = internal.value;
+   const found = await foundP;
+   if (!found.ok) return res.status(500).send({ status: 500, message: 'Unable to load billing eligibility.' });
+
+   // attachLateWork only adds late-work columns to each row (same rows, same order, same customer_id and
+   // billing_entity_id). The engine, the audit lookup and the pre-bill LOAD read nothing but those two ids, so
+   // they start now, from the same listed clients, alongside the late-work query.
+   const listed = found.value.filter(c => !internalIds.has(Number(c.customer_id)));
+   const lateP = settle(phaseTiming.timed('lateWork', () => attachLateWork(db, accountID, found.value, billingDate)));
 
    // Run the same invoice calculation engine used at submission time so the
    // frontend can show — and accurately filter on — the real invoice total for
    // each customer (retainers, write-offs, etc. all applied).
+   // One engine pass per business scope, concurrently: each pass runs in its own entity scope (AsyncLocalStorage)
+   // and writes only its own `${customer}:${business}` keys, so the maps hold exactly what the sequential loop wrote.
    let invoiceTotalMap = {};
    const creditMap={};
-   try {
+   const engineP = settle(phaseTiming.timed('engine', async () => {
       const scope=require('../billingEntities/entity-context');
-      const groups=[...new Set(activeOutstandingBalances.map(c=>c.billing_entity_id || null))];
-      for(const entityId of groups) await scope.run(entityId,async()=>{
-         const invoicesToCreate=activeOutstandingBalances.filter(c=>(c.billing_entity_id || null)===entityId).map(c=>({customer_id:c.customer_id,showWriteOffs:false}));
-         const invoiceQueryData=await fetchInitialQueryItems(db,Object.fromEntries(invoicesToCreate.map(c=>[c.customer_id,c])),accountID,{billingDate,...period});
-         for(const inv of calculateInvoices(invoicesToCreate,invoiceQueryData)){const key=`${inv.customer_id}:${entityId || ''}`;invoiceTotalMap[key]=Number(inv.invoiceTotal || 0);creditMap[key]={held_credit_available:inv.heldCreditAvailable,held_credit_applied:inv.heldCreditApplied,pre_credit_total:inv.preCreditInvoiceTotal};}
-      });
-   } catch (e) {
+      const groups=[...new Set(listed.map(c=>c.billing_entity_id || null))];
+      return Promise.all(groups.map(entityId => scope.run(entityId,async()=>{
+         const invoicesToCreate=listed.filter(c=>(c.billing_entity_id || null)===entityId).map(c=>({customer_id:c.customer_id,showWriteOffs:false}));
+         const invoiceQueryData=await phaseTiming.timed('engine.business',
+            () => fetchInitialQueryItems(db,Object.fromEntries(invoicesToCreate.map(c=>[c.customer_id,c])),accountID,{billingDate,...period}), { clients: invoicesToCreate.length });
+         const t = phaseTiming.begin('engine.calculate', { clients: invoicesToCreate.length });
+         try { return { entityId, invoices: calculateInvoices(invoicesToCreate,invoiceQueryData) }; } finally { phaseTiming.end(t); }
+      })));
+   }));
+
+   // Most recent audit per customer (see below): its only input is the listed customer ids, in order.
+   const auditsP = settle(phaseTiming.timed('audits', () => db('account_audits')
+      .select(db.raw('DISTINCT ON (customer_id, billing_entity_id) customer_id, billing_entity_id, created_at AS last_audit_at, audit_balance AS last_audit_balance, app_invoice_total AS last_app_invoice_total'))
+      .where('account_id', accountID)
+      .whereIn('customer_id', listed.map(c => c.customer_id))
+      .where('status', 'completed')
+      .orderByRaw('customer_id, billing_entity_id, created_at DESC')));
+
+   // Pre-bill load (explain-service preloadPreBillRows): never rejects, used below only for the same scopes.
+   const explainService = require('../accountAudit/explain/explain-service');
+   const preBillPreload = explainService.preloadPreBillRows(db, accountID, listed, { period });
+
+   const late = await lateP;
+   if (!late.ok) return res.status(500).send({ status: 500, message: 'Unable to load billing eligibility.' });
+   const eligibleRows = late.value;
+   const activeOutstandingBalances = eligibleRows.filter(c => !internalIds.has(Number(c.customer_id)));
+   const internalExcludedCount = new Set(eligibleRows.filter(c => internalIds.has(Number(c.customer_id))).map(c => Number(c.customer_id))).size;
+
+   const engine = await engineP;
+   if (!engine.ok) {
       return res.status(500).send({ status: 500, message: 'Unable to calculate statement balances. Refresh before selecting invoices.' });
+   }
+   // Applied in business order, each pass's invoices in calculateInvoices order: the order the sequential loop wrote them.
+   for (const { entityId, invoices } of engine.value) {
+      for(const inv of invoices){const key=`${inv.customer_id}:${entityId || ''}`;invoiceTotalMap[key]=Number(inv.invoiceTotal || 0);creditMap[key]={held_credit_available:inv.heldCreditAvailable,held_credit_applied:inv.heldCreditApplied,pre_credit_total:inv.preCreditInvoiceTotal};}
    }
 
    // Merge the real invoice_total into each eligibility row
@@ -214,16 +251,15 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
    // independently-recomputed balance matched the app's invoice total.  If the
    // most recent audit FAILED (mismatch), last_audit_at stays null so the grid
    // renders blank instead of a misleading green check.
-   const customerIds = balancesWithTotals.map(c => c.customer_id);
+   // (The query started above, for the same customer ids in the same order: balancesWithTotals keeps the listed rows.)
    let lastAuditMap = {};
    try {
-      const latestAudits = await db('account_audits')
-         .select(db.raw('DISTINCT ON (customer_id, billing_entity_id) customer_id, billing_entity_id, created_at AS last_audit_at, audit_balance AS last_audit_balance, app_invoice_total AS last_app_invoice_total'))
-         .where('account_id', accountID)
-         .whereIn('customer_id', customerIds)
-         .where('status', 'completed')
-         .orderByRaw('customer_id, billing_entity_id, created_at DESC');
-      lastAuditMap = latestAudits.reduce((map, a) => ({ ...map, [`${a.customer_id}:${a.billing_entity_id || ''}`]: a }), {});
+      const audits = await auditsP;
+      if (!audits.ok) throw audits.error;
+      // Same object as the former reduce with spread (a later row for a key replaces the value, the key keeps its
+      // first position), built in linear instead of quadratic time.
+      lastAuditMap = {};
+      for (const a of audits.value) lastAuditMap[`${a.customer_id}:${a.billing_entity_id || ''}`] = a;
    } catch (e) {
       console.warn('[AccountsWithBalance] audit lookup failed:', e.message);
    }
@@ -232,13 +268,15 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
    // client from two set-based queries. A warning only; a failure here never hides the grid
    // and never blocks submission. When the detectors cannot run, a clean result is NOT claimed:
    // every row says status 'unavailable' and keeps the warnings its own row already proves.
+   // The load started above (preloaded); the logic runs here on balancesWithTotals, as before.
    let checksMap = new Map(), checksAvailable = true;
    try {
-      checksMap = await require('../accountAudit/explain/explain-service').preBillChecks(db, accountID, balancesWithTotals, { period });
+      checksMap = await phaseTiming.timed('preBill', () => explainService.preBillChecks(db, accountID, balancesWithTotals, { period, preloaded: preBillPreload }));
    } catch (e) {
       checksAvailable = false;
       console.warn('[AccountsWithBalance] pre-bill checks failed:', e.message);
    }
+   const responseStart = phaseTiming.begin('response');
    const known = row => [...(row.openDraftId != null ? ['open_draft'] : []), ...(Number(row.lateCount) > 0 ? ['late_work'] : [])];
    const checksFor = row => {
       if (!checksAvailable) { const codes = known(row); return { count: codes.length, codes, status: 'unavailable' }; }
@@ -276,6 +314,8 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
       ])
    };
 
+   phaseTiming.end(responseStart);
+   phaseTiming.end(routeStart);
    res.send({
       outstandingBalanceList: { activeOutstandingBalancesData },
       message: 'Successfully retrieved balance.',
@@ -332,7 +372,8 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
          });
          if (recurring.generated || recurring.catchUpRequired) {
             return res.status(409).send({ status: 409, code: 'RECURRING_REVIEW_REQUIRED', recurring, skippedCustomers,
-               message: recurring.generated ? 'Due recurring charges were prepared. Refresh Create Invoice and review them before finalizing.' : 'Recurring catch-up or plan review is required before finalizing this business.' });
+               message: [recurring.generated ? 'Due recurring charges were prepared. Refresh Create Invoice and review them before finalizing.' : 'Recurring catch-up or plan review is required before finalizing this business.',
+                  ...(recurring.skippedPlans || []).map(plan => plan.notice)].join(' ') });
          }
       }
 
@@ -484,6 +525,20 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
    }
 });
 
+// Both issued revisions and legacy originals can be reprinted by storage key.
+async function archivedInvoices(trx, accountId, s3Key) {
+   const revisions = await trx('invoice_revisions as r').join('invoice_issues as i', function () {
+      this.on('i.invoice_id', '=', 'r.invoice_id').andOn('i.account_id', '=', 'r.account_id');
+   }).where('r.account_id', accountId).where('r.artifact_key', s3Key)
+      .select('i.customer_id', 'i.billing_entity_id', 'r.invoice_id', 'r.revision');
+   const originals = await trx('customer_invoices').where({ account_id: accountId, invoice_file_location: s3Key })
+      .whereNull('parent_invoice_id').select('customer_id', 'billing_entity_id', 'customer_invoice_id');
+   const revised = new Set(revisions.map(row => row.invoice_id));
+   return revisions.concat(originals.filter(row => !revised.has(row.customer_invoice_id)).map(row => ({
+      customer_id: row.customer_id, billing_entity_id: row.billing_entity_id, invoice_id: row.customer_invoice_id, revision: null
+   })));
+}
+
 invoiceRouter.route('/downloadFile/:accountID/:userID').get(async (req, res) => {
    try {
       const { accountID } = req.params;
@@ -518,6 +573,21 @@ invoiceRouter.route('/downloadFile/:accountID/:userID').get(async (req, res) => 
          return res.status(403).send({ message: 'You do not have access to this file.', status: 403 });
       }
 
+      if (req.billingEntity) {
+         // Look across the account's effective entity views to distinguish a
+         // different business's archive from a batch export with no invoice row.
+         let archived;
+         try {
+            archived = await entityContext.run(null, () => db.transaction(trx => archivedInvoices(trx, Number(accountID), s3Key)));
+         } catch (error) {
+            return res.status(500).send({ status: 500, message: 'Unable to verify the invoice business. Please retry.' });
+         }
+         const individualArchive = s3Key.startsWith(`${accountRow.storage_slug}/invoicing/invoice_images/`);
+         if ((archived.length || individualArchive) && !archived.some(row => row.billing_entity_id === req.billingEntity.billing_entity_id)) {
+            return res.status(404).send({ status: 404, message: 'Invoice not found.' });
+         }
+      }
+
       try {
          const { body, metadata } = await getObject(s3Key);
 
@@ -531,16 +601,11 @@ invoiceRouter.route('/downloadFile/:accountID/:userID').get(async (req, res) => 
          // event. Draft exports have no issued membership and log nothing.
          try {
             await db.transaction(async trx => {
-               const archived = await trx('invoice_revisions as r').join('invoice_issues as i', function () {
-                  this.on('i.invoice_id', '=', 'r.invoice_id').andOn('i.account_id', '=', 'r.account_id');
-               }).where('r.account_id', Number(accountID)).where('r.artifact_key', s3Key)
-                  .select('i.customer_id', 'r.invoice_id', 'r.revision');
-               const known = new Set(archived.map(row => row.invoice_id));
-               const legacy = await trx('customer_invoices').where({ account_id:Number(accountID),invoice_file_location:s3Key })
-                  .whereNull('parent_invoice_id').select('customer_id','customer_invoice_id');
-               for (const row of legacy) if (!known.has(row.customer_invoice_id)) archived.push({customer_id:row.customer_id,invoice_id:row.customer_invoice_id,revision:null});
-               if (archived.length) await trx('audit_actions').insert(archived.map(row => ({ account_id:Number(accountID), customer_id:row.customer_id,
-                  action:'invoice_reprint', detail:{invoice_id:row.invoice_id,revision:row.revision,artifact_key:s3Key} })));
+               const archived = await archivedInvoices(trx, Number(accountID), s3Key);
+               if (archived.length) await trx('audit_actions').insert(archived.map(row => ({
+                  account_id: Number(accountID), customer_id: row.customer_id, action: 'invoice_reprint',
+                  detail: { invoice_id: row.invoice_id, revision: row.revision, artifact_key: s3Key }
+               })));
             });
          } catch (error) {
             return res.status(500).send({status:500,message:'Unable to record the invoice reprint. Please retry.'});

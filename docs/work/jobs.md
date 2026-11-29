@@ -155,7 +155,7 @@ New-job UI chooses a billing business. Existing shared jobs can serve explicitly
 
 ## H4 recurring jobs
 
-A recurring plan may select an open same-client/business job or use a description-only fee. Shared jobs remain supported. Generation refuses a missing, closed or wrong-business job, and maintains the existing job-family total when generating or editing a charge. Plan changes affect ungenerated periods only; [recurring billing](recurring-billing.md) owns those contracts.
+A recurring plan may select an open same-client/business job or use a description-only fee. Shared jobs remain supported. Generation does not charge a plan whose job is missing, closed or belongs to another business: preparation skips that plan with a notice and catch-up generation refuses it. Generating, editing or skipping a charge maintains the job-family total; skipped recurring charges add $0 to it. Plan changes affect ungenerated periods only; [recurring billing](recurring-billing.md) owns those contracts.
 
 ## H9 bounded job reads
 

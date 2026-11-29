@@ -333,6 +333,7 @@ timeTrackingRouter.post(
       const policyNote = 'Managers and admins can submit on behalf of team members; all other users may only submit their own time tracker files.';
 
       const accountIdNumber = Number(accountID);
+      const submitter = req.user;
       const userIdNumber = Number(userID);
       const ownerUserIdParam = req.query?.ownerUserID ?? req.query?.targetUserID ?? null;
       const ownerUserIdNumber = ownerUserIdParam ? Number(ownerUserIdParam) : userIdNumber;
@@ -396,18 +397,15 @@ timeTrackingRouter.post(
             note: policyNote
          });
       }
-      let requestingUserRecord;
       let userRecord;
       let accountRecord;
 
       try {
-         const [requesterRecord, ownerRecord, fetchedAccount] = await Promise.all([
-            fetchUserRecord(db, accountIdNumber, userIdNumber),
+         const [ownerRecord, fetchedAccount] = await Promise.all([
             fetchUserRecord(db, accountIdNumber, ownerUserIdNumber),
             fetchAccountRecord(db, accountIdNumber)
          ]);
 
-         requestingUserRecord = requesterRecord;
          userRecord = ownerRecord;
          accountRecord = fetchedAccount;
 
@@ -418,9 +416,9 @@ timeTrackingRouter.post(
             });
          }
 
-         const requesterRole = requestingUserRecord?.access_level?.toLowerCase?.() || '';
+         const requesterRole = submitter.access_level?.toLowerCase() || '';
          const allowedOverrideRoles = ['super admin', 'admin', 'manager'];
-         const isSelfSubmission = ownerUserIdNumber === userIdNumber;
+         const isSelfSubmission = ownerUserIdNumber === Number(submitter.user_id);
 
          if (!isSelfSubmission && !allowedOverrideRoles.includes(requesterRole)) {
             return res.status(403).json({
@@ -430,7 +428,7 @@ timeTrackingRouter.post(
          }
 
          console.log(
-            `[${new Date().toISOString()}] Starting tracker validation for account ${accountIdNumber}, submitted by user ${userIdNumber} for user ${ownerUserIdNumber}, file "${decodedOriginalName}".`
+            `[${new Date().toISOString()}] Starting tracker validation for account ${accountIdNumber}, submitted by user ${submitter.user_id} for user ${ownerUserIdNumber}, file "${decodedOriginalName}".`
          );
          const mode = process.env.UPLOAD_DESCRIPTION_CHECK || 'off';
          const checkEnabled = ['warn', 'enforce'].includes(mode);
@@ -468,9 +466,9 @@ timeTrackingRouter.post(
             submittedForUserId: ownerUserIdNumber,
             submittedForDisplayName: userRecord?.display_name || userRecord?.email || `User ${ownerUserIdNumber}`,
             submittedForEmail: userRecord?.email || null,
-            submittedByUserId: userIdNumber,
-            submittedByDisplayName: requestingUserRecord?.display_name || requestingUserRecord?.email || `User ${userIdNumber}`,
-            submittedByEmail: requestingUserRecord?.email || null
+            submittedByUserId: submitter.user_id,
+            submittedByDisplayName: submitter.display_name || submitter.email || `User ${submitter.user_id}`,
+            submittedByEmail: submitter.email || null
          };
          validationResult.metadata = metadata;
 
@@ -679,7 +677,7 @@ timeTrackingRouter.post(
                kickOffAutoIngestForEntryIds({
                   db,
                   accountId: accountIdNumber,
-                  userId: requestingUserRecord?.user_id || null,
+                  userId: submitter.user_id,
                   entryIds: insertedIds
                });
             }
@@ -714,7 +712,7 @@ timeTrackingRouter.post(
          // Enable by setting TIME_TRACKER_SEND_USER_SUCCESS_EMAILS=1
          const sendUserSuccessEmails = process.env.TIME_TRACKER_SEND_USER_SUCCESS_EMAILS === '1';
          const ownerEmail = validationResult.metadata?.submittedForEmail || userRecord?.email || null;
-         const submitterEmail = validationResult.metadata?.submittedByEmail || requestingUserRecord?.email || null;
+         const submitterEmail = validationResult.metadata?.submittedByEmail || submitter.email || null;
          const staffEmailSet = new Set((billingStaffEmails || []).map(e => (e || '').toLowerCase()));
 
          if (sendUserSuccessEmails) {
@@ -750,7 +748,7 @@ timeTrackingRouter.post(
          }
 
          console.log(
-            `[${new Date().toISOString()}] Tracker upload complete for "${decodedOriginalName}". Stored as "${storedFileName}". Submitted by user ${userIdNumber} for user ${ownerUserIdNumber}.`
+            `[${new Date().toISOString()}] Tracker upload complete for "${decodedOriginalName}". Stored as "${storedFileName}". Submitted by user ${submitter.user_id} for user ${ownerUserIdNumber}.`
          );
 
          const insertedIndexSet = new Set(dedupe.toInsertIndexes);

@@ -55,10 +55,21 @@ describe('billingReview-service listEntriesForReprocess', () => {
       expect(ids).to.deep.equal([2]);
    });
 
-   it("'all_held' mode picks up every still-held row regardless of why", async () => {
+   it("'all_held' mode picks up every queued row: held for any reason, or with no hold reason", async () => {
       const db = buildDb(rows);
       const ids = await billingReviewService.listEntriesForReprocess(db, 1, { mode: 'all_held' });
-      expect(ids).to.deep.equal([1, 2, 3, 5]);
+      expect(ids).to.deep.equal([1, 2, 3, 4, 5]);
+   });
+
+   it("'all_held' includes a row with no hold reason that AI already attempted, but never a processed or deleted one", async () => {
+      // e.g. held after an AI attempt, then released by a business assignment.
+      const db = buildDb([
+         { ...baseRow, timesheet_entry_id: 6, hold_reason: null, ai_attempted_at: new Date(), created_at: 1 },
+         { ...baseRow, timesheet_entry_id: 7, hold_reason: null, ai_attempted_at: null, is_processed: true, created_at: 2 },
+         { ...baseRow, timesheet_entry_id: 8, hold_reason: null, ai_attempted_at: null, is_deleted: true, created_at: 3 }
+      ]);
+      expect(await billingReviewService.listEntriesForReprocess(db, 1, { mode: 'all_held' })).to.deep.equal([6]);
+      expect(await billingReviewService.listEntriesForReprocess(db, 1, { mode: 'unprocessed' })).to.deep.equal([]);
    });
 
    it('respects the limit parameter and caps at 2000', async () => {

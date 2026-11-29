@@ -109,11 +109,19 @@ async function detail(db, args) {
   }));
 }
 async function event(trx, occurrence, kind, why, detail) { return trx('recurring_occurrence_events').insert({ ...base(occurrence), occurrence_id: occurrence.occurrence_id, kind, reason: why, detail }); }
+// Why this plan cannot generate against its optional job, or null when it can.
+async function jobProblem(trx, p) {
+  if (!p.job_id) return null;
+  const job = await trx('public.customer_jobs').where({ account_id: p.account_id, customer_id: p.customer_id, customer_job_id: p.job_id }).first();
+  const problem = !job ? 'is missing' : job.is_job_complete ? 'is closed' : job.billing_entity_id && job.billing_entity_id !== p.billing_entity_id ? 'belongs to another business' : null;
+  return problem && `The recurring job ${problem}. Edit the plan before generating.`;
+}
 async function generate(trx, p, period, { skip = false, reason: why, source }) {
   let transactionId = null;
   if (!skip) {
     if (!p.entity_active || !p.is_customer_active) throw ruleError(p.blockedReason || 'Client or business is inactive.', 409);
-    if (p.job_id) { const job = await trx('public.customer_jobs').where({ account_id: p.account_id, customer_id: p.customer_id, customer_job_id: p.job_id }).first(); if (!job || job.is_job_complete || job.billing_entity_id && job.billing_entity_id !== p.billing_entity_id) throw ruleError('The recurring job is missing, closed or belongs to another business. Edit the plan before generating.', 409); }
+    const problem = await jobProblem(trx, p);
+    if (problem) throw ruleError(problem, 409);
     const [t] = await trx('public.customer_transactions').insert({ ...base(p), customer_job_id: p.job_id, logged_for_user_id: null, general_work_description_id: null,
       detailed_work_description: `${p.description} (${period.periodStart} to ${period.periodEnd})`, transaction_date: period.dueDate,
       transaction_type: 'Charge', quantity: 1, unit_cost: p.recurring_bill_amount, total_transaction: p.recurring_bill_amount,
@@ -129,15 +137,21 @@ async function generate(trx, p, period, { skip = false, reason: why, source }) {
 }
 async function prepareInside(trx, args) {
   const before = await readDue(trx, args.accountId, args.body);
-  const generated = [];
+  const generated = [], skippedPlans = [];
+  // One plan that cannot generate is reported and left due; it never rolls back the others.
   for (const p of before.plans) {
-    if (!p.pending.length || p.blockedReason) continue;
-    await lockCustomerLedger(trx, args.accountId, p.customer_id);
+    if (!p.pending.length) continue;
+    let why = p.blockedReason;
+    if (!why) {
+      await lockCustomerLedger(trx, args.accountId, p.customer_id);
+      why = await jobProblem(trx, p);
+    }
+    if (why) { skippedPlans.push({ planId: p.recurring_customer_id, reason: why, notice: `Recurring plan ${p.recurring_customer_id} was skipped: ${why}` }); continue; }
     for (const period of p.pending.slice(0, 12)) generated.push(await ctx.run(p.billing_entity_id, () => audit.asSystem(`automation/recurring/${args.source || 'prepare'}`, () => generate(trx, p, period, {
       source: args.source || 'prepare', reason: 'Prepare scheduled recurring fee' }))));
   }
   const result = await readDue(trx, args.accountId, args.body);
-  return { ...result, generated: generated.length, generatedPeriods: generated.map(o => ({ planId: o.plan_id, period: v.day(o.period_start), occurrenceId: o.occurrence_id })),
+  return { ...result, skippedPlans, generated: generated.length, generatedPeriods: generated.map(o => ({ planId: o.plan_id, period: v.day(o.period_start), occurrenceId: o.occurrence_id })),
     skipped: result.plans.reduce((n, p) => n + p.occurrences.filter(o => o.state === 'skipped').length, 0),
     remaining: result.plans.reduce((n, p) => n + p.remaining, 0), catchUpRequired: result.plans.some(p => p.catchUpRequired || p.blockedReason && p.is_recurring_customer_active) };
 }
@@ -194,8 +208,9 @@ async function changeOccurrence(db, args, skip = false) {
     const changes = skip ? { is_transaction_billable: false } : { unit_cost: v.dollars(v.cents(args.body.amount)), total_transaction: v.dollars(v.cents(args.body.amount)), detailed_work_description: `${args.body.description.trim()} (${v.day(o.period_start)} to ${v.day(o.period_end)})` };
     await trx('public.customer_transactions').where({ transaction_id: o.transaction_id }).update(changes);
     const transaction = await trx('public.customer_transactions').where({ transaction_id: o.transaction_id }).first();
-    if (transaction.customer_job_id) await require('../transactions/sharedTransactionFunctions').updateRecentJobTotal(trx, transaction.customer_job_id, args.accountId, 0);
     const [updated] = await trx('recurring_charge_occurrences').where({ occurrence_id: o.occurrence_id }).update({ state: skip ? 'skipped' : 'generated', version: o.version + 1 }).returning('*');
+    // After the state change: the job total leaves out skipped periods.
+    if (transaction.customer_job_id) await require('../transactions/sharedTransactionFunctions').updateRecentJobTotal(trx, transaction.customer_job_id, args.accountId, 0);
     await event(trx, updated, skip ? 'skipped' : 'edited', why, changes);
     return { occurrence: updated, message: skip ? 'Period skipped. It will not be generated again.' : 'Recurring charge updated.' };
   }));

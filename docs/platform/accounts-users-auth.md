@@ -211,7 +211,7 @@ Accounts/users/auth introduce no negative-payment convention or billing note mar
 
 ## 5. Read logic
 
-Login uses exact email equality plus is_user_active=true and `.first()`; no account selector or join. Google claims must match configured audience, nonempty configured Workspace domain (case-insensitive hd), and email_verified. Successful login inserts the preferred forwarded IP (first 192.168.* or 172.31.* if present, otherwise first forwarded value, otherwise req.ip). Sources: `src/endpoints/auth/auth-service.js:8`, `src/endpoints/auth/auth-service.js:26`, `src/endpoints/auth/auth-router.js:9`.
+Login uses exact email equality plus is_user_active=true and `.first()`; no account selector or join. Google claims must match configured audience, nonempty configured Workspace domain (case-insensitive hd), and email_verified. Successful login records Express’s `req.ip`, the same address used for request logging and rate limiting. Express trusts one proxy hop. Sources: `src/endpoints/auth/auth-service.js:8`, `src/endpoints/auth/auth-service.js:26`, `src/app.js:51`, `src/endpoints/auth/auth-router.js:16`.
 
 Account information selects all columns from accounts inner-joined account_information on account_id, filters account ID and takes the first result without address ordering or active filter. It can therefore choose any joined address if multiple exist. Logo behavior is in [storage-and-downloads.md](storage-and-downloads.md). Source: `src/endpoints/account/account-service.js:4`, `src/endpoints/account/account-router.js:234`.
 

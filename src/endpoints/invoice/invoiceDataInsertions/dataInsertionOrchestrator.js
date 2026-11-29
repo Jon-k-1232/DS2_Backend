@@ -136,7 +136,6 @@ const prepareInsertion = async (invoicesWithDetail, accountBillingInformation, p
          await require('../../billingEntities/cutover').consume(trx,accountID,plan.customer_id,parent.billing_entity_id,plan.absorbedRootIDs,parent.customer_invoice_id);
 
          let transactionsStamped = 0;
-         let paymentsStamped = 0;
          if (plan.transactionIDs.length) {
             transactionsStamped = await trx('customer_transactions')
                .where('account_id', accountID)
@@ -148,17 +147,7 @@ const prepareInsertion = async (invoicesWithDetail, accountBillingInformation, p
                throw new Error(`Customer ${plan.customer_id}: ${plan.transactionIDs.length - transactionsStamped} transaction(s) on the statement were changed or billed by another run. Nothing was finalized — re-run Create Invoice.`);
             }
          }
-         if (plan.paymentIDs.length) {
-            paymentsStamped = await trx('customer_payments')
-               .where('account_id', accountID)
-               .andWhere('customer_id', plan.customer_id)
-               .whereIn('payment_id', plan.paymentIDs)
-               .whereNull('customer_invoice_id')
-               .update({ customer_invoice_id: parent.customer_invoice_id });
-            if (paymentsStamped !== plan.paymentIDs.length) {
-               throw new Error(`Customer ${plan.customer_id}: a payment on the statement was changed by another run. Nothing was finalized — re-run Create Invoice.`);
-            }
-         }
+         const paymentsStamped = await stampPayments(trx, parent, plan.paymentIDs);
          if(parent.billing_entity_id)await require('../../payments/receipt-finalize').append(trx,{accountId:accountID,customerId:parent.customer_id,entityId:parent.billing_entity_id},parent,detail,Number(userID));
          await require('../../recurringCustomer/recurring-billing').markIssued(trx, plan.transactionIDs, parent.customer_invoice_id, allowList?.occurrenceIds);
          await require('../sentInvoiceLocks').captureIssue(trx, parent, invoicesWithDetail.find(i => Number(i.customer_id) === Number(parent.customer_id)), Number(userID));
@@ -329,5 +318,19 @@ const newInvoiceObject = (invoice, pdfFileLocationsMap, userID, billingDate = da
    });
 };
 
+async function stampPayments(trx, parent, paymentIDs) {
+   if (!paymentIDs.length) return 0;
+   const count = await trx('customer_payments')
+      .where({ account_id: parent.account_id, customer_id: parent.customer_id })
+      .whereIn('payment_id', paymentIDs)
+      .whereNull('customer_invoice_id')
+      .update({ customer_invoice_id: parent.customer_invoice_id });
+   if (count !== paymentIDs.length) {
+      throw new Error(`Customer ${parent.customer_id}: a payment on the statement was changed by another run. Nothing was finalized — re-run Create Invoice.`);
+   }
+   return count;
+}
+
+module.exports.stampPayments = stampPayments;
 module.exports.newInvoiceObject = newInvoiceObject;
 module.exports.buildStampPlan = buildStampPlan;

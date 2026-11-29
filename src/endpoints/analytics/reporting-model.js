@@ -126,7 +126,10 @@ function prepare(d) {
  const frozen=new Map();
  for(const doc of d.documents)for(const r of doc.payload.transactions?.allTransactionRecords || [])if(r.transaction_id && !frozen.has(String(r.transaction_id)))frozen.set(String(r.transaction_id),{...r,customer_invoice_id:doc.id});
  const allSourceTrackers=new Set(d.work.map(r=>id(r.source_timesheet_entry_id || estimates.get(`customer_transactions/${r.transaction_id}`)?.source_timesheet_entry_id)).filter(Boolean));
- d.work=d.work.filter(r=>visibleCustomer(r.customer_id)).map(current=>{
+ // A skipped recurring period contributes nothing. Occurrence state is rewound
+ // with the work, so an earlier knowledge boundary still shows it as generated.
+ const skippedWork=new Set(d.occurrences.filter(r=>r.state==='skipped').map(r=>r.transaction_id));
+ d.work=d.work.filter(r=>visibleCustomer(r.customer_id) && !skippedWork.has(r.transaction_id)).map(current=>{
   const r={...current,...frozen.get(String(current.transaction_id))};
   const est=estimates.get(`customer_transactions/${r.transaction_id}`),ls=legacy.get(`customer_transactions/${r.transaction_id}`);
   const isTime=String(r.transaction_type).toLowerCase()==='time';
@@ -279,7 +282,8 @@ function prepareCollections(d,docs,rootFor) {
    const original=fundingFor(source,seen),ratio=amount/cents(source.amount);
    cash=-Math.round(original.cash*ratio);retainer=-Math.round(original.retainer*ratio);kind=original.kind;
    if(source.credit_id && creditUsed.has(String(source.credit_id)))creditUsed.set(String(source.credit_id),creditUsed.get(String(source.credit_id))-amount);
-  }else if(a.receipt_id || lot?.kind==='held_receipt'){cash=amount;kind='receipt-backed application';}
+  }else if(a.source_kind==='legacy_reversal_cancellation'){kind='legacy NSF cancellation';}
+  else if(a.receipt_id || lot?.kind==='held_receipt'){cash=amount;kind='receipt-backed application';}
   else if(a.compatibility_payment_id){
    const p=payments.get(String(a.compatibility_payment_id));
    if(p){linkedPayments.add(p.payment_id);const total=Math.abs(cents(p.payment_amount));cash=total?Math.round(amount*Math.abs(paymentCash.get(p.payment_id)||0)/total):0;retainer=p.retainer_id?amount:0;kind=p.retainer_id?'receipt-backed retainer draw':'legacy payment application';}
@@ -305,7 +309,8 @@ function prepareCollections(d,docs,rootFor) {
   const obligation=obligations.get(String(a.obligation_id)),amount=cents(a.amount)*Number(a.direction);
   const {cash,retainer,kind}=fundingFor(a);
   const invoiceId=obligation?.original_invoice_id;
-  d.collectionEvents.push({date:day(a.effective_date),customer_id:a.customer_id,billing_entity_id:a.billing_entity_id,invoice_id:invoiceId,cash,retainer,noncash:amount-cash,amount,kind,source:a.source_kind,application_id:a.application_id});
+  const noncash=kind==='legacy NSF cancellation'?0:amount-cash;
+  d.collectionEvents.push({date:day(a.effective_date),customer_id:a.customer_id,billing_entity_id:a.billing_entity_id,invoice_id:invoiceId,cash,retainer,noncash,amount,kind,source:a.source_kind,application_id:a.application_id});
  }
  // Exact invoice-linked compatibility payments not represented in the new
  // subledger still count once; unlinked receipts stay out of collections.

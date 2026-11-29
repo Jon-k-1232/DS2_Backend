@@ -1,6 +1,7 @@
 'use strict';
 const {randomUUID}=require('crypto');
 const values=require('./receipt-values');
+const legacyObligations=require('./legacy-obligations');
 const {cents,dollars,day,today,cutoffs}=values;
 const {ruleError,ledgerNow}=require('./ledger-helpers');
 const context=require('../billingEntities/entity-context');
@@ -25,8 +26,8 @@ async function creditLots(trx,scope,options={}){
 async function read(trx,scope,options={}){
  const cutoff=await values.databaseCutoffs(trx,options),where=base(scope);
  const derivation=await trx('ar_derivations').where(where).first();
- if(!derivation || cutoff.asOf<day(derivation.as_of) || new Date(cutoff.recordedThrough)<new Date(derivation.created_at)){
-  const legacy=derivation?{...require('./legacy-obligations').derive(derivation.manifest.sources.filter(r=>require('./legacy-obligations').recorded(r)<=new Date(cutoff.recordedThrough)),require('./legacy-obligations').historicalBalance(derivation.manifest.sources,cutoff),{...cutoff,payments:(derivation.manifest.paymentSources || []).filter(p=>day(p.payment_date)<=cutoff.asOf && require('./legacy-obligations').recorded(p)<=new Date(cutoff.recordedThrough))}),accountId:scope.accountId,customerId:scope.customerId,entityId:scope.entityId}:await require('./legacy-obligations').plan(trx,scope,options);
+ if(!derivation){
+  const legacy=await legacyObligations.plan(trx,scope,options);
   const credits=await creditLots(trx,scope,cutoff);
   return {...cutoff,derived:false,obligations:legacy.obligations.map((o,i)=>({...o,obligation_id:`legacy-${i}`,amount:dollars(o.openCents),carrying_invoice_id:null})),credits,legacy,billedCents:legacy.billedCents,ledgerFingerprint:sha(JSON.stringify({scope,legacy,credits})),reconstructed:true};
  }
@@ -34,8 +35,12 @@ async function read(trx,scope,options={}){
  .where({'o.account_id':scope.accountId,'o.customer_id':scope.customerId,'o.billing_entity_id':scope.entityId})
  .where('o.effective_date','<=',cutoff.asOf).where('o.created_at','<=',cutoff.recordedThrough).select('o.*','i.invoice_number').orderBy([{column:'o.obligation_date',nulls:'last'},{column:'o.original_invoice_id'},{column:'o.obligation_id'}]);
  const applications=await trx('ar_applications').where(where).where('effective_date','<=',cutoff.asOf).where('created_at','<=',cutoff.recordedThrough).orderBy('application_id');
- const carriers=await trx('ar_obligation_carriers').where(where).where('effective_date','<=',cutoff.asOf).where('created_at','<=',cutoff.recordedThrough).orderBy('carrier_id');
  const credits=await creditLots(trx,scope,cutoff);
+ if(cutoff.asOf<day(derivation.as_of) || new Date(cutoff.recordedThrough)<new Date(derivation.created_at)){
+    const state=legacyObligations.projectHistory(scope,derivation.manifest,cutoff,obligations,applications,credits);
+    return {...state,ledgerFingerprint:sha(JSON.stringify({scope,legacy:state.legacy,obligations:state.obligations,credits}))};
+ }
+ const carriers=await trx('ar_obligation_carriers').where(where).where('effective_date','<=',cutoff.asOf).where('created_at','<=',cutoff.recordedThrough).orderBy('carrier_id');
  const open=obligations.map(o=>({...o,openCents:cents(o.amount)-applications.filter(a=>a.obligation_id===o.obligation_id).reduce((n,a)=>n+cents(a.amount)*a.direction,0),carrying_invoice_id:carriers.filter(c=>c.obligation_id===o.obligation_id).slice(-1)[0]?.invoice_id || o.original_invoice_id}));
  const billedCents=open.reduce((n,o)=>n+o.openCents,0)-credits.filter(c=>c.kind==='statement_credit').reduce((n,c)=>n+c.availableCents,0);
  const financial=await require('../invoice/invoice-service').getLedgerFingerprint(trx,scope.accountId,[scope.customerId]);

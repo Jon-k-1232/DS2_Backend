@@ -32,8 +32,10 @@ function summary(d) {
    return { draftId: d.draft_id, customerId: d.customer_id, entityId: d.billing_entity_id, status: d.status,
       workThroughDate: dayjs(d.work_through_date).format('YYYY-MM-DD'), total: d.totals.preview.invoiceTotal, invoiceId: d.sent_invoice_id };
 }
-async function lookup(db, accountId, draftId) {
-   const d = await db('statement_drafts').where({ account_id: accountId, draft_id: id(draftId) }).first();
+async function lookup(db, accountId, draftId, entityId) {
+   const query = db('statement_drafts').where({ account_id: accountId, draft_id: id(draftId) });
+   if (entityId != null) query.where('billing_entity_id', entityId);
+   const d = await query.first();
    if (!d) throw ruleError('Statement draft not found.', 404);
    return d;
 }
@@ -96,7 +98,7 @@ async function create(db, accountId, actor, body) {
 }
 
 async function pdf(db, accountId, draftId) {
-   const d = await lookup(db, accountId, draftId);
+   const d = await lookup(db, accountId, draftId, scope.current());
    const { preview, logoKey, defaultLogo } = d.totals;
    const [owner] = await account.getAccount(db, accountId);
    const companyLogo = await loadCompanyLogo({ storage_slug: owner.storage_slug,

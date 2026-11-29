@@ -42,6 +42,24 @@ describe('grouped work review', () => {
       expect(groups[0].suggestedAction).to.deep.equal({ type:'create_job_and_post', payload:{jobTypeId:5}, label:'Create job and post' });
    });
 
+   it('groups unprocessed rows with no hold reason as "Not processed yet", for individual review', async () => {
+      const db = buildStubDb({}, sql => {
+         expect(sql).to.include("coalesce(e.hold_reason,'not_processed') AS hold_reason");
+         expect(sql).to.include('NOT e.is_processed AND NOT e.is_deleted');
+         expect(sql).to.not.include('e.hold_reason IS NOT NULL');
+         return { rows: [{ hold_reason: 'not_processed', action: 'assign_client', payload: {},
+            count: 2, minutes: '90', amount: null, ids: [4, 5] }] };
+      });
+      const [group] = await held.list(db, 9001, null);
+      expect(group).to.include({ holdReason: 'not_processed', label: 'Not processed yet', count: 2, minutes: 90 });
+      expect(group.entryIds).to.deep.equal([4, 5]);
+      expect(group.suggestedAction).to.deep.equal({ type: 'assign_client', payload: {}, label: 'Review individually' });
+   });
+
+   it('never offers a bulk action for an unprocessed row, whatever its stored facts say', () => {
+      expect(held.selectAction({ ...eligible, hold_reason: 'not_processed' })).to.equal('assign_client');
+   });
+
    it('routes held groups and bulk through Manager+, and recheck through Admin', async () => {
       const app = require('../../../src/app');
       const review = require('../../../src/endpoints/billingReview/billingReview-router');

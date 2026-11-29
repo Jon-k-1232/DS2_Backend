@@ -28,8 +28,11 @@ async function readMany(trx,{accountId,entityId,customerIds},options={}){
   const lots=credits[customerId];
   if(!current(customerId)){
    const d=derivations.get(customerId);
-   const opening=d?{...legacy.derive(d.manifest.sources.filter(r=>legacy.recorded(r)<=new Date(cutoff.recordedThrough)),legacy.historicalBalance(d.manifest.sources,cutoff),{...cutoff,payments:(d.manifest.paymentSources || []).filter(p=>v.day(p.payment_date)<=cutoff.asOf && legacy.recorded(p)<=new Date(cutoff.recordedThrough))}),accountId,customerId,entityId}
-    :await legacy.plan(trx,{accountId,customerId,entityId},cutoff,{invoices:invoices.get(customerId)||[],paymentSources:payments.get(customerId)||[],retainerSources:retainers.get(customerId)||[]});
+   if(d){
+      out[customerId]=legacy.projectHistory({accountId,customerId,entityId},d.manifest,cutoff,obligations.get(customerId)||[],applications.get(customerId)||[],lots);
+      continue;
+   }
+   const opening=await legacy.plan(trx,{accountId,customerId,entityId},cutoff,{invoices:invoices.get(customerId)||[],paymentSources:payments.get(customerId)||[],retainerSources:retainers.get(customerId)||[]});
    out[customerId]={...cutoff,derived:false,obligations:opening.obligations.map((o,i)=>({...o,obligation_id:`legacy-${i}`,amount:v.dollars(o.openCents),carrying_invoice_id:null})),credits:lots,legacy:opening,billedCents:opening.billedCents,reconstructed:true};
   }else{
    const apps=applications.get(customerId)||[],deltas=new Map();

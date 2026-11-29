@@ -17,7 +17,15 @@ const paymentsService = require('../../payments/payments-service');
 const findCustomersNeedingInvoices = async (db, accountID, today = billingDateToday(), period = { workThroughDate: today }) => {
    const scope=require('../../billingEntities/entity-context');
    if(require('../../../utils/auditContext').storage.getStore()?.billingScope && !scope.current()) {
-      const rows=[];for(const entity of await scope.entities(db,accountID)) rows.push(...await scope.run(entity.billing_entity_id,()=>findCustomersNeedingInvoices(db,accountID,today,period)));
+      const entities=await scope.entities(db,accountID);
+      const one=entity=>scope.run(entity.billing_entity_id,()=>findCustomersNeedingInvoices(db,accountID,today,period));
+      // On the pool every read runs in its own short read-only transaction on its own connection (utils/auditContext),
+      // so the businesses can load concurrently; the rows are still concatenated in scope.entities order. A transaction
+      // shares ONE connection whose per-query context (app.billing_entity_id) interleaved queries of different businesses
+      // would overwrite, so it keeps loading one business after the other.
+      const perEntity=db.isTransaction ? [] : await Promise.all(entities.map(one));
+      if(db.isTransaction) for(const entity of entities) perEntity.push(await one(entity));
+      const rows=[];for(const r of perEntity) rows.push(...r);
       return rows;
    }
    const [customers, invoices, transactions, retainers, writeOffs, payments, events] = await fetchData(db, accountID, period);
@@ -41,6 +49,8 @@ const fetchData = async (db, accountID, period) => {
       transactionsService.getActiveTransactions(db, accountID)
          .clearSelect().select('customer_transactions.customer_id','customer_transactions.customer_invoice_id','customer_transactions.transaction_date','customer_transactions.is_transaction_billable','customer_transactions.total_transaction')
          .whereNull('customer_transactions.customer_invoice_id')
+         // A skipped recurring period is never stamped, so it must not keep a client listed.
+         .modify(transactionsService.excludeSkippedRecurring, db)
          .modify(require('../workPeriod').restrictWork, db, 'customer_transactions', period),
       retainerService.getActiveRetainers(db, accountID),
       writeOffsService.getActiveWriteOffs(db, accountID),

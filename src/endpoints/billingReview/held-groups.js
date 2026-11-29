@@ -1,6 +1,10 @@
 'use strict';
 const rules = require('../billingRules/line-rules');
 
+// Queue key for an unprocessed row with no stored hold reason (never run through
+// AI, or released by a business assignment). Derived when read; never stored.
+const NOT_PROCESSED = 'not_processed';
+
 // Corrupt or label-only historical JSON must stay reviewable without a cast error.
 const jsonId = expr => `CASE WHEN (${expr}) ~ '^[1-9][0-9]{0,9}$'
    THEN CASE WHEN (${expr})::bigint<=2147483647 THEN (${expr})::integer END END`;
@@ -28,7 +32,8 @@ function query(db, accountId, entityId, entryId) {
    const single = entryId != null;
    return db.raw(`
       WITH held AS (
-         SELECT e.timesheet_entry_id AS entry_id, e.account_id, e.hold_reason, e.duration,
+         SELECT e.timesheet_entry_id AS entry_id, e.account_id,
+            coalesce(e.hold_reason,'${NOT_PROCESSED}') AS hold_reason, e.duration,
             e.matched_user_id, e.suggested_customer_id, s.suggested_general_work_description_id AS work_id,
             coalesce(e.ai_payload->'hold',s.ai_payload->'hold') AS d,
             coalesce(e.ai_payload#>>'{suggestion,customer_job_id}',s.ai_payload#>>'{suggestion,customer_job_id}') AS suggested_job,
@@ -40,7 +45,7 @@ function query(db, accountId, entityId, entryId) {
             ON s.account_id=e.account_id AND s.timesheet_entry_id=e.timesheet_entry_id
          LEFT JOIN public.users u ON u.account_id=e.account_id AND u.user_id=e.matched_user_id
          CROSS JOIN LATERAL (SELECT public.ds2_entity_match(e.account_id,e.entity) AS ids) m
-         WHERE e.account_id=? AND NOT e.is_processed AND NOT e.is_deleted AND e.hold_reason IS NOT NULL
+         WHERE e.account_id=? AND NOT e.is_processed AND NOT e.is_deleted
             ${single ? 'AND e.timesheet_entry_id=? FOR UPDATE OF e' : ''}
       ), lines AS (
          SELECT h.*, ${jsonId("d#>>'{suggestions,0,job_type_id}'")} AS top_type,
@@ -88,7 +93,8 @@ const labels = {
 const reasons = {
    no_matching_job: 'No matching job', judge_disagreed: 'Second review flagged a difference',
    low_ai_confidence: 'Suggested match needs review', bedrock_error: 'Automatic review failed',
-   employee_not_matched: 'Employee needs matching', transaction_deleted: 'Previously posted work was deleted'
+   employee_not_matched: 'Employee needs matching', transaction_deleted: 'Previously posted work was deleted',
+   [NOT_PROCESSED]: 'Not processed yet'
 };
 async function list(db, accountId, entityId) {
    const { rows } = await query(db, accountId, entityId);
@@ -99,4 +105,4 @@ async function list(db, accountId, entityId) {
       suggestedAction: { type: action, payload, label: action === 'create_job_and_post' && typeLabel ? `Create ${typeLabel} and post` : labels[action] }
    }));
 }
-module.exports = { list, query, selectAction };
+module.exports = { list, query, selectAction, NOT_PROCESSED };

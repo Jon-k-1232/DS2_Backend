@@ -12,7 +12,13 @@ const createTotalsSection = (doc, invoiceDetails, preferenceSettings) => {
 
    // 3 retainer lines + rule, or nothing, then the Balance Due line.
    const hasCredit=Number(invoiceDetails.heldCreditAvailable || 0)>0;
-   const blockHeight = (showRetainerSummary ? lineHeight * 4.5 : lineHeight * 2)+(hasCredit?lineHeight*3:0);
+   // Receipt credit applied comes off after the retainer (Balance Due is net of
+   // both), so the summary prints it as its own line to keep the lines above the
+   // rule adding up to Balance Due.
+   const creditApplied = Number(invoiceDetails.heldCreditApplied || 0);
+   const showCreditLine = showRetainerSummary && creditApplied !== 0;
+   const summaryLines = showCreditLine ? 4 : 3;
+   const blockHeight = (showRetainerSummary ? lineHeight * (summaryLines + 1.5) : lineHeight * 2)+(hasCredit?lineHeight*3:0);
 
    let y = preferenceSettings.endOfGroupingHeight + 25;
 
@@ -33,22 +39,25 @@ const createTotalsSection = (doc, invoiceDetails, preferenceSettings) => {
       doc.font(normalFont)
          .fontSize(12)
          .text(`Invoice Total Before Retainer/ Pre-Payment: ${preRetainerInvoiceTotal.toFixed(2)}`, leftMargin, y, { width: right - leftMargin, align: 'right' })
-         .text(`Retainer/ Pre-Payment Applied to Invoice: ${retainerAppliedToInvoice.toFixed(2)}`, leftMargin, y + lineHeight, { width: right - leftMargin, align: 'right' })
-         .text(`Remaining Retainer/ Pre-Payment: ${remainingRetainer.toFixed(2)}`, leftMargin, y + lineHeight * 2, { width: right - leftMargin, align: 'right' });
+         .text(`Retainer/ Pre-Payment Applied to Invoice: ${retainerAppliedToInvoice.toFixed(2)}`, leftMargin, y + lineHeight, { width: right - leftMargin, align: 'right' });
+      if (showCreditLine) {
+         doc.text(`Receipt Credit Applied to Invoice: ${(-creditApplied).toFixed(2)}`, leftMargin, y + lineHeight * 2, { width: right - leftMargin, align: 'right' });
+      }
+      doc.text(`Remaining Retainer/ Pre-Payment: ${remainingRetainer.toFixed(2)}`, leftMargin, y + lineHeight * (summaryLines - 1), { width: right - leftMargin, align: 'right' });
 
       doc.lineCap('butt')
          .lineWidth(1)
-         .moveTo(475, y + lineHeight * 3)
-         .lineTo(770, y + lineHeight * 3)
+         .moveTo(475, y + lineHeight * summaryLines)
+         .lineTo(770, y + lineHeight * summaryLines)
          .stroke();
    }
 
    doc.font(boldFont)
       .fontSize(14)
-      .text(Number(invoiceTotal) < 0 ? `Credit balance: ${invoiceTotal.toFixed(2)} — No payment due` : `Balance Due: ${invoiceTotal.toFixed(2)}`, leftMargin, showRetainerSummary ? y + lineHeight * 3.5 : y + lineHeight, { width: right - leftMargin, align: 'right' });
+      .text(Number(invoiceTotal) < 0 ? `Credit balance: ${invoiceTotal.toFixed(2)} — No payment due` : `Balance Due: ${invoiceTotal.toFixed(2)}`, leftMargin, showRetainerSummary ? y + lineHeight * (summaryLines + 0.5) : y + lineHeight, { width: right - leftMargin, align: 'right' });
 
    // Next section (Notes) starts below the Balance Due line, whichever layout printed.
-   preferenceSettings.endOfGroupingHeight = showRetainerSummary ? y + lineHeight * 4.5 : y + lineHeight * 2;
+   preferenceSettings.endOfGroupingHeight = showRetainerSummary ? y + lineHeight * (summaryLines + 1.5) : y + lineHeight * 2;
 };
 
 module.exports = { createTotalsSection };

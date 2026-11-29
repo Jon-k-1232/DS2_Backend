@@ -118,9 +118,23 @@ describe('audit ↔ engine: created_at compared at microsecond precision (findin
          await invoiceService[fn](db, 1, [CID], { [CID]: marker });
          const [{ sql, bindings }] = captured;
          expect(sql, fn).to.match(/"created_at" > \(SELECT ci_marker\.created_at FROM customer_invoices ci_marker WHERE ci_marker\.customer_invoice_id = \?\)/);
-         expect(bindings, fn).to.deep.equal([1, CID, 500]);
+         const markerBinding = sql.slice(0, sql.indexOf('ci_marker.customer_invoice_id = ?')).split('?').length - 1;
+         expect(bindings[markerBinding], fn).to.equal(500);
          expect(bindings.some(b => b instanceof Date), fn).to.equal(false);
       }
+   });
+
+   it('keeps the audit’s first note marker and first unbilled transaction when legacy links are ambiguous', () => {
+      const payment = { ...unappliedPayment(2, '2026-09-22 15:00:00.123050'), note: '[retainer_draw:41] [retainer_draw:42]' };
+      const charge = { transaction_id: 1, customer_id: CID, retainer_id: 41, transaction_date: '2026-09-20' };
+      const future = { ...charge, transaction_id: 2, transaction_date: '2026-10-01' };
+      const other = { ...charge, transaction_id: 3, retainer_id: 42 };
+      const billed = { ...charge, transaction_id: 4, customer_invoice_id: 500 };
+      const credit = transactions => auditCustomerLedger({ customer, invoices: [parent], payments: [payment],
+         writeoffs: [], transactions, billingDate: '2026-09-30' }).totals.unbilled_payments;
+      expect(credit([billed, future, charge, other])).to.equal(0);
+      expect(credit([billed, charge, future, other])).to.equal(25);
+      expect(credit([other])).to.equal(0);
    });
 
    it('parent …:00.123100, job write-off …:00.123900: the engine credits it on the next bill, and so does the audit', () => {

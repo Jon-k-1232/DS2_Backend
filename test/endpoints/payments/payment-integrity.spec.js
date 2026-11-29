@@ -294,7 +294,7 @@ describe('updateObjectsWithRemainingAmounts — snapshot math', () => {
       expect(invoiceInsertionObject.parent_invoice_id).to.equal(30);
       expect(invoiceInsertionObject.remaining_balance_on_invoice).to.equal(0);
       expect(invoiceInsertionObject.is_invoice_paid_in_full).to.equal(true);
-      expect(invoiceInsertionObject.fully_paid_date).to.be.an.instanceOf(Date);
+      expect(invoiceInsertionObject.fully_paid_date).to.equal(require('../../../src/endpoints/invoice/billingDate').billingDateToday());
    });
 
    it('a positive (reversal) amount restores debt', () => {

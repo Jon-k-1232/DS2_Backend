@@ -33,12 +33,17 @@ async function captureIssue(trx, parent, payload, actor) {
    }
    const [saved] = await trx('invoice_issues').insert(issue).returning('*');
    // The statement includes this customer's ledger basis through the issuance
-   // boundary, plus stamped work. Pending, unbilled work remains editable.
+   // boundary, plus stamped work. Pending, unbilled work remains editable, and
+   // so does the unstamped auto 'Retainer' payment of such work: it bills with
+   // its entry on a later statement (invoice-service.getPaymentsByCustomerID).
    for (const [table, key] of Object.entries(COMPATIBILITY_KEYS)) {
       const q = trx(table).where({ account_id: parent.account_id, customer_id: parent.customer_id });
       if (table === 'customer_transactions') q.whereNotNull('customer_invoice_id');
       else if (payload) q.whereRaw('created_at <= (SELECT issued_at FROM invoice_issues WHERE account_id=? AND invoice_id=?)', [parent.account_id, parent.customer_invoice_id]);
       else q.whereRaw('created_at <= (SELECT created_at FROM customer_invoices WHERE customer_invoice_id=?)', [parent.customer_invoice_id]);
+      if (table === 'customer_payments') q.whereNot(held => held.whereNull('customer_payments.customer_invoice_id')
+         .whereIn('customer_payments.payment_id', require('./invoice-service').unbilledLinkedCharges(trx, parent.account_id, [parent.customer_id])
+            .select('draw_payment.payment_id')));
       const rows = await q;
       if (rows.length) await trx('invoice_statement_members').insert(rows.map(row => ({ account_id: parent.account_id,
          invoice_id: parent.customer_invoice_id, table_name: table, record_id: row[key], snapshot: JSON.stringify(row) })));

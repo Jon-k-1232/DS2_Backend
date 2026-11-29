@@ -29,7 +29,26 @@ describe('H4 recurring route and mistake matrix', function () {
  it('a failure after a charge edit rolls back its amount and version',async()=>{await s.queryFault(/insert into "recurring_occurrence_events"/,()=>refusal(()=>req('patch',`/occurrences/${o.occurrence_id}`,edit()),500));});
  it('same key gives the same created plan and changed input gives409',async()=>{const key=randomUUID(),first=ok(await req('post','/plans',{...b,active:false},'admin',key));expect(ok(await req('post','/plans',{...b,active:false},'admin',key))).to.deep.equal(first);await refusal(()=>req('post','/plans',{...b,active:false,amount:150},'admin',key),409);});
  it('read plans and detail, update plan, edit and skip succeed for admin; skipped remains locked',async()=>{expect(ok(await req('get','/plans')).plans.length).to.be.greaterThan(0);expect(ok(await req('get',planPath())).plan.recurring_customer_id).to.equal(p.recurring_customer_id);p=ok(await req('patch',planPath(),{...b,expectedVersion:p.version,amount:200},'admin')).plan;ok(await req('patch',`/occurrences/${o.occurrence_id}`,edit(),'admin'));o=(await s.db('recurring_charge_occurrences').where({occurrence_id:o.occurrence_id}).first());const key=randomUUID(),body={expectedVersion:o.version,reason:'Already paid by agreement'};const first=ok(await req('post',`/occurrences/${o.occurrence_id}/skip`,body,'admin',key));expect(ok(await req('post',`/occurrences/${o.occurrence_id}/skip`,body,'admin',key))).to.deep.equal(first);await refusal(()=>req('post',`/occurrences/${o.occurrence_id}/skip`,body),409);await refusal(()=>req('patch',`/occurrences/${o.occurrence_id}`,edit()),409);});
- it('closed jobs block new generation and preserve all rows',async()=>{const j=await s.job(c);const jp=ok(await req('post','/plans',{...b,jobId:j.customer_job_id})).plan;await s.db('customer_jobs').where({customer_job_id:j.customer_job_id}).update({is_job_complete:true});await refusal(()=>req('post','/prepare',{entityId:e,planId:jp.recurring_customer_id,billingDate:'2026-01-31'}),409);});
+ it('a closed job skips only its own plan with a notice, and the other plans still prepare',async()=>{
+   const jc=await s.customer('H4 closed-job client'),j=await s.job(jc),mine={...b,customerId:jc.id};
+   const closed=ok(await req('post','/plans',{...mine,jobId:j.customer_job_id})).plan,open=ok(await req('post','/plans',{...mine,description:'Jobless services'})).plan;
+   await s.db('customer_jobs').where({customer_job_id:j.customer_job_id}).update({is_job_complete:true});
+   const out=ok(await req('post','/prepare',{entityId:e,customerId:jc.id,billingDate:'2026-01-31'}));
+   expect(out.generated).to.equal(1);expect(out.generatedPeriods.map(x=>x.planId)).to.deep.equal([open.recurring_customer_id]);
+   expect(out.skippedPlans.map(x=>x.planId)).to.deep.equal([closed.recurring_customer_id]);expect(out.skippedPlans[0].notice).to.include(`plan ${closed.recurring_customer_id}`).and.include('closed');
+   expect(out.catchUpRequired).to.equal(true);expect(await s.db('recurring_charge_occurrences').where({plan_id:closed.recurring_customer_id})).to.have.length(0);
+   expect(ok(await req('post','/prepare',{entityId:e,customerId:jc.id,billingDate:'2026-01-31'})).generated).to.equal(0);
+ });
+ it('a skipped period leaves the job total, the analytics work value and the Create invoices list',async()=>{
+   const sc=await s.customer('H4 skipped-fee client'),j=await s.job(sc);const q=ok(await req('post','/plans',{...b,customerId:sc.id,jobId:j.customer_job_id})).plan;
+   const occurrence=ok(await req('post','/prepare',{entityId:e,planId:q.recurring_customer_id,billingDate:'2026-01-31'})).plans[0].occurrences[0];
+   const jobTotal=async()=>Number((await s.db('customer_jobs').where({customer_job_id:j.customer_job_id}).orWhere({parent_job_id:j.customer_job_id}).orderBy([{column:'created_at',order:'desc'},{column:'customer_job_id',order:'desc'}]).first()).current_job_total);
+   const listed=async()=>(await require('../../src/endpoints/invoice/invoiceEligibility/invoiceEligibility').findCustomersNeedingInvoices(s.db,1)).some(r=>r.customer_id===sc.id);
+   const worked=async()=>{const model=require('../../src/endpoints/analytics/reporting-model');return model.summarize(await model.load(s.db,1,{year:2026,asOf:'2026-12-31'}),{customerId:sc.id}).work_entered_value;};
+   expect(await jobTotal()).to.equal(125);expect(await listed()).to.equal(true);expect(await worked()).to.equal(125);
+   ok(await req('post',`/occurrences/${occurrence.occurrence_id}/skip`,{reason:'No January services',expectedVersion:1}));
+   expect(await jobTotal()).to.equal(0);expect(await listed()).to.equal(false);expect(await worked()).to.equal(0);
+ });
  it('prepare selection validates client lists, missing plans and mismatched detail filters without writes',async()=>{
    for (const body of [{customerIds:'all'},{customerIds:[0]},{customerId:0},{customerId:false},{planId:0},{entityId:false},{billingDate:''}]) await refusal(()=>req('post','/prepare',body),400);
    await refusal(()=>req('post','/prepare',{planId:2147483646}),404);

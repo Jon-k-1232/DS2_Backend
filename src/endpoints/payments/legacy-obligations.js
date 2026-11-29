@@ -1,5 +1,5 @@
 'use strict';
-const {day,today}=require('./receipt-values');
+const {day,today,cents,dollars}=require('./receipt-values');
 const {sha}=require('../billingEntities/entities-service');
 const money=n=>Math.round(Number(n || 0)*100);
 const recorded=row=>row.created_at_exact?new Date(row.created_at_exact.replace(' ','T')+'Z'):new Date(row.created_at);
@@ -42,6 +42,32 @@ function historicalBalance(invoices,{asOf,recordedThrough}){
   return sum+money(snapshots.slice(-1)[0]?.remaining_balance_on_invoice);
  },0);
 }
+function openingAt(manifest,cutoff){
+   const known=row=>recorded(row)<=new Date(cutoff.recordedThrough);
+   const payments=(manifest.paymentSources || []).filter(p=>known(p) && day(p.payment_date)<=cutoff.asOf);
+   return derive(manifest.sources.filter(known),historicalBalance(manifest.sources,cutoff),{...cutoff,payments});
+}
+// The manifest owns the pre-conversion baseline. Later subledger writes have
+// stable target IDs, even when FIFO reconstruction changes the opening row order.
+const openingKey=o=>o.source_kind+'/'+o.original_invoice_id;
+function projectHistory(scope,manifest,cutoff,rows,applications,credits){
+   const opening=openingAt(manifest,cutoff);
+   const obligations=opening.obligations.map((o,i)=>({...o,obligation_id:`legacy-${i}`,amount:dollars(o.openCents),carrying_invoice_id:null}));
+   const bySource=new Map(obligations.map(o=>[openingKey(o),o]));
+   const deltas=new Map();
+   for(const a of applications)deltas.set(a.obligation_id,(deltas.get(a.obligation_id) || 0)+cents(a.amount)*a.direction);
+   for(const row of rows){
+      if(row.source_key.startsWith('legacy/')){
+         const target=bySource.get(openingKey(row));
+         if(target)target.openCents-=deltas.get(row.obligation_id) || 0;
+      }else{
+         obligations.push({...row,openCents:cents(row.amount)-(deltas.get(row.obligation_id) || 0),carrying_invoice_id:row.original_invoice_id});
+      }
+   }
+   const statementCreditCents=opening.statementCreditCents+credits.filter(c=>c.kind==='statement_credit' && !c.source_key.startsWith('legacy-credit/')).reduce((n,c)=>n+c.availableCents,0);
+   const billedCents=obligations.reduce((n,o)=>n+o.openCents,0)-statementCreditCents;
+   return {...cutoff,derived:false,obligations,credits,billedCents,reconstructed:true,legacy:{...opening,...scope,statementCreditCents}};
+}
 async function plan(trx,scope,options={},preloaded){
  const {accountId,customerId,entityId}=scope;
  const invoices=preloaded?.invoices ?? await trx('customer_invoices').where({account_id:accountId,customer_id:customerId}).select('*',trx.raw('created_at::text AS created_at_exact')).orderBy('customer_invoice_id');
@@ -66,6 +92,6 @@ async function ensure(trx,scope){
  for(const row of manifest.paymentSources.filter(p=>Number(p.payment_amount)<0 && !p.retainer_id && !['Retainer','Prepayment','Receipt application','Receipt credit'].includes(p.form_of_payment)))await trx('payment_receipts').insert({...base,amount:(-Number(row.payment_amount)).toFixed(2),receipt_date:day(row.payment_date),method:/check/i.test(row.form_of_payment)?'check':/cash/i.test(row.form_of_payment)?'cash':'other',reference:row.payment_reference_number,source_kind:'legacy_derived',source_key:`legacy-payment/${row.payment_id}`,created_by:row.created_by_user_id,reason:'Reconstructed one receipt per existing standalone payment; opening already includes its effect'}).onConflict(['account_id','source_key']).ignore();
  // A transfer creates a new root for the destination business, but represents
  // the same money already received by the source business.
- for(const row of manifest.retainerSources.filter(r=>Number(r.starting_amount)<0 && String(r.form_of_payment || '').trim().toLowerCase()!=='transfer'))await trx('payment_receipts').insert({...base,amount:(-Number(row.starting_amount)).toFixed(2),receipt_date:day(row.created_at),method:'other',source_kind:'legacy_retainer',source_key:`legacy-retainer/${row.retainer_id}`,created_by:row.created_by_user_id,reason:'Reconstructed deposit represented by the existing retainer; no new spendable credit'}).onConflict(['account_id','source_key']).ignore();
+ for(const row of manifest.retainerSources.filter(r=>Number(r.starting_amount)<0 && String(r.form_of_payment || '').trim().toLowerCase()!=='transfer'))await trx('payment_receipts').insert({...base,amount:(-Number(row.starting_amount)).toFixed(2),receipt_date:today(row.created_at),method:'other',source_kind:'legacy_retainer',source_key:`legacy-retainer/${row.retainer_id}`,created_by:row.created_by_user_id,reason:'Reconstructed deposit represented by the existing retainer; no new spendable credit'}).onConflict(['account_id','source_key']).ignore();
 }
-module.exports={recorded,derive,plan,ensure,historicalBalance};
+module.exports={recorded,derive,plan,ensure,historicalBalance,openingAt,openingKey,projectHistory};

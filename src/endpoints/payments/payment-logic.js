@@ -1,4 +1,5 @@
 const dayjs = require('dayjs');
+const { billingDateToday } = require('../invoice/billingDate');
 const { committedResponse } = require('../../utils/committedResponse');
 const paymentsService = require('./payments-service');
 const invoiceService = require('../invoice/invoice-service');
@@ -77,7 +78,7 @@ const getNewestParentInvoice = (db, accountId, customerId) =>
 
 const paidFlags = remaining => {
    const r = round2(remaining);
-   return { remaining_balance_on_invoice: r, is_invoice_paid_in_full: r === 0, fully_paid_date: r === 0 ? new Date() : null };
+   return { remaining_balance_on_invoice: r, is_invoice_paid_in_full: r === 0, fully_paid_date: r === 0 ? billingDateToday() : null };
 };
 
 /**
@@ -315,13 +316,10 @@ const createInvoiceObject = (matchingInvoice, remainingAmount, customerInvoiceID
    // time made snapshots sort hours before rows stamped by the (UTC) DB server.
    delete matchingInvoice.created_at;
 
-   const remaining = round2(remainingAmount || 0);
    return {
       ...matchingInvoice,
       parent_invoice_id: parent_invoice_id > 0 ? parent_invoice_id : customerInvoiceID,
-      remaining_balance_on_invoice: remaining,
-      is_invoice_paid_in_full: remaining === 0,
-      fully_paid_date: remaining === 0 ? new Date() : null
+      ...paidFlags(remainingAmount || 0)
    };
 };
 
@@ -383,7 +381,7 @@ const createPrepaymentRetainer = (trx, paymentTableFields, amountNegative, noteS
       parent_retainer_id: null,
       customer_id: paymentTableFields.customer_id,
       account_id: paymentTableFields.account_id,
-      display_name: `Prepayment ${new Date().toISOString().slice(0, 10)}`,
+      display_name: `Prepayment ${billingDateToday()}`,
       type_of_hold: 'Prepayment',
       starting_amount: amountNegative,
       current_amount: amountNegative,
@@ -878,8 +876,12 @@ const deletePaymentCore = (db, { accountId, paymentId, allowReversal = false }) 
       if (isReversal) {
          await clearReversalMarker(trx, accountId, paymentRecord);
          if (prepaymentToRestore) restoredPrepayment = await applyCancelledPrepaymentRestore(trx, accountId, prepaymentToRestore);
-         const originalId=require('./ledger-helpers').parseReversalOf(paymentRecord.note)?.paymentId;
-         if(originalId){const [original]=await paymentsService.getSinglePayment(trx,originalId,accountId);await require('./compatibility-subledger').sync(trx,'payment',original);}
+         const originalId = parseReversalOf(paymentRecord.note)?.paymentId;
+         if (originalId) {
+            const [original] = await paymentsService.getSinglePayment(trx, originalId, accountId);
+            // The original application already covers the days before the NSF.
+            await require('./compatibility-subledger').sync(trx, 'payment', original, { deletedReversal: paymentRecord });
+         }
       }
 
       const message = prepaymentToRelease
@@ -1004,7 +1006,10 @@ const updatePaymentCore = (db, { accountId, paymentFields }) =>
       };
       if (validDate) patch.payment_date = date;
       await trx(PAYMENTS).where({ account_id: Number(accountId), payment_id: paymentId }).update(patch);
-      await require('./compatibility-subledger').sync(trx,'payment',{...paymentRecord,...Object.fromEntries(Object.entries(patch).filter(([,value])=>value!==undefined))});
+      // Metadata edits preserve later NSF restoration dates on the applications.
+      if (amountDelta !== 0 || dateChanged) {
+         await require('./compatibility-subledger').sync(trx,'payment',{...paymentRecord,...Object.fromEntries(Object.entries(patch).filter(([,value])=>value!==undefined))});
+      }
 
       return { message: 'Successfully updated payment.', paymentRecord };
    });
@@ -1065,7 +1070,7 @@ const reversePayment = async (db, { accountId, userId, paymentId, reason, except
          account_id: accountId,
          customer_job_id: original.customer_job_id || null,
          retainer_id: null,
-         payment_date: new Date(),
+         payment_date: billingDateToday(),
          payment_amount: amount, // POSITIVE: restores debt
          form_of_payment: 'Reversal',
          payment_reference_number: original.payment_reference_number || null,
@@ -1091,11 +1096,13 @@ const reversePayment = async (db, { accountId, userId, paymentId, reason, except
       // Cross-annotate the original so it can't be reversed twice.
       if (!sentNumber) await paymentsService.updatePayment(
          trx,
-         { payment_id: paymentId, note: `${original.note ? `${original.note} ` : ''}[reversed ${new Date().toISOString().slice(0, 10)}: ${cleanReason}]` },
+         { payment_id: paymentId, note: `${original.note ? `${original.note} ` : ''}[reversed ${reversalFields.payment_date}: ${cleanReason}]` },
          accountId
       );
 
-      await require('./compatibility-subledger').sync(trx,'payment',reversal,{reverseOf:paymentId});
+      await require('./compatibility-subledger').sync(trx, 'payment', reversal, {
+         reverseOf: paymentId, carrierId: target.parent.customer_invoice_id
+      });
       return {
          message: `Reversed payment #${paymentId}: $${amount.toFixed(2)} restored to ${target.parent.invoice_number}.`,
          reversalFields,

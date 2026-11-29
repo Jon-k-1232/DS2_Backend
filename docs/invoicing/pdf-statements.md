@@ -51,7 +51,7 @@ Template data order is whatever the engine supplies; the renderer does not sort,
 | Professional Services | Grouped job ID, job description, jobTotal to 2 decimals; transactionsTotal subtotal. Not individual time entries/hours/rates. Hidden job write-offs are already netted here. Null General-credit job IDs stringify as null. `src/pdfCreator/templateOne/templateFunctions/templateOneTransactions.js:9`. |
 | Revisions | Only when writeOffRecords is nonempty: transaction_type, writeoff_reason, signed amount; no date/job column. Subtotal is writeOffsListedTotal, falling back to writeOffTotal; difference >$0.009 adds reflected-in-invoice-balance note. `src/pdfCreator/templateOne/templateFunctions/templateOneWriteOffs.js:12`. |
 | Retainers And Pre-Payments | Only when retainerRecords nonempty: type_of_hold, starting_amount, current_amount and retainerTotal subtotal; these are selected latest active balances, not every historical draw. `src/pdfCreator/templateOne/templateFunctions/templateOneRetainers.js:9`. |
-| Totals | If retainer records exist or retainerAppliedToInvoice!=0, print pre-retainer total, applied amount and remaining retainer. Always print Balance Due. Thus an exhausted retainer's draw is still shown. `src/pdfCreator/templateOne/templateFunctions/templateOneTotals.js:11`. |
+| Totals | If retainer records exist or retainerAppliedToInvoice!=0, print pre-retainer total, applied amount, **Receipt Credit Applied to Invoice** (−heldCreditApplied, only when nonzero) and remaining retainer. Always print Balance Due. Thus an exhausted retainer's draw is still shown. `src/pdfCreator/templateOne/templateFunctions/templateOneTotals.js:11`. |
 | Notes/footer | account_statement first. Global and individual notes normalize null/undefined to empty strings. A Notes heading appears if either is nonempty, followed independently by global then individual text (fixed [F31](../_review/findings.md#f31)). account_interest_statement, when present, is an 8-point centered footer on the last page. `src/pdfCreator/templateOne/templateFunctions/templateOneNotes.js:70`. |
 
 The PDFs do not display a draft watermark based on isRoughDraft: the same renderer receives calculated detail for all modes. The draft distinction is in artifact routing and whether the ledger commits. Sources: `src/endpoints/invoice/invoice-router.js:346`, `src/pdfCreator/templateOne/templateOneOrchestrator.js:13`.
@@ -64,7 +64,7 @@ For the separate customer statement, the service reads customer, account header 
 
 templateOne does not recalculate invoice arithmetic. It formats balances/subtotals/job charges toFixed(2); individual payment/write-off/retainer rows use their supplied value converted to text, so those are not universally forced to two decimal places. For example, a numeric payment -50 can print -50 while its subtotal prints -50.00. Sources: `src/pdfCreator/templateOne/templateFunctions/templateOnePayments.js:14`, `src/pdfCreator/templateOne/templateFunctions/templateOneRetainers.js:13`.
 
-Balance Due is invoiceTotal. preRetainerInvoiceTotal adds back the negative retainerPaymentTotal; retainerAppliedToInvoice is that signed draw; remainingRetainer is the latest signed balance. No extra deduction of remaining retainer occurs in the PDF. Sources: `src/endpoints/invoice/createInvoice/invoiceCalculations/totalInvoice.js:9`, `src/pdfCreator/templateOne/templateFunctions/templateOneTotals.js:24`.
+Balance Due is invoiceTotal, which is net of receipt credit applied at finalize. preRetainerInvoiceTotal adds back the negative retainerPaymentTotal; retainerAppliedToInvoice is that signed draw; remainingRetainer is the latest signed balance. When receipt credit was applied, the summary also prints it as a signed line. That way, pre-retainer total + retainer applied + receipt credit applied = Balance Due. Before this change the summary lines added up to the pre-credit total. The separate receipt-credit block (available / applied / remaining) is unchanged. No extra deduction of remaining retainer occurs in the PDF. Sources: `src/endpoints/invoice/createInvoice/invoiceCalculations/totalInvoice.js:9`, `src/pdfCreator/templateOne/templateFunctions/templateOneTotals.js:24`.
 
 ### templateOne layout rules
 
@@ -85,7 +85,7 @@ Source: `src/pdfCreator/templateOne/templateFunctions/pdfLayoutHelpers.js:61`, `
 
 For a 40-point wrapped cell, the row uses 44 points, not 20. With one subtotal line the final row reserves 44+30=74 points. This prevents an isolated subtotal page. Source: `src/pdfCreator/templateOne/templateFunctions/pdfLayoutHelpers.js:87`.
 
-The totals block reserves 90 points with retainer detail or 40 without. It moves intact to a continuation when it will not fit. Source: `src/pdfCreator/templateOne/templateFunctions/templateOneTotals.js:11`.
+The totals block reserves 90 points with retainer detail (110 with the receipt-credit summary line) or 40 without, plus 60 for the receipt-credit block. It moves intact to a continuation when it will not fit. Source: `src/pdfCreator/templateOne/templateFunctions/templateOneTotals.js:11`.
 
 Notes may span pages. A binary search finds the longest text prefix fitting the remaining space, then backs up to a word boundary, with character fallback for a single oversized word. Every character is consumed once. If even one character cannot fit, start a continuation. Keep the Notes heading with at least one text line. The measured interest footer stays at the bottom of the last page, adding a page if necessary. Source: `src/pdfCreator/templateOne/templateFunctions/templateOneNotes.js:32`.
 
@@ -109,6 +109,7 @@ Customer Statement of Account renders current reads directly to response; it wri
 
 | Existing spec | Assertions |
 |---|---|
+| test/pdfCreator/templateOneTotals.spec.js | Retainer summary lines, including applied receipt credit, add up to Balance Due; layout unchanged without credit. |
 | test/pdfCreator/templateOnePagination.spec.js | Wrapped rows; many jobs/payments/write-offs/retainers; first-page letterhead; identified continuations; beginning-balance pagination; whole totals block; final row/subtotal together; oversized-row refusal; long notes; null payment text. |
 | test/endpoints/invoice/billingDate.spec.js | Firm billing-date behavior feeding printed statement date. |
 | test/integration/coverage-invoices-audit-ar-analytics.integration.spec.js | Customer statement access, account isolation, unknown-customer error and PDF bytes; invoice generation/download routes. |

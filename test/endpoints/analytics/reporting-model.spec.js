@@ -29,6 +29,14 @@ describe('H5 reporting identities and attribution',()=>{
   d.transfers=[{...base,transfer_id:1,source_retainer_id:1,destination_retainer_id:2,amount:50,created_at:'2025-04-01'}];
   const p=model.prepare(d),r=model.report(p);expect(r.totals.gross_cash_received).to.equal(100);expect(r.totals.cash_returned).to.equal(25);expect(r.totals.collected).to.equal(33.33);expect(r.totals.noncash_applications).to.equal(16.67);expect(p.collectionEvents.slice(0,2).map(e=>e.cash)).to.deep.equal([10000,-10000]);
  });
+ it('reports a legacy NSF cancellation separately from cash and concessions',()=>{
+  const d=empty();
+  d.applications=[{account_id:1,customer_id:1,billing_entity_id:1,application_id:1,
+   source_kind:'legacy_reversal_cancellation',amount:'25.16',direction:1,effective_date:'2025-11-01'}];
+  const report=model.report(model.prepare(d));
+  expect(report.events.map(e=>e.kind)).to.deep.equal(['legacy NSF cancellation']);
+  expect(report.totals).to.include({collected:0,noncash_applications:0});
+ });
  it('held receipt money only becomes collected when applied, while a memo credit is noncash',()=>{
   const d=empty(),base={account_id:1,customer_id:1,billing_entity_id:1};d.receipts=[{...base,receipt_id:1,source_kind:'manual',amount:100,receipt_date:'2025-01-01'}];d.creditLots=[{...base,credit_id:1,kind:'held_receipt',amount:100,effective_date:'2025-01-01'},{...base,credit_id:2,kind:'statement_credit',amount:20,effective_date:'2025-01-01'}];d.applications=[{...base,application_id:1,credit_id:1,direction:1,amount:60,effective_date:'2025-02-01'},{...base,application_id:2,credit_id:2,direction:1,amount:20,effective_date:'2025-02-01'}];d.creditEvents=[{...base,credit_id:1,direction:-1,amount:60,effective_date:'2025-02-01'},{...base,credit_id:2,direction:-1,amount:20,effective_date:'2025-02-01'}];expect(model.report(model.prepare(d)).totals).to.include({gross_cash_received:100,collected:60,noncash_applications:20,held_receipt_credit:40,statement_credit:0});
  });
@@ -67,6 +75,12 @@ describe('H5 reporting identities and attribution',()=>{
   const p=model.prepare(d);expect(p.collectionEvents.map(e=>e.cash)).to.deep.equal([10000,-10000,4000,-4000,4000]);
   expect(model.report(p).totals).to.include({gross_cash_received:100,collected:40,noncash_applications:20,retainer_use:60});
   expect(model.report(model.prepare(partial)).totals).to.include({collected:0.01,retainer_use:0.01});
+ });
+ it('gives a skipped recurring charge no work value, entry or WIP',()=>{
+  const d=empty(),base={account_id:1,customer_id:1,billing_entity_id:1,transaction_type:'Charge',transaction_date:'2025-02-01',quantity:1};
+  d.work=[{...base,transaction_id:1,unit_cost:300,total_transaction:300,is_transaction_billable:false},{...base,transaction_id:2,unit_cost:40,total_transaction:40,is_transaction_billable:false},{...base,transaction_id:3,unit_cost:125,total_transaction:125,is_transaction_billable:true}];
+  d.occurrences=[{transaction_id:1,state:'skipped'},{transaction_id:3,state:'generated'},{transaction_id:null,state:'skipped'}];
+  const r=model.report(model.prepare(d));expect(r.totals).to.include({work_entered_value:165,nonbillable_work_value:40,billable_work_value:125,entries:2});expect(r.work.map(w=>w.work_id)).to.deep.equal([2,3]);
  });
  it('counts a recurring fee and its covered effort once in the surviving replacement cohort',()=>{
   const d=empty(),base={account_id:1,customer_id:1,billing_entity_id:1};

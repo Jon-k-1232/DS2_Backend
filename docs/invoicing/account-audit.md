@@ -159,7 +159,7 @@ Example: parent due $80 already includes an issue-time -$20 payment. Later -$30 
 1. Sum signed latest balances for chains whose parent invoice_date is the latest statement date. Earlier nonzero chains of either sign are stale_rolled_forward, not added again. Same-date nonzero live chains are summed and flagged when multiple.
 2. Sum all unbilled billable work for diagnostics; for current billing parity, use work through the billing date with a truthy job ID and group by that job. Future work remains in lifetime diagnostics. F14 regression: `test/endpoints/accountAudit/review-future.spec.js`.
 3. Among statement-gated, uninvoiced write-offs, net job credits against corresponding unbilled groups; credit the others as adjustment-only write-offs.
-4. unbilled_payments = negative of the signed sum of gated payments with no invoice link.
+4. unbilled_payments = negative of the signed sum of gated payments with no invoice link. As in the engine, an auto `Retainer` payment (`[retainer_draw:D]`) of a still-unbilled entry uses that entry's work-period date gate instead of the created_at gate ([engine](create-invoice-engine.md)).
 5. invoice_linked_writeoffs_recent = ABS sum of gated write-offs linked to older statement-date chains. Missing chain/date falls back to crediting. Current-date linked write-offs are already in remaining balances.
 6. audit_balance = round2(outstanding + unbilled_work_on_jobs - job_writeoffs_netted - adjustment_writeoffs - unbilled_payments - old_chain_writeoff_credits).
 7. unbilled_writeoffs is currently fixed to 0, so strict_ledger_balance = audit_balance. Keep the separate field for historical/alternative formula compatibility.

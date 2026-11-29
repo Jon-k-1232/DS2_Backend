@@ -28,7 +28,7 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, option
          invoiceService.getAccountPayToInfo(db, accountID),
          invoiceService.getCustomerInformation(db, accountID, customerIDs),
          invoiceService.getTransactionsByCustomerID(db, accountID, customerIDs, lastInvoiceDateByCustomerID, options),
-         invoiceService.getPaymentsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID),
+         invoiceService.getPaymentsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID, options),
          invoiceService.getWriteOffsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID),
          invoiceService.getRetainersByCustomerID(db, accountID, customerIDs, lastInvoiceDateByCustomerID),
          invoiceService.getOutstandingInvoices(db, accountID, customerIDs, lastInvoiceDateByCustomerID),

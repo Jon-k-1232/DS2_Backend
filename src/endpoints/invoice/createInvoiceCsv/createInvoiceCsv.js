@@ -2,6 +2,7 @@
 // formula (leading = + - @ TAB CR) is neutralised, text containing commas/quotes
 // is quoted instead of mangled, and numbers / numeric strings are never altered.
 const { csvRow } = require('../../analytics/csv-util');
+const { round2 } = require('../../payments/ledger-helpers');
 
 /**
  * Create Csv Data
@@ -42,11 +43,14 @@ const convertToCSV = invoicesWithDetail => {
       'Adjustment Reason'
    ];
 
+   // Payment Total includes receipt credit applied at finalize (stored as
+   // total_payments the same way), so Beginning Balance + Payment Total +
+   // Transactions Total + Write Off Total = Invoice Total.
    const rows = invoicesWithDetail.map(customer => [
       customer.customer_id,
       customer.customerContactInformation.display_name,
       customer.outstandingInvoices.outstandingInvoiceTotal,
-      customer.payments.paymentTotal,
+      Number(customer.heldCreditApplied || 0) ? round2(customer.payments.paymentTotal - Number(customer.heldCreditApplied)) : customer.payments.paymentTotal,
       customer.transactions.transactionsTotal,
       customer.writeOffs.writeOffTotal,
       customer.retainers.retainerTotal,

@@ -42,6 +42,11 @@ async function apply(db,{accountId,actorId,body,key}){
    const source=sources.find(s=>Number(s.position_id)===p.positionId);
    if(source.source_sha256!==p.sourceHash)throw ruleError('The reviewed source hash changed. Regenerate the cutover report.',409);
    if(await trx('billing_cutover_links').where({position_id:p.positionId}).first() || await trx('billing_cutover_allocations').where({position_id:p.positionId}).first())throw ruleError('This opening position was already carried forward or split.',409);
+   const businesses=[source.billing_entity_id,...p.slices.map(slice=>slice.entityId)];
+   const activity=table=>trx(table).where({account_id:accountId,customer_id:source.customer_id}).whereIn('billing_entity_id',businesses).first();
+   if(await activity('ar_derivations') || await activity('payment_receipts')){
+      throw ruleError('This client already has receipts or a derived AR opening in an affected business. Use an invoice correction for billed debt or a credit transfer for unused held funds.',409);
+   }
    const latest=await trx('public.customer_invoices as r').select('r.*',trx.raw("encode(sha256(convert_to((to_jsonb(r)-'billing_entity_id')::text,'UTF8')),'hex') AS source_hash"))
     .where({account_id:accountId,customer_id:source.customer_id}).where(q=>q.where('customer_invoice_id',source.source_root_id).orWhere('parent_invoice_id',source.source_root_id))
     .orderBy([{column:'created_at',order:'desc'},{column:'customer_invoice_id',order:'desc'}]).first();

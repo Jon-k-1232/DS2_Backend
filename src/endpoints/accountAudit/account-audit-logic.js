@@ -851,10 +851,27 @@ const auditCustomerLedger = ({ customer, invoices, payments, writeoffs, transact
    // ones). An uninvoiced payment created BEFORE the newest statement row was
    // already on that statement (finalize stamps it with the new invoice) and is
    // not credited again; it is still reported by the unlinked_payments check.
+   // Exception, as in the engine: the auto 'Retainer' payment of a still-unbilled
+   // funded entry (note `[retainer_draw:D]`, D = the entry's retainer_id) bills
+   // with that entry — only once the entry is inside the work period, and then
+   // even if it was created before the newest statement.
+   const workCutoff = workThroughDate < billingDate ? workThroughDate : billingDate;
+   const firstUnbilledByDraw = new Map();
+   for (const t of transactions) {
+      if (t.customer_invoice_id || t.retainer_id == null) continue;
+      const id = String(t.retainer_id);
+      if (!firstUnbilledByDraw.has(id)) firstUnbilledByDraw.set(id, t);
+   }
+   const isNextBillPayment = p => {
+      const drawId = /\[retainer_draw:(\d+)\]/.exec(p.note || '')?.[1];
+      const charge = firstUnbilledByDraw.get(drawId);
+      if (!charge || !charge.transaction_date) return isPendingNextBill(p);
+      return (charge.transaction_day || fmtDate(charge.transaction_date)) <= (charge.recurring_occurrence_id ? billingDate : workCutoff);
+   };
    const unbilled_payments = round2(
       payments
          .filter(p => !p.customer_invoice_id)
-         .filter(isPendingNextBill)
+         .filter(isNextBillPayment)
          .reduce((a, p) => a + -num(p.payment_amount), 0)
    );
 

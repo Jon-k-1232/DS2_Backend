@@ -26,6 +26,18 @@ describe('H2 receipt routes: atomic refusals and administrator decisions',functi
  }
  it('denies employees receiving money',()=>refusal(()=>req('post','/payments/receipts',body,'staff'),403));
  it('returns not found for a missing receipt',()=>refusal(()=>req('get','/payments/receipts/2147483646'),404));
+   it('rejects a direct application that fits today but would overpay during a closed interval',async()=>{
+      await require('assert').strict.rejects(s.db.transaction(async trx=>{
+         const scope={account_id:1,customer_id:c.id,billing_entity_id:entity};
+         const [debt]=await trx('ar_obligations').insert({...scope,amount:'100.00',effective_date:'2020-01-01',
+            source_kind:'issued_charges',source_key:randomUUID()}).returning('*');
+         const line={...scope,obligation_id:debt.obligation_id,amount:'100.00',source_kind:'legacy_payment'};
+         const [paid]=await trx('ar_applications').insert({...line,effective_date:'2020-01-10',source_key:randomUUID()}).returning('*');
+         await trx('ar_applications').insert({...line,source_kind:'reversal',direction:-1,reversal_of:paid.application_id,effective_date:'2020-01-20',source_key:randomUUID()});
+         await trx('ar_applications').insert({...line,amount:'0.01',effective_date:'2020-01-09',source_key:randomUUID()});
+         throw Error('Database accepted a historical overpayment');
+      }),e=>e.code==='P0409' && /historical invoice balance/i.test(e.message));
+   });
  it('rolls back an inserted receipt when its application write fails',()=>s.queryFault(/insert into "ar_applications"/,()=>refusal(()=>req('post','/payments/receipts',body),500)));
  it('rolls back applications and snapshots when excess credit fails',()=>s.queryFault(/insert into "client_credit_lots"/,()=>refusal(()=>req('post','/payments/receipts',{...body,amount:1500,allocations:open.obligations.map(o=>({obligationId:o.obligation_id,amount:o.openCents/100}))}),500)));
  it('records money for a manager, replays an exact retry, rejects changed retry and stale screen',async()=>{

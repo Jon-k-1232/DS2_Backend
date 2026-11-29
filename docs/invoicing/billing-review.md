@@ -9,7 +9,7 @@ Cascade edit now checks the statement lock before planning, optional text proces
 
 ## 1. Purpose and UI
 
-Billing Review resolves held time-tracker entries and reviews processed transactions before billing. Route `/work/review` uses `../DS2_Frontend/src/Pages/Transactions/BillingReview/BillingReviewPage.js:6`. Its mounted tabs are NeedsReviewTab and ConsolidatedTab with period='unbilled'. PreInvoiceTab exists in the folder but is not mounted by BillingReviewPage. The edit dialog is components/ReviewBillingDialog.js; cascade effects are displayed by components/CascadeImpactPanel.js. Sources: `../DS2_Frontend/src/Routes/PrimaryRouter.js:151`, `../DS2_Frontend/src/Routes/GroupedRoutes/TimeTrackingRoutes/TimeTrackingRoutes.js:40`, `../DS2_Frontend/src/Pages/Transactions/BillingReview/BillingReviewPage.js:25`. API calls are in `../DS2_Frontend/src/Services/ApiCalls/BillingReviewCalls.js:49`.
+Billing Review resolves unprocessed time-tracker entries (held, or [not processed yet](#unprocessed-queue)) and reviews processed transactions before billing. Route `/work/review` uses `../DS2_Frontend/src/Pages/Transactions/BillingReview/BillingReviewPage.js:6`. Its mounted tabs are NeedsReviewTab and ConsolidatedTab with period='unbilled'. PreInvoiceTab exists in the folder but is not mounted by BillingReviewPage. The edit dialog is components/ReviewBillingDialog.js; cascade effects are displayed by components/CascadeImpactPanel.js. Sources: `../DS2_Frontend/src/Routes/PrimaryRouter.js:151`, `../DS2_Frontend/src/Routes/GroupedRoutes/TimeTrackingRoutes/TimeTrackingRoutes.js:40`, `../DS2_Frontend/src/Pages/Transactions/BillingReview/BillingReviewPage.js:25`. API calls are in `../DS2_Frontend/src/Services/ApiCalls/BillingReviewCalls.js:49`.
 
 ## 2. Access rules
 
@@ -54,11 +54,11 @@ All paths below include the shown required accountID/userID route segments. user
 | Method | GET |
 | Path | `/billing-review/pending/:accountID/:userID` |
 | Pagination | Optional page default 1; limit default 50. Use positive decimal integers. The maximum limit is 500. An empty string uses the default. |
-| Filters | Optional hold_reason, timesheet_name, date_start/date_end, entity_contains/entity_equals, employee_contains, tracker_contains, notes_contains, ai_conf_min, customerId, employeeUserId, workDescId. Empty values omit the filter. Supply each filter once. IDs are positive 32-bit integers, confidence is between 0 and 1 inclusive, and dates must be valid YYYY-MM-DD dates in chronological order. |
+| Filters | Optional hold_reason, timesheet_name, date_start/date_end, entity_contains/entity_equals, employee_contains, tracker_contains, notes_contains, ai_conf_min, customerId, employeeUserId, workDescId. hold_reason=not_processed selects rows with no stored hold reason. Empty values omit the filter. Supply each filter once. IDs are positive 32-bit integers, confidence is between 0 and 1 inclusive, and dates must be valid YYYY-MM-DD dates in chronological order. |
 | Sorting | sortField: date, entity, customer, work_description, hold_reason, hours, employee, timesheet_name, ai_confidence, created_at. Unknown defaults created_at. sortDirection exactly 'asc', otherwise desc. |
-| Success | HTTP 200 {message:'ok',entries,total,page,limit}. Each entry contains stored tracker fields and joined suggestion/customer/work-description fields. |
+| Success | HTTP 200 {message:'ok',entries,total,page,limit}. Entries and total cover every unprocessed, nondeleted row. Each entry contains stored tracker fields and joined suggestion/customer/work-description fields; hold_reason is never null (a missing reason reads 'not_processed'). |
 | Errors | HTTP 400 with a message for invalid pagination or filters. Unexpected database failures return a generic HTTP 500 message. Shared errors also apply. |
-| Evidence | `src/endpoints/billingReview/billingReview-router.js:73`, `src/endpoints/billingReview/billingReview-service.js:99`. |
+| Evidence | `src/endpoints/billingReview/billingReview-router.js:93`, `src/endpoints/billingReview/billingReview-service.js:35`. |
 
 ### PUT /billing-review/:entryID/:accountID/:userID
 
@@ -117,7 +117,7 @@ All paths below include the shown required accountID/userID route segments. user
 |---|---|
 | Method | GET |
 | Path | `/billing-review/reprocess-count/:accountID/:userID` |
-| Inputs | Optional mode = unprocessed (default), errored, all_held. |
+| Inputs | Optional mode = unprocessed (default), errored, all_held (every queue row, including not_processed). |
 | Success | HTTP 200 {message:'ok',mode,count,eligible}. Count is the size of a **maximum 2,000** ID selection, not a full uncapped count. eligible is the feature-flag decision. |
 | Errors | Shared errors; 400 BAD_MODE; 500 other failures. |
 | Evidence | `src/endpoints/billingReview/billingReview-router.js:212`. |
@@ -196,13 +196,15 @@ Both list offsets are max(0,(Number(page)-1)×Number(limit)). Source: `src/endpo
 
 Cascade sideEffects can include invoice_recalculated or old_invoice_recalculated_after_customer_change (mode='delta', root/snapshot IDs, invoice number, delta, charges/due/latest/parent remaining and paid flag), transaction_unlinked_from_invoice, old_job_recalculated/new_job_recalculated, reviewer_corrections_written and training_example_written. diff records only changed fields with old/new values. Source: `src/endpoints/billingReview/cascadeEdit.js:428`, `src/endpoints/billingReview/cascadeEdit.js:681`.
 
-Pending rows are account-scoped timesheet_entries where processed=false, deleted=false and hold_reason IS NOT NULL. Left joins add AI suggestion, suggested customer and work-description labels. Filters use exact hold/timesheet/entity equality where requested, inclusive dates, ILIKE contains fields, suggested customer, matched employee, suggested work description and confidence >= minimum. Count uses the same joins/filters. Sorting has no secondary tie-break. Source: `src/endpoints/billingReview/billingReview-service.js:29`.
+<a id="unprocessed-queue"></a>Pending rows are all account-scoped timesheet_entries where processed=false and deleted=false, with or without a hold reason. A row with hold_reason NULL is returned and grouped under the key **not_processed** (label "Not processed yet"). That key is derived when read and never stored. Such rows come from uploads while AI is off, uploads whose AI pass has not run or finished (they can appear briefly while it runs), a resolved business assignment, and a synchronous rerun that reset the row but did not finish. Left joins add AI suggestion, suggested customer and work-description labels. Filters use exact hold/timesheet/entity equality where requested (not_processed means IS NULL), inclusive dates, ILIKE contains fields, suggested customer, matched employee, suggested work description and confidence >= minimum. Count uses the same joins/filters. Sorting by hold_reason uses the derived key. Sorting has no secondary tie-break. Source: `src/endpoints/billingReview/billingReview-service.js:35`.
 
-Consolidated reads account-scoped customer_transactions with inclusive transaction_date start/end. It inner joins customer and work description, left joins employee, invoice, job/type, and one LATERAL training example. That example prefers a nonnull timesheet_entry_id, then created_at DESC and training_id DESC. Tracker/suggestion joins then supply provenance without multiplying transaction rows. Filters operate on the joined fields; unbilledOnly means invoice ID NULL. Count and sum use the full filtered set; pageSum uses returned rows. Source: `src/endpoints/billingReview/billingReview-service.js:21`, `src/endpoints/billingReview/billingReview-service.js:120`.
+GET `/billing-review/held-groups/:accountID/:userID` covers the same rows (within the selected business, if any). Each group carries holdReason and its label; the not_processed group is labelled "Not processed yet", counts its rows, minutes and amount estimate (0 for rows with no matched employee), and always suggests assign_client ("Review individually"), so no bulk action applies to it. Source: `src/endpoints/billingReview/held-groups.js:31`, [grouped review contract](../decisions/2026-11-28-judge-and-bulk-review.md).
+
+Consolidated reads account-scoped customer_transactions with inclusive transaction_date start/end. It inner joins customer, left joins work description, employee, invoice, job/type, and one LATERAL training example. Recurring charges have no work description (or employee); they are listed and totalled, with general_work_description "Recurring charge" (also used when sorting by work description) and general_work_description_id null. A workDescId filter excludes them. That example prefers a nonnull timesheet_entry_id, then created_at DESC and training_id DESC. Tracker/suggestion joins then supply provenance without multiplying transaction rows. Filters operate on the joined fields; unbilledOnly means invoice ID NULL. Count and sum use the full filtered set; pageSum uses returned rows. Source: `src/endpoints/billingReview/billingReview-service.js:27`, `src/endpoints/billingReview/billingReview-service.js:130`.
 
 Distinct entities selects distinct nondeleted account entry.entity, excludes null/empty and sorts ascending. Earliest-unbilled-month uses MIN(transaction_date) for invoice ID NULL and date <= server-local today, regardless of billable flag; future work cannot move the default start forward. Source: `src/endpoints/billingReview/billingReview-service.js:440`, `src/endpoints/billingReview/billingReview-service.js:554`.
 
-Reprocess selection always requires unprocessed/nondeleted account entries, ordered created_at ASC. unprocessed means ai_attempted_at NULL; errored means hold_reason='bedrock_error'; all_held means nonnull hold_reason. LIMIT is min(requested/default,2000). Source: `src/endpoints/billingReview/billingReview-service.js:387`.
+Reprocess selection always requires unprocessed/nondeleted account entries, ordered created_at ASC. unprocessed means ai_attempted_at NULL; errored means hold_reason='bedrock_error'; all_held adds no further condition, so it covers the whole queue, including rows with no hold reason. A not_processed row that AI attempted earlier is reached by all_held or explicit ids, not by unprocessed. LIMIT is min(requested/default,2000). Source: `src/endpoints/billingReview/billingReview-service.js:408`.
 
 ## 6. Calculations
 
@@ -239,7 +241,7 @@ For an **unissued** chain only, delta +$20 on a $100 charge with current invoice
 
 The service checks account-owned customer/job/work-description/employee and pricing, then starts one transaction. It atomically updates the entry WHERE unprocessed/nondeleted, sets processed=true, clears hold_reason, saves matched employee/suggested customer and requires a claimed row. The shared transaction creator takes the customer ledger FOR NO KEY UPDATE, rechecks job ownership, updates job-family history, inserts an unbilled transaction and best-effort training example. It receives retainer=NULL, so no draw/payment is generated here. The suggestion becomes applied within the same transaction. Any core failure rolls back the entry claim and transaction together. Sources: `src/endpoints/billingReview/billingReview-service.js:318`, `src/endpoints/transactions/sharedTransactionFunctions.js:543`, `src/endpoints/transactions/sharedTransactionFunctions.js:586`.
 
-The service lookup does not require hold_reason nonnull, only unprocessed/nondeleted. It can therefore apply another qualifying unprocessed entry by ID. No invoice, PDF, S3 object or direct notification is created by manual apply. Source: `src/endpoints/billingReview/billingReview-service.js:254`.
+The service lookup does not require hold_reason nonnull, only unprocessed/nondeleted, so not_processed rows apply the same way, including while AI is off. Create job and post still requires a stored hold reason and refuses a not_processed row (409). No invoice, PDF, S3 object or direct notification is created by manual apply. Source: `src/endpoints/billingReview/billingReview-service.js:269`.
 
 ### Cascade edit
 
@@ -271,9 +273,10 @@ There is no delete route in Billing Review. Detailed AI matching/prompt decision
 
 | Existing spec | Assertions |
 |---|---|
-| test/endpoints/billingReview/billingReview-service.spec.js | Held apply validation, pricing, billability, account references and atomic application. |
+| test/endpoints/billingReview/billingReview-service.spec.js | Held apply validation, pricing, billability, account references and atomic application; the pending queue including not_processed rows; recurring charges in the consolidated list. |
+| test/endpoints/billingReview/grouped-review.spec.js | Hold grouping (including not_processed), bulk action selection, replay and access. |
 | test/endpoints/billingReview/billingReview-router.spec.js | Status mapping, pagination, authenticated actor and rerun contracts. |
-| test/endpoints/billingReview/listEntriesForReprocess.spec.js | Mode selection and rejection. |
+| test/endpoints/billingReview/listEntriesForReprocess.spec.js | Mode selection (all_held includes rows with no hold reason) and rejection. |
 | test/endpoints/billingReview/cascadeEdit.spec.js | Normalization, editable fields, validation and calculation helpers. |
 | test/endpoints/billingReview/cascadeEdit.flow.spec.js | No-op/nonfinancial edits; paid/absorbed guards; billable deltas; customer moves; retainer restrictions; feedback failures and locks. |
 | test/integration/coverage-billing-review.integration.spec.js | HTTP reads, date/paging validation and account/role scope. |
@@ -284,7 +287,7 @@ The original review inspected tests; executed F9/F10 regressions and final local
 
 ## 9. Known limitations and open decisions
 
-Pre-invoice returns only its first 200 rows even though totalSum covers all rows. Cascade edits do not re-round time in six-minute increments or regenerate issued PDFs. [F9](../_review/findings.md#f9) records the fixed family-total defect and its regression. Sources: `src/endpoints/billingReview/billingReview-router.js:180`, `src/endpoints/billingReview/billingReview-router.js:196`, `src/endpoints/billingReview/cascadeEdit.js:281`.
+Recurring charges are listed under Processed & Not Billed but cannot be changed through the cascade edit: a blank work description is refused (400), and the database refuses other changes to a recurring charge (409). Use the recurring charge edit or skip actions. Pre-invoice returns only its first 200 rows even though totalSum covers all rows. Cascade edits do not re-round time in six-minute increments or regenerate issued PDFs. [F9](../_review/findings.md#f9) records the fixed family-total defect and its regression. Sources: `src/endpoints/billingReview/billingReview-router.js:180`, `src/endpoints/billingReview/billingReview-router.js:196`, `src/endpoints/billingReview/cascadeEdit.js:281`.
 
 The report identifies 151 stale job families, broken/missing job links, stale WIP and internal customers that must remain nonbillable. Closed-period adjustment policy is still open. Rollout includes INTERNAL_CUSTOMER_IDS and the reviewed migration/backend/frontend order. Live resolution is **not determined from the code**. Sources: `scripts/review-2026-09/FINAL_REPORT.md:51`, `scripts/review-2026-09/FINAL_REPORT.md:54`, `scripts/review-2026-09/FINAL_REPORT.md:61`, `scripts/review-2026-09/FINAL_REPORT.md:67`.
 

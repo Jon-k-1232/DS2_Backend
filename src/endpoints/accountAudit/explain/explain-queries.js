@@ -12,6 +12,7 @@ const rules = require('../../billingRules/line-rules');
 const { TRACKER_BUSINESS, TRACKER_RULES, TRACKER_REASON } = require('../../billingRules/recheck').fragments;
 const scope = require('../../billingEntities/entity-context');
 const { billingDateToday } = require('../../invoice/billingDate');
+const { timed } = require('../../../utils/phaseTiming');
 
 const ids = list => [...new Set((list || []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
 
@@ -352,8 +353,14 @@ async function loadPreBillRows(db, accountId, rows, { period = null } = {}) {
       { customer_id: Number(r.customer_id), entity_id: r.billing_entity_id == null ? null : Number(r.billing_entity_id) }])).values()];
    if (!scopes.length) return { lines: [], statements: [], writeoffs: [] };
    return scope.run(null, async () => {
-      const lines = await loadLines(db, accountId, scopes.map(s => s.customer_id), { unbilledOnly: true, period });
-      const { rows: newest } = await db.raw(`
+      // The two queries are independent reads of the same scope list, so they run concurrently: on the pool each
+      // takes its own connection (and its own short read-only transaction, as before); on a transaction both share
+      // its connection and snapshot with the same per-query context (both are plain reads in entity scope "all").
+      // db.raw is still called lines first, statements second, and a failure surfaces the same error as before
+      // (the lines query's first, then the statements query's).
+      const [linesResult, newestResult] = await Promise.allSettled([
+         timed('preBill.lines', () => loadLines(db, accountId, scopes.map(s => s.customer_id), { unbilledOnly: true, period }), { scopes: scopes.length }),
+         timed('preBill.statements', () => db.raw(`
          SELECT k.customer_id, k.entity_id, s.customer_invoice_id, s.invoice_number, s.invoice_date::text AS invoice_date,
             s.end_date::text AS end_date, s.created_at::text AS created_at_exact, s.total_charges, s.total_write_offs,
             (SELECT COALESCE(sum(t.total_transaction),0) FROM public.customer_transactions t WHERE t.account_id=s.account_id
@@ -371,7 +378,11 @@ async function loadPreBillRows(db, accountId, rows, { period = null } = {}) {
             -- NULLS LAST: Explain (explain-logic createdKey ordering) treats a same-day statement with a known creation
             -- time as newer than one without, so both screens judge the same statement's bill-day write-offs.
             ORDER BY i.invoice_date DESC, i.created_at DESC NULLS LAST, i.customer_invoice_id DESC LIMIT 1
-         ) s ON true`, [Number(accountId), JSON.stringify(scopes), Number(accountId)]);
+         ) s ON true`, [Number(accountId), JSON.stringify(scopes), Number(accountId)]), { scopes: scopes.length })
+      ]);
+      if (linesResult.status === 'rejected') throw linesResult.reason;
+      if (newestResult.status === 'rejected') throw newestResult.reason;
+      const lines = linesResult.value, { rows: newest } = newestResult.value;
       const statements = newest.map(({ billday, ...s }) => s);
       const writeoffs = newest.flatMap(n => (n.billday || []).map(w => ({ ...w, customer_id: n.customer_id, entity_id: n.entity_id })));
       return { lines, statements, writeoffs };
