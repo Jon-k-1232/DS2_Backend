@@ -1,5 +1,5 @@
 const express = require('express');
-const { clientSafeMessage } = require('../../utils/clientError');
+const { clientSafeMessage, serverErrorResponse } = require('../../utils/clientError');
 const { enforceAccountId } = require('../auth/account-scope');
 const billingReviewRouter = express.Router();
 billingReviewRouter.param('accountID', enforceAccountId);
@@ -8,6 +8,22 @@ const jsonParser = express.json();
 const billingReviewService = require('./billingReview-service');
 const { applyTransactionEdit, ERRORS } = require('./cascadeEdit');
 const { kickOffAutoIngestForEntryIds, _isAccountAllowed: _isAutoIngestAllowed } = require('../timesheets/auto-ingest-runner');
+
+const { positiveInteger, booleanFilter, textFilter, validateQuery } = require('../../utils/requestValidation');
+const { validLedgerDate } = require('../../utils/ledgerInput');
+const { MAX_PAGE_LIMIT } = require('../../utils/pagination');
+
+const calendarDate = value => typeof value === 'string' && value.length === 10 && validLedgerDate(value);
+const confidence = value => value.trim() !== '' && Number(value) >= 0 && Number(value) <= 1;
+const optionalNumber = value => value ? Number(value) : null;
+const listQuery = {
+   customerId: positiveInteger,
+   employeeUserId: positiveInteger,
+   workDescId: positiveInteger,
+   page: positiveInteger,
+   limit: value => positiveInteger(value) && Number(value) <= MAX_PAGE_LIMIT
+};
+const readError = serverErrorResponse('Unable to load billing review data.');
 
 const _statusCodeForCascadeError = code => {
    switch (code) {
@@ -75,6 +91,12 @@ billingReviewRouter.route('/earliest-unbilled-month/:accountID/:userID').get(
 
 // GET /billing-review/pending/:accountID/:userID — held rows + AI suggestions
 billingReviewRouter.route('/pending/:accountID/:userID').get(
+   validateQuery({
+      ...listQuery,
+      date_start: calendarDate, date_end: calendarDate, ai_conf_min: confidence,
+      hold_reason: textFilter, timesheet_name: textFilter, entity_contains: textFilter,
+      entity_equals: textFilter, employee_contains: textFilter, tracker_contains: textFilter, notes_contains: textFilter
+   }),
    asyncHandler(async (req, res) => {
       const db = req.app.get('db');
       const accountId = Number(req.params.accountID);
@@ -88,12 +110,8 @@ billingReviewRouter.route('/pending/:accountID/:userID').get(
          sortField, sortDirection,
          page, limit
       } = req.query;
-      // Validate pagination before it reaches SQL: `page=abc&limit=-3` used to
-      // surface as a 500 from the driver instead of a 400.
-      const pageNumber = page === undefined || page === '' ? 1 : Number(page);
-      const limitNumber = limit === undefined || limit === '' ? 50 : Number(limit);
-      if (!Number.isInteger(pageNumber) || pageNumber < 1 || !Number.isInteger(limitNumber) || limitNumber < 1 || limitNumber > 500) {
-         return res.status(400).json({ message: 'Invalid pagination parameters. page and limit must be positive integers (limit at most 500).' });
+      if (date_start && date_end && date_start > date_end) {
+         return res.status(400).json({ message: 'date_start must be on or before date_end.' });
       }
       const result = await billingReviewService.listPendingHeldEntries(db, accountId, {
          holdReason: hold_reason || null,
@@ -105,17 +123,18 @@ billingReviewRouter.route('/pending/:accountID/:userID').get(
          employeeContains: employee_contains || null,
          trackerContains: tracker_contains || null,
          notesContains: notes_contains || null,
-         aiConfMin: ai_conf_min != null && ai_conf_min !== '' ? Number(ai_conf_min) : null,
-         customerId: customerId ? Number(customerId) : null,
-         employeeUserId: employeeUserId ? Number(employeeUserId) : null,
-         workDescId: workDescId ? Number(workDescId) : null,
+         aiConfMin: optionalNumber(ai_conf_min),
+         customerId: optionalNumber(customerId),
+         employeeUserId: optionalNumber(employeeUserId),
+         workDescId: optionalNumber(workDescId),
          sortField: sortField || null,
          sortDirection: sortDirection || 'desc',
-         page: pageNumber,
-         limit: limitNumber
+         page: Number(page || 1),
+         limit: Number(limit || 50)
       });
       res.status(200).json({ message: 'ok', ...result });
-   })
+   }),
+   readError
 );
 
 // PUT /billing-review/:entryID/:accountID/:userID — apply reviewer edits to a held row
@@ -146,6 +165,12 @@ billingReviewRouter.route('/:entryID/:accountID/:userID').put(
 
 // GET /billing-review/weekly/:accountID/:userID?start=YYYY-MM-DD&end=YYYY-MM-DD
 billingReviewRouter.route('/weekly/:accountID/:userID').get(
+   validateQuery({
+      ...listQuery,
+      jobContains: textFilter, trackerContains: textFilter, noteContains: textFilter,
+      entityContains: textFilter, entityEquals: textFilter, aiConfMin: confidence,
+      billableOnly: booleanFilter, unbilledOnly: booleanFilter, aiOnly: booleanFilter
+   }),
    asyncHandler(async (req, res) => {
       const db = req.app.get('db');
       const accountId = Number(req.params.accountID);
@@ -161,42 +186,46 @@ billingReviewRouter.route('/weekly/:accountID/:userID').get(
       if (!start || !end) {
          return res.status(400).json({ message: 'start and end query params are required (YYYY-MM-DD)' });
       }
-      const isoRe = /^\d{4}-\d{2}-\d{2}$/;
-      if (!isoRe.test(start) || !isoRe.test(end)) {
-         return res.status(400).json({ message: 'start and end must be YYYY-MM-DD format' });
+      if (!calendarDate(start) || !calendarDate(end) || start > end) {
+         return res.status(400).json({ message: 'start and end must be valid YYYY-MM-DD dates in chronological order.' });
       }
       const result = await billingReviewService.listConsolidatedTransactions(db, accountId, {
          startDate: start,
          endDate: end,
-         customerId: customerId ? Number(customerId) : null,
-         employeeUserId: employeeUserId ? Number(employeeUserId) : null,
-         workDescId: workDescId ? Number(workDescId) : null,
+         customerId: optionalNumber(customerId),
+         employeeUserId: optionalNumber(employeeUserId),
+         workDescId: optionalNumber(workDescId),
          jobContains: jobContains || null,
          trackerContains: trackerContains || null,
          noteContains: noteContains || null,
          entityContains: entityContains || null,
          entityEquals: entityEquals || null,
-         aiConfMin: aiConfMin != null && aiConfMin !== '' ? Number(aiConfMin) : null,
+         aiConfMin: optionalNumber(aiConfMin),
          billableOnly: billableOnly === 'true' ? true : billableOnly === 'false' ? false : null,
-         unbilledOnly: unbilledOnly === 'true' || unbilledOnly === true,
-         aiOnly: aiOnly === 'true' || aiOnly === true,
+         unbilledOnly: unbilledOnly === 'true',
+         aiOnly: aiOnly === 'true',
          sortField: sortField || null,
          sortDirection: sortDirection || 'desc',
-         page: page || 1,
-         limit: limit || 200
+         page: Number(page || 1),
+         limit: Number(limit || 200)
       });
       res.status(200).json({ message: 'ok', ...result });
-   })
+   }),
+   readError
 );
 
 // GET /billing-review/pre-invoice/:accountID/:userID?customerId=&start=&end=
 billingReviewRouter.route('/pre-invoice/:accountID/:userID').get(
+   validateQuery({ customerId: positiveInteger }),
    asyncHandler(async (req, res) => {
       const db = req.app.get('db');
       const accountId = Number(req.params.accountID);
       const { customerId, start, end } = req.query;
       if (!customerId || !start || !end) {
          return res.status(400).json({ message: 'customerId, start, end query params are all required' });
+      }
+      if (!calendarDate(start) || !calendarDate(end) || start > end) {
+         return res.status(400).json({ message: 'start and end must be valid YYYY-MM-DD dates in chronological order.' });
       }
       const list = await billingReviewService.listConsolidatedTransactions(db, accountId, {
          startDate: start,
@@ -209,7 +238,8 @@ billingReviewRouter.route('/pre-invoice/:accountID/:userID').get(
          periodEnd: end
       });
       res.status(200).json({ message: 'ok', ...list, anomaly });
-   })
+   }),
+   readError
 );
 
 // GET /billing-review/reprocess-count/:accountID/:userID?mode=unprocessed

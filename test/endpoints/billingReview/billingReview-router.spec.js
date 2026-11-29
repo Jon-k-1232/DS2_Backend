@@ -67,6 +67,84 @@ const ledgerDb = (invoiceOverrides = {}) =>
    });
 
 describe('billingReview-router', () => {
+   describe('read filters', () => {
+      const dates = { start: '2026-09-01', end: '2026-09-07' };
+      const original = {};
+      let calls;
+      beforeEach(() => {
+         calls = [];
+         for (const name of ['listConsolidatedTransactions', 'listPendingHeldEntries', 'invoiceAnomalyCheck']) {
+            original[name] = billingReviewService[name];
+            billingReviewService[name] = async (db, accountId, filters) => {
+               calls.push({ name, filters });
+               return {};
+            };
+         }
+      });
+      afterEach(() => Object.assign(billingReviewService, original));
+
+      const get = (route, query) => supertest(makeApp({})).get(`/billing-review/${route}/${ACCOUNT}/7`).query(query);
+      for (const route of ['weekly', 'pending', 'pre-invoice']) {
+         const required = route === 'pending' ? {} : dates;
+         const ids = route === 'pre-invoice' ? ['customerId'] : ['customerId', 'employeeUserId', 'workDescId'];
+         for (const key of ids) {
+            it(`${route} refuses a malformed ${key} before reading any data`, async () => {
+               for (const value of ['abc', '0', '-1', '2.5', '2147483648', ['1', '2']]) {
+                  const res = await get(route, { ...required, [key]: value });
+                  expect(res.status).to.equal(400);
+                  expect(res.body).to.deep.equal({ message: `Invalid ${key}.` });
+               }
+               expect(calls).to.be.empty;
+            });
+         }
+      }
+
+      for (const [route, required, invalid] of [
+         ['weekly', dates, [{ page: '2x' }, { limit: '1.5' }, { billableOnly: 'yes' }, { aiConfMin: 'NaN' },
+            { end: '2026-09-31' }, { limit: '501' }, { jobContains: ['a', 'b'] }]],
+         ['pending', {}, [{ page: '0' }, { limit: '501' }, { ai_conf_min: '1.2' }, { date_start: 'tomorrow' },
+            { entity_equals: { id: 1 } }]],
+         ['pre-invoice', { ...dates, customerId: '1' }, [{ customerId: '' }, { start: '2026-02-30' }, { end: '2026-08-01' }]]
+      ]) {
+         it(`${route} refuses invalid filter values`, async () => {
+            for (const query of invalid) {
+               const res = await get(route, { ...required, ...query });
+               expect(res.status, JSON.stringify(query)).to.equal(400);
+               expect(res.body.message).to.be.a('string');
+            }
+            expect(calls).to.be.empty;
+         });
+      }
+
+      for (const [route, query, limit] of [['weekly', dates, 200], ['pending', {}, 50]]) {
+         it(`${route} treats empty optional values like omitted values and accepts unknown sorts`, async () => {
+            const filters = route === 'pending'
+               ? { ai_conf_min: '', entity_equals: '', date_start: '' }
+               : { aiConfMin: '', jobContains: '', billableOnly: '' };
+            await get(route, query).expect(200);
+            await get(route, { ...query, ...filters, page: '', limit: '', customerId: '', employeeUserId: '',
+               workDescId: '', sortField: '', sortDirection: '' }).expect(200);
+            expect(calls[1].filters).to.deep.equal(calls[0].filters);
+            await get(route, { ...query, sortField: 'unmapped', sortDirection: 'unknown' }).expect(200);
+         });
+
+         it(`${route} preserves defaults and passes valid numeric filters`, async () => {
+            await get(route, query).expect(200);
+            expect(calls[0].filters).to.include({ page: 1, limit, customerId: null, employeeUserId: null, workDescId: null });
+            await get(route, { ...query, page: '2', limit: '3', customerId: '10', employeeUserId: '11', workDescId: '12' }).expect(200);
+            expect(calls[1].filters).to.include({ page: 2, limit: 3, customerId: 10, employeeUserId: 11, workDescId: 12 });
+         });
+      }
+
+      it('pre-invoice hides a driver error even when the first read succeeds', async () => {
+         billingReviewService.invoiceAnomalyCheck = async () => { throw new Error('select * from private_table'); };
+         const res = await get('pre-invoice', { ...dates, customerId: '7' });
+         expect(calls[0].filters.customerId).to.equal(7);
+         expect(res.status).to.equal(500);
+         expect(res.body).to.deep.equal({ status: 500, message: 'Unable to load billing review data.' });
+      });
+   });
+
    it('refuses an invalid create-and-post job type without changing the entry', async () => {
       const db = buildStubDb({ timesheet_entries: [{ timesheet_entry_id: 21, account_id: ACCOUNT, is_processed: false }] });
       const flag = process.env.TIME_TRACKER_AI_FEATURE_FLAG;

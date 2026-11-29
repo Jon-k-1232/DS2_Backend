@@ -53,11 +53,11 @@ All paths below include the shown required accountID/userID route segments. user
 |---|---|
 | Method | GET |
 | Path | `/billing-review/pending/:accountID/:userID` |
-| Pagination | Optional page default 1; limit default 50. Number-converted integers only, page >=1, limit 1..500; empty string means default. |
-| Filters | Optional hold_reason, timesheet_name, date_start/date_end, entity_contains/entity_equals, employee_contains, tracker_contains, notes_contains, ai_conf_min, customerId, employeeUserId, workDescId. Numeric filters use Number without further bounds. Dates are passed to SQL without route format validation. |
+| Pagination | Optional page default 1; limit default 50. Use positive decimal integers. The maximum limit is 500. An empty string uses the default. |
+| Filters | Optional hold_reason, timesheet_name, date_start/date_end, entity_contains/entity_equals, employee_contains, tracker_contains, notes_contains, ai_conf_min, customerId, employeeUserId, workDescId. Empty values omit the filter. Supply each filter once. IDs are positive 32-bit integers, confidence is between 0 and 1 inclusive, and dates must be valid YYYY-MM-DD dates in chronological order. |
 | Sorting | sortField: date, entity, customer, work_description, hold_reason, hours, employee, timesheet_name, ai_confidence, created_at. Unknown defaults created_at. sortDirection exactly 'asc', otherwise desc. |
 | Success | HTTP 200 {message:'ok',entries,total,page,limit}. Each entry contains stored tracker fields and joined suggestion/customer/work-description fields. |
-| Errors | Shared errors; HTTP 400 invalid pagination; invalid SQL date/numeric filters and other DB failures reach 500. |
+| Errors | HTTP 400 with a message for invalid pagination or filters. Unexpected database failures return a generic HTTP 500 message. Shared errors also apply. |
 | Evidence | `src/endpoints/billingReview/billingReview-router.js:73`, `src/endpoints/billingReview/billingReview-service.js:99`. |
 
 ### PUT /billing-review/:entryID/:accountID/:userID
@@ -92,12 +92,12 @@ All paths below include the shown required accountID/userID route segments. user
 |---|---|
 | Method | GET |
 | Path | `/billing-review/weekly/:accountID/:userID` |
-| Required | start/end strings matching YYYY-MM-DD. Regex only: valid calendar date and start <= end are not checked here. |
-| Optional filters | customerId, employeeUserId, workDescId (Number); jobContains, trackerContains, noteContains, entityContains, entityEquals; aiConfMin (Number); billableOnly query strings 'true'/'false'; unbilledOnly and aiOnly true/'true'. |
-| Pagination | page default 1, limit default 200; unlike pending, no explicit integer/range/max validation. Invalid values can fail in SQL. |
+| Required | Valid YYYY-MM-DD calendar dates for start and end, with start on or before end. |
+| Optional filters | customerId, employeeUserId and workDescId take positive 32-bit integers. jobContains, trackerContains, noteContains, entityContains and entityEquals take text. aiConfMin ranges from 0 to 1 inclusive. billableOnly, unbilledOnly and aiOnly accept 'true' or 'false'. Supply each filter once. Empty values omit the filter. |
+| Pagination | Positive decimal integers. The defaults are page 1 and limit 200. The maximum limit is 500. An empty string uses the default. |
 | Sorting | transaction_date (default), customer, entity, job, work_description, employee, hours, total, billable, ai_confidence, timesheet_name. Direction exactly 'asc', else desc. |
 | Success | HTTP 200 {message:'ok',transactions,totalSum,pageSum,totalCount,page,limit}. |
-| Errors | Shared errors; HTTP 400 missing start/end or bad format; 500 unexpected query failures. |
+| Errors | HTTP 400 with a message for missing dates, invalid dates, filters or pagination. Unexpected database failures return a generic HTTP 500 message. Shared errors also apply. |
 | Evidence | `src/endpoints/billingReview/billingReview-router.js:143`, `src/endpoints/billingReview/billingReview-service.js:210`. |
 
 ### GET /billing-review/pre-invoice/:accountID/:userID
@@ -106,9 +106,9 @@ All paths below include the shown required accountID/userID route segments. user
 |---|---|
 | Method | GET |
 | Path | `/billing-review/pre-invoice/:accountID/:userID` |
-| Inputs | Required query customerId, start, end checked only for presence; customerId Number-converted. Other query filters/paging are not forwarded. |
+| Inputs | Required customerId is a positive 32-bit integer. Required start and end are valid YYYY-MM-DD dates with start on or before end. |
 | Success | HTTP 200 {message:'ok',...consolidatedList,anomaly}. List uses first page/default limit 200. anomaly may be null. |
-| Errors | Shared errors; 400 missing required query values; invalid dates/query errors 500. Foreign customer returns no account-scoped transactions, not another tenant's ledger. |
+| Errors | HTTP 400 with a message for missing or invalid inputs. Unexpected database failures return a generic HTTP 500 message. A customer outside the account returns no transactions. Shared errors also apply. |
 | Evidence | `src/endpoints/billingReview/billingReview-router.js:188`. |
 
 ### GET /billing-review/reprocess-count/:accountID/:userID
@@ -192,7 +192,7 @@ Pending entry rows return timesheet_entries.* (including its original ai_payload
 
 Consolidated rows return customer_transactions.* plus customer_display_name, general_work_description, logged_for_user_display_name, invoice_number, is_invoice_paid_in_full, customer_job_description/parent_id, tracker_id/filename/entity/company_name/first_name/last_name/category/notes/duration_minutes/date/employee_name, ai_confidence, ai_reason, ai_status and ai_source. aiOnly filters the selected provenance row to ai_source='ai_auto_insert'. jobContains searches job-type description; noteContains matches detailed_work_description OR note; tracker/entity filters use the tracker row. Source: `src/endpoints/billingReview/billingReview-service.js:146`, `src/endpoints/billingReview/billingReview-service.js:181`.
 
-Both list offsets are max(0,(Number(page)-1)×Number(limit)). This does not make weekly page/limit validation equivalent to pending's stricter route checks. Source: `src/endpoints/billingReview/billingReview-service.js:52`, `src/endpoints/billingReview/billingReview-service.js:144`.
+Both list offsets are max(0,(Number(page)-1)×Number(limit)). Source: `src/endpoints/billingReview/billingReview-service.js:52`, `src/endpoints/billingReview/billingReview-service.js:144`.
 
 Cascade sideEffects can include invoice_recalculated or old_invoice_recalculated_after_customer_change (mode='delta', root/snapshot IDs, invoice number, delta, charges/due/latest/parent remaining and paid flag), transaction_unlinked_from_invoice, old_job_recalculated/new_job_recalculated, reviewer_corrections_written and training_example_written. diff records only changed fields with old/new values. Source: `src/endpoints/billingReview/cascadeEdit.js:428`, `src/endpoints/billingReview/cascadeEdit.js:681`.
 
@@ -284,7 +284,7 @@ The original review inspected tests; executed F9/F10 regressions and final local
 
 ## 9. Known limitations and open decisions
 
-Weekly paging is less strict than pending paging; pre-invoice returns only its first 200 rows even though totalSum covers all rows. Cascade edits do not re-round time in six-minute increments or regenerate issued PDFs. [F9](../_review/findings.md#f9) records the fixed family-total defect and its regression. Sources: `src/endpoints/billingReview/billingReview-router.js:180`, `src/endpoints/billingReview/billingReview-router.js:196`, `src/endpoints/billingReview/cascadeEdit.js:281`.
+Pre-invoice returns only its first 200 rows even though totalSum covers all rows. Cascade edits do not re-round time in six-minute increments or regenerate issued PDFs. [F9](../_review/findings.md#f9) records the fixed family-total defect and its regression. Sources: `src/endpoints/billingReview/billingReview-router.js:180`, `src/endpoints/billingReview/billingReview-router.js:196`, `src/endpoints/billingReview/cascadeEdit.js:281`.
 
 The report identifies 151 stale job families, broken/missing job links, stale WIP and internal customers that must remain nonbillable. Closed-period adjustment policy is still open. Rollout includes INTERNAL_CUSTOMER_IDS and the reviewed migration/backend/frontend order. Live resolution is **not determined from the code**. Sources: `scripts/review-2026-09/FINAL_REPORT.md:51`, `scripts/review-2026-09/FINAL_REPORT.md:54`, `scripts/review-2026-09/FINAL_REPORT.md:61`, `scripts/review-2026-09/FINAL_REPORT.md:67`.
 

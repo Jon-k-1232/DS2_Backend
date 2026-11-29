@@ -35,9 +35,9 @@ Common transport behavior: the global 300/minute limiter, unless test/disabled, 
 
 | Method | Path | Inputs | Success | Errors and triggers |
 |---|---|---|---|---|
-| GET | `/notifications/:accountID/:userID` | Required IDs. Optional `unreadOnly` activates only for exact string `'true'`; optional numeric-converted `limit=30`, capped 200 | HTTP 200 `{message:'ok',notifications:[rawRow]}` | Common auth/account/self/transport errors; HTTP 500 malformed SQL IDs or invalid SQL limit/read failure. No HTTP 400 validation. `src/endpoints/notifications/notifications-router.js:13` |
+| GET | `/notifications/:accountID/:userID` | Required IDs. Optional `unreadOnly` accepts `true` or `false` and defaults to false. Optional `limit` takes a positive decimal integer, defaults to 30 and is capped at 200. Empty query values use the defaults. | HTTP 200 `{message:'ok',notifications:[rawRow]}` | Common auth/account/self/transport errors. HTTP 400 with a message for invalid userID, limit or unreadOnly. Unexpected database failures return a generic HTTP 500 message. `src/endpoints/notifications/notifications-router.js:13` |
 
-Effective limit=`Math.min(Number(limit)||30,200)`: 0/NaN revert to30; negatives are not rejected by application code. SQL/knex handling of every fractional value is **not determined from the code**. There is no page/offset/cursor; lists cannot request older pages (`src/endpoints/notifications/notifications-service.js:42`).
+The endpoint returns the most recent notifications and has no pagination cursor or offset (`src/endpoints/notifications/notifications-service.js:42`).
 
 ### Unread count
 

@@ -4,6 +4,9 @@ const { requireAccountRow } = require('../../utils/relatedAccount');
 const express = require('express');
 const dayjs = require('dayjs');
 const jsonParser = express.json();
+const asyncHandler = require('../../utils/asyncHandler');
+const { serverErrorResponse } = require('../../utils/clientError');
+const { requireObjectBody } = require('../../utils/requestValidation');
 const { sanitizeFields } = require('../../utils/sanitizeFields');
 const { enforceAccountId } = require('../auth/account-scope');
 const { requireManagerOrAdmin } = require('../auth/jwt-auth');
@@ -21,7 +24,7 @@ const { restoreDataTypesRecurringCustomerTableOnCreate, restoreDataTypesRecurrin
 const { createGrid } = require('../../utils/gridFunctions');
 
 // Create a new recurring customer
-recurringCustomerRouter.route('/createRecurringCustomer/:accountID/:userID').post(jsonParser, async (req, res) => {
+recurringCustomerRouter.route('/createRecurringCustomer/:accountID/:userID').post(jsonParser, requireObjectBody('recurringCustomer'), asyncHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
    const sanitizedNewRecurringCustomer = sanitizeFields(req.body.recurringCustomer);
@@ -61,7 +64,7 @@ recurringCustomerRouter.route('/createRecurringCustomer/:accountID/:userID').pos
          status: 200
       };
    });
-});
+}), serverErrorResponse('Unable to create the recurring customer.'));
 
 // Get all active recurring customers
 recurringCustomerRouter.route('/getActiveRecurringCustomers/:accountID/:userID').get(async (req, res) => {

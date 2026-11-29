@@ -33,7 +33,7 @@ Common transport errors: HTTP 401/403 above; HTTP 429 from the general 300/minut
 
 | Method | Path | Inputs | Success | Errors and triggers |
 |---|---|---|---|---|
-| POST | `/customer/createCustomer/:accountID/:userID` | Required path IDs and `{customer:{...}}`; customer/contact/optional recurring fields below | HTTP 200 C, message `Successfully created customer.` | Common errors; missing customer object can fail sanitization outside catch ->actual HTTP 500. E500 for exact active duplicate display name; invalid/null/oversized fields, creator/FK failure, insert or refresh failure. `src/endpoints/customer/customer-router.js:29` |
+| POST | `/customer/createCustomer/:accountID/:userID` | Required path IDs and `{customer:{...}}`; customer/contact/optional recurring fields below | HTTP 200 C, message `Successfully created customer.` | Common errors; HTTP 400 when the customer wrapper is missing or is not a non-empty object. E500 for exact active duplicate display name; invalid/null/oversized fields, creator/FK failure, insert or refresh failure. `src/endpoints/customer/customer-router.js:29` |
 
 ### Customer profile
 
@@ -71,7 +71,7 @@ Page/limit use base-10 `parseInt`, reject NaN/<1, cap limit at 500; numeric pref
 
 | Method | Path | Inputs | Success | Errors and triggers |
 |---|---|---|---|---|
-| POST | `/recurringCustomer/createRecurringCustomer/:accountID/:userID` | Required path IDs, `{recurringCustomer:{...}}` including customer ID and recurring fields below | HTTP 200 `{recurringCustomersList:{activeRecurringCustomersData:{activeRecurringCustomers,grid}},message,status:200}` | Common errors; actual HTTP 500 mapping/SQL/FK/readback failure. HTTP 422 `Customer not found in this account.` for a missing/foreign customer before any write. Owned-customer validation precedes the ledger lock inside one transaction; the lock rechecks existence before changing customer flags or inserting recurring data. No duplicate or frequency/day/range validation. `src/endpoints/recurringCustomer/recurringCustomer-router.js:20` |
+| POST | `/recurringCustomer/createRecurringCustomer/:accountID/:userID` | Required path IDs, `{recurringCustomer:{...}}` including customer ID and recurring fields below | HTTP 200 `{recurringCustomersList:{activeRecurringCustomersData:{activeRecurringCustomers,grid}},message,status:200}` | Common errors. HTTP 400 when the recurringCustomer wrapper is missing or is not a non-empty object. Unexpected database failures before commit return a generic HTTP 500 message. HTTP 422 `Customer not found in this account.` for a missing/foreign customer before any write. Owned-customer validation precedes the ledger lock inside one transaction; the lock rechecks existence before changing customer flags or inserting recurring data. No duplicate or frequency/day/range validation. `src/endpoints/recurringCustomer/recurringCustomer-router.js:20` |
 
 ### Active recurring customers
 

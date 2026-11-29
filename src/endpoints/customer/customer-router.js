@@ -1,5 +1,5 @@
 const { committedResponse } = require('../../utils/committedResponse');
-const { lockCustomerLedger } = require('../payments/ledger-helpers');
+const { lockCustomerLedger, ruleError } = require('../payments/ledger-helpers');
 const { requireAccountRow } = require('../../utils/relatedAccount');
 const express = require('express');
 const jsonParser = express.json();
@@ -14,6 +14,7 @@ const recurringCustomerService = require('../recurringCustomer/recurringCustomer
 const retainerService = require('../retainer/retainer-service');
 const paymentsService = require('../payments/payments-service');
 const { createGrid, generateTreeGridData } = require('../../utils/gridFunctions');
+const { requireObjectBody } = require('../../utils/requestValidation');
 const { sanitizeFields } = require('../../utils/sanitizeFields');
 const { requireManagerOrAdmin } = require('../auth/jwt-auth');
 const { restoreDataTypesRecurringCustomerTableOnCreate, restoreDataTypesRecurringCustomerTableOnUpdate } = require('../recurringCustomer/recurringCustomerObjects');
@@ -44,7 +45,7 @@ customerRouter.get('/lookup/:accountID/:userID',requireManagerOrAdmin,async(req,
 customerRouter
    .route('/createCustomer/:accountID/:userID')
    .all(requireManagerOrAdmin)
-   .post(jsonParser, async (req, res) => {
+   .post(jsonParser, requireObjectBody('customer'), async (req, res) => {
    const db = req.app.get('db');
    // Trust account_id / created_by_user_id from the authenticated request —
    // the URL account (already guard-verified by enforceAccountId against
@@ -64,7 +65,7 @@ customerRouter
 
       // Check for duplicate customer
       const duplicateCustomerDisplay = await db('customers').where({account_id:trustedAccountId,display_name:customerTableFields.display_name,is_customer_active:true}).first();
-      if (duplicateCustomerDisplay) throw new Error('Customer already exists with that name.');
+      if (duplicateCustomerDisplay) throw ruleError('Customer already exists with that name.', 409);
 
       // customers + customer_information (+ recurring_customers, when the new
       // customer is flagged recurring) are inserted atomically. Previously
@@ -76,7 +77,7 @@ customerRouter
       const createdCustomer = await db.transaction(async trx => {
          // Post new customer
          const customerData = await customerService.createCustomer(trx, customerTableFields);
-         if (!Object.keys(customerData).length) throw new Error('Error Inserting Customer Into Customer Table.');
+         if (!Object.keys(customerData).length) throw ruleError('Error Inserting Customer Into Customer Table.', 500);
 
          // Need the customer number to post to customer_information table, then merge customer to sanitizedData, then insert
          const { customer_id } = customerData;
@@ -87,7 +88,7 @@ customerRouter
 
          // Post new customer information
          const customerInfo = await customerService.createCustomerInformation(trx, customerInfoTableFields);
-         if (!Object.keys(customerInfo).length) throw new Error('Error Inserting Customer Into Customer Information Table.');
+         if (!Object.keys(customerInfo).length) throw ruleError('Error Inserting Customer Into Customer Information Table.', 500);
 
          // Check for recurring customer
          if (customerTableFields.is_recurring) {
@@ -95,7 +96,7 @@ customerRouter
             recurringCustomerTableFields.account_id = trustedAccountId;
             recurringCustomerTableFields.created_by_user_id = trustedUserId;
             const recurringCustomer = await recurringCustomerService.createRecurringCustomer(trx, recurringCustomerTableFields);
-            if (!Object.keys(recurringCustomer).length) throw new Error('Error Inserting Customer Into Recurring Customer Table.');
+            if (!Object.keys(recurringCustomer).length) throw ruleError('Error Inserting Customer Into Recurring Customer Table.', 500);
          }
          return customerData;
       });
@@ -107,7 +108,7 @@ customerRouter
    } catch (err) {
       console.log(err);
       res.send({
-         message: err.message || 'An error occurred while creating the customer.',
+         message: err.isLedgerRule ? err.message : 'An error occurred while creating the customer.',
          status: 500
       });
    }

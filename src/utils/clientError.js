@@ -16,4 +16,17 @@ const clientSafeMessage = (err, fallback = 'An unexpected error occurred.') => {
    return msg;
 };
 
-module.exports = { clientSafeMessage };
+// Route error middleware for unexpected service failures, in every environment.
+const serverErrorResponse = message => (err, req, res, next) => {
+   if (res.headersSent) return next(err);
+   if (err.code === 'P0409' || err.code === 'SENT_INVOICE_LOCKED') {
+      // Knex may prefix the trigger's lock message with the failed query.
+      const lockMessage = err.message?.match(/locked: part of sent invoice [^\r\n]+$/)?.[0];
+      return next(Object.assign(new Error(lockMessage || 'This invoice has been sent and is locked.'), { code: err.code }));
+   }
+   if ((err.statusCode || err.status) < 500) return next(err);
+   console.error(err);
+   return res.status(500).json({ status: 500, message });
+};
+
+module.exports = { clientSafeMessage, serverErrorResponse };

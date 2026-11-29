@@ -8,18 +8,23 @@ notificationsRouter.param('accountID', enforceAccountId);
 notificationsRouter.param('userID', enforceSelfOrPrivileged);
 const asyncHandler = require('../../utils/asyncHandler');
 const jsonParser = express.json();
+const { positiveInteger, booleanFilter, validateQuery } = require('../../utils/requestValidation');
+const { serverErrorResponse } = require('../../utils/clientError');
 const notificationsService = require('./notifications-service');
 
 notificationsRouter.route('/:accountID/:userID').get(
+   validateQuery({ limit: value => /^0*[1-9]\d*$/.test(value), unreadOnly: booleanFilter }),
    asyncHandler(async (req, res) => {
       const db = req.app.get('db');
       const accountId = Number(req.params.accountID);
+      if (!positiveInteger(req.params.userID)) return res.status(400).json({ message: 'Invalid userID.' });
       const userId = Number(req.params.userID);
       const unreadOnly = req.query.unreadOnly === 'true';
-      const limit = req.query.limit ? Number(req.query.limit) : 30;
+      const limit = Number(req.query.limit || 30);
       const notifications = await notificationsService.listForUser(db, accountId, userId, { unreadOnly, limit });
       res.status(200).json({ message: 'ok', notifications });
-   })
+   }),
+   serverErrorResponse('Unable to load notifications.')
 );
 
 notificationsRouter.route('/:accountID/:userID/unread-count').get(

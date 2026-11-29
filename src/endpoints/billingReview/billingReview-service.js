@@ -109,7 +109,7 @@ const listPendingHeldEntries = async (
       created_at: 'te.created_at'
    };
    const heldDir = sortDirection === 'asc' ? 'asc' : 'desc';
-   const heldOrderCol = HELD_SORT_MAP[sortField] || 'te.created_at';
+   const heldOrderCol = typeof sortField === 'string' && Object.hasOwn(HELD_SORT_MAP, sortField) ? HELD_SORT_MAP[sortField] : 'te.created_at';
    const finalEntries = await entries.orderBy(heldOrderCol, heldDir).limit(limit).offset(offset);
 
    const [{ count }] = await applyFilters(baseFromJoin(db.queryBuilder())).count({ count: '*' });
@@ -221,7 +221,7 @@ const listConsolidatedTransactions = async (
       timesheet_name: 'te.timesheet_name'
    };
    const dir = sortDirection === 'asc' ? 'asc' : 'desc';
-   const orderCol = SORT_MAP[sortField] || 't.transaction_date';
+   const orderCol = typeof sortField === 'string' && Object.hasOwn(SORT_MAP, sortField) ? SORT_MAP[sortField] : 't.transaction_date';
    const finalTransactions = await transactionsQuery.orderBy(orderCol, dir).limit(limit).offset(offset);
 
    const [{ count: totalCount, sum: totalSumRaw }] = await applyFilters(baseFromJoin(db.queryBuilder())).count('* as count').sum('t.total_transaction as sum');
