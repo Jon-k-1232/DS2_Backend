@@ -35,6 +35,17 @@ function harness(entries, options = {}) {
 }
 
 describe('upload description feedback', () => {
+   const primaryKey = 'BEDROCK_MODEL_DESCRIPTION_CHECK';
+   let previousPrimary;
+   before(() => {
+      previousPrimary = process.env[primaryKey];
+      process.env[primaryKey] = 'us.anthropic.claude-haiku-5-5';
+   });
+   after(() => {
+      if (previousPrimary === undefined) delete process.env[primaryKey];
+      else process.env[primaryKey] = previousPrimary;
+   });
+
    it('off skips all checks', async () => {
       const h = harness([pending(6)], { mode: 'off' });
       expect(await h.run()).to.deep.equal({});
@@ -67,7 +78,7 @@ describe('upload description feedback', () => {
       expect(payloads[0].workDescriptions).to.deep.equal(['Payroll for [REDACTED_NAME]']);
       expect(JSON.stringify(payloads)).not.to.include('Sample');
       expect(h.calls[0]).to.include({ db: h.db, accountId: 42 });
-      expect(h.calls[0].maxTokens).to.be.at.least(60 * 180);
+      expect(h.calls.map(c => c.maxTokens)).to.deep.equal([12300, 1680]);
    });
 
    it('reads fenced JSON on the first call and merges out-of-order verdicts with deterministic feedback', async () => {
@@ -93,7 +104,7 @@ describe('upload description feedback', () => {
    it('uses the configured fallback after a thrown transport error, and retries its first malformed response', async () => {
       const key = 'BEDROCK_MODEL_DESCRIPTION_CHECK_FALLBACK';
       const previous = process.env[key];
-      process.env[key] = 'us.anthropic.claude-sonnet-fixture';
+      process.env[key] = 'us.anthropic.claude-sonnet-4-5-20250929-v1:0';
       try {
          let n = 0;
          const h = harness([pending(6)], { invoke: () => {
@@ -103,6 +114,7 @@ describe('upload description feedback', () => {
          } });
          expect(await h.run()).to.deep.equal({ lineFeedback: [] });
          expect(h.calls.slice(1).map(c => c.modelId)).to.deep.equal([process.env[key], process.env[key]]);
+         expect(h.calls.map(c => c.maxTokens)).to.deep.equal([1680, 436, 436]);
       } finally {
          if (previous === undefined) delete process.env[key];
          else process.env[key] = previous;

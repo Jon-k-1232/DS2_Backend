@@ -73,7 +73,8 @@ function addFact(target, f) {
    }
    const usage = { calls: Number(f.calls), errors: Number(f.errors), fallbacks: Number(f.fallbacks),
       inputTokens: Number(f.input_tokens), outputTokens: Number(f.output_tokens),
-      unknownPrices: Number(f.unknown_prices), knownCostUsd: Number(f.known_cost),
+      unknownPrices: Number(f.unknown_prices),
+      knownCostUsd: Number(f.calls) > 0 && f.known_cost == null ? null : Number(f.known_cost),
       costUsd: Number(f.unknown_prices) ? 'unknown' : Number(f.known_cost),
       p50LatencyMs: f.p50, p95LatencyMs: f.p95 };
    if (f.all_models) Object.assign(target.bedrock, usage);

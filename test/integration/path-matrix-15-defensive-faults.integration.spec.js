@@ -14,7 +14,7 @@ describe('Path matrix: defensive database and configuration failures', function 
    before(async () => { s = await new PathScenario().boot(); c = await s.customer('PM final defenses'); j = await s.job(c); w = await s.work(c, j, 100); });
    after(() => s?.close());
    it('DELETE job | family query loses its row under the lock: refusal and no writes', () =>
-      s.stub(jobService, 'getJobFamilyIds', async () => [], () => s.refused(() => s.del(`/jobs/deleteJob/${j.customer_job_id}/1/1`), 200, 500, /Job not found/)));
+      s.stub(jobService, 'getJobFamilyIds', async () => [], () => s.refused(() => s.del(`/jobs/deleteJob/${j.customer_job_id}/1/1`), 404, 404, /Job not found/)));
    it('DELETE payment | second lookup loses a stored payment: refusal and no writes', async () => {
       const pc = await s.customer('PM payment lookup'), pj = await s.job(pc); await s.work(pc, pj, 100); const invoice = (await s.finalize([pc])).committedInvoices[0];
       const p = (await s.pay(pc, 25, { selectedInvoiceID: invoice.customer_invoice_id })).row;

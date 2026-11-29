@@ -12,7 +12,7 @@ describe('scenario lifecycle F: database, storage and concurrent ledger failures
    after(async () => { await s.close(); });
    const failures = [
       ['customer contact insert', 'customer_information', 'INSERT', () => s.post('/customer/createCustomer/1/1', { customer: s.customerBody('Scenario Should Roll Back') }), () => c, () => billed],
-      ['job insert', 'customer_jobs', 'INSERT', () => s.post('/jobs/createJob/1/1', { job: s.jobBody(pending, 4) }), () => pending, () => unbilled],
+      ['job insert', 'customer_jobs', 'INSERT', () => s.post('/jobs/createJob/1/1', { job: s.jobBody(pending, 4) }), () => pending, () => unbilled, /Unable to save job changes/],
       ['work insert after job snapshot', 'customer_transactions', 'INSERT', () => s.post('/transactions/createTransaction/1/1', { transaction: s.transaction(pending, pj, 30) }), () => pending, () => unbilled],
       ['funded work payment after job, draw and work inserts', 'customer_payments', 'INSERT', () => s.post('/transactions/createTransaction/1/1', { transaction: s.transaction(pending, pj, 30, { selectedRetainerID: hold.retainer_id }) }), () => pending, () => unbilled],
       ['work delete after family snapshot', 'customer_transactions', 'DELETE', () => s.deleteWork(pt), () => pending, () => unbilled],
@@ -23,8 +23,10 @@ describe('scenario lifecycle F: database, storage and concurrent ledger failures
       ['cascade unissued work update', 'customer_transactions', 'UPDATE', () => s.put(`/billing-review/transaction/${pt.transaction_id}/1/1`, { updates: { total_transaction: 120 } }), () => pending, () => unbilled],
       ['finalize stamping after parent insert', 'customer_transactions', 'UPDATE', () => s.post('/invoices/createInvoice/1/1', s.configuration([pending], { isFinalized: true })), () => pending, () => unbilled]
    ];
-   for (const [label, table, event, action, customer, expected] of failures) it(`F atomic rollback: ${label}`, async () => {
-      await s.dbFailure(table, event, () => s.reject(action, /scenario injected|error/i));
+   for (const [label, table, event, action, customer, expected, pattern = /scenario injected|error/i] of failures) it(`F atomic rollback: ${label}`, async () => {
+      const res = await s.dbFailure(table, event, () => s.reject(action, pattern));
+      // Job writes refuse with a real HTTP status, not the HTTP-200 envelope.
+      if (label === 'job insert') expect(res.status).to.equal(500);
       await s.check(customer(), expected());
    });
    const readFailures = [

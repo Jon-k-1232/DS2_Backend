@@ -67,6 +67,35 @@ const billabilityReason = value => {
    return value.trim();
 };
 
+const triggerStatuses = new Map([
+   ['P0409', 409],
+   ['P0400', 400],
+   ['P0403', 403],
+   ['P0404', 404]
+]);
+
+// Postgres data errors the user can correct. The raw database text is never sent.
+const dataErrorMessages = new Map([
+   ['22003', 'A number is too large for this field.'],
+   ['22001', 'A value is too long for this field.'],
+   ['22P02', 'A value is not valid for this field.'],
+   ['22007', 'A value is not valid for this field.'],
+   ['22008', 'A value is not valid for this field.'],
+   ['23514', 'A value is not allowed for this field.']
+]);
+
+const sendJobWriteError = (res, err) => {
+   const explicitStatus = err.statusCode || triggerStatuses.get(err.code)
+      || (err.message === 'Duplicate job' && 409)
+      || (err.code === 'JOB_BILLABILITY' && 400);
+   const dataErrorMessage = explicitStatus ? undefined : dataErrorMessages.get(err.code);
+   const status = explicitStatus || (dataErrorMessage ? 400 : 500);
+   if (status === 500) console.error('[job] Write failed:', err);
+   const message = dataErrorMessage
+      || (status >= 400 && status < 500 ? err.message : 'Unable to save job changes. Please try again.');
+   return res.status(status).send({ status, message });
+};
+
 // Create a new job
 jobRouter.route('/createJob/:accountID/:userID').post(jsonParser, async (req, res) => {
    const db = req.app.get('db');
@@ -102,12 +131,7 @@ jobRouter.route('/createJob/:accountID/:userID').post(jsonParser, async (req, re
       }));
       await sendUpdatedTableWith200Response(db, res, accountID, undefined, async()=>({ jobs: await jobService.getActiveCustomerJobs(db,accountID,createdJob.customer_id).where('customer_jobs.customer_job_id',createdJob.customer_job_id) }));
    } catch (err) {
-      if (err.code === 'JOB_BILLABILITY') return res.status(400).send({ status: 400, message: err.message });
-      console.log(err);
-      res.send({
-         message: err.message || 'Error creating job.',
-         status: 500
-      });
+      return sendJobWriteError(res, err);
    }
 });
 
@@ -204,14 +228,14 @@ jobRouter.route('/updateJob/:accountID/:userID').put(jsonParser, async (req, res
 
             const linkedTransactions = await transactionsService.getTransactionsByJobID(trx, accountID, familyIds);
             for (const t of linkedTransactions) await require('../invoice/sentInvoiceLocks').assertUnlocked(trx, accountID, 'customer_transactions', t.transaction_id);
-            if (linkedTransactions.length) throw new Error('Cannot reassign this job to a different customer: transactions are linked to it or one of its prior versions.');
+            if (linkedTransactions.length) throw ruleError('Cannot reassign this job to a different customer: transactions are linked to it or one of its prior versions.', 409);
 
             const writeOffResults = await Promise.all(familyIds.map(familyId => writeOffsService.getWriteOffsByJobID(trx, accountID, familyId)));
-            if (writeOffResults.some(rows => rows.length)) throw new Error('Cannot reassign this job to a different customer: write offs are linked to it or one of its prior versions.');
+            if (writeOffResults.some(rows => rows.length)) throw ruleError('Cannot reassign this job to a different customer: write offs are linked to it or one of its prior versions.', 409);
 
             // No payments-service method filters by job id; query directly (same as deleteJob below).
             const linkedPayments = await trx.select('payment_id').from('customer_payments').where('account_id', accountID).whereIn('customer_job_id', familyIds);
-            if (linkedPayments.length) throw new Error('Cannot reassign this job to a different customer: payments are linked to it or one of its prior versions.');
+            if (linkedPayments.length) throw ruleError('Cannot reassign this job to a different customer: payments are linked to it or one of its prior versions.', 409);
 
             // Nothing is linked — checked under the SAME lock this write now
             // holds, so no writer for either customer can interleave between
@@ -246,12 +270,7 @@ jobRouter.route('/updateJob/:accountID/:userID').put(jsonParser, async (req, res
             .map(job => ({ ...job, unbilledBillableLineCount }))
       }));
    } catch (error) {
-      if (error.code === 'JOB_BILLABILITY') return res.status(400).send({ status: 400, message: error.message });
-      console.log(error);
-      res.send({
-         message: error.message || 'An error occurred while updating the Job.',
-         status: 500
-      });
+      return sendJobWriteError(res, error);
    }
 });
 
@@ -270,30 +289,26 @@ jobRouter.route('/deleteJob/:jobID/:accountID/:userID').delete(jsonParser, async
       // the same customer ledger lock every other ledger writer takes.
       await withJobLedger(db, accountID, jobID, null, async trx => {
          const familyIds = await jobService.getJobFamilyIds(trx, jobID, accountID);
-         if (!familyIds.length) throw new Error('Job not found.');
+         if (!familyIds.length) throw ruleError('Job not found.', 404);
          await assertJobCreditsUnlocked(trx,accountID,familyIds);
 
          const linkedTransactions = await transactionsService.getTransactionsByJobID(trx, accountID, familyIds);
             for (const t of linkedTransactions) await require('../invoice/sentInvoiceLocks').assertUnlocked(trx, accountID, 'customer_transactions', t.transaction_id);
-         if (linkedTransactions.length) throw new Error('Transactions are linked to this job or one of its prior versions; it cannot be deleted.');
+         if (linkedTransactions.length) throw ruleError('Transactions are linked to this job or one of its prior versions; it cannot be deleted.', 409);
 
          const writeOffResults = await Promise.all(familyIds.map(familyId => writeOffsService.getWriteOffsByJobID(trx, accountID, familyId)));
-         if (writeOffResults.some(rows => rows.length)) throw new Error('Write offs are linked to this job or one of its prior versions; it cannot be deleted.');
+         if (writeOffResults.some(rows => rows.length)) throw ruleError('Write offs are linked to this job or one of its prior versions; it cannot be deleted.', 409);
 
          // No payments-service method filters by job id; query directly.
          const linkedPayments = await trx.select('payment_id').from('customer_payments').where('account_id', accountID).whereIn('customer_job_id', familyIds);
-         if (linkedPayments.length) throw new Error('Payments are linked to this job or one of its prior versions; it cannot be deleted.');
+         if (linkedPayments.length) throw ruleError('Payments are linked to this job or one of its prior versions; it cannot be deleted.', 409);
 
          // Delete every row in the family (root + prior versions).
          await jobService.deleteJobFamily(trx, familyIds, accountID);
       });
       await sendUpdatedTableWith200Response(db, res, accountID, undefined, {deletedJobs:[Number(jobID)]});
    } catch (error) {
-      console.log(error);
-      res.send({
-         message: error.message || 'An error occurred while updating the Job.',
-         status: 500
-      });
+      return sendJobWriteError(res, error);
    }
 });
 

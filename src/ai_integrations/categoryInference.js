@@ -1,4 +1,4 @@
-const { invokeBedrockClaude } = require('./bedrock');
+const { invokeBedrockClaude, outputBudget } = require('./bedrock');
 
 const HAIKU_MODEL = process.env.BEDROCK_MODEL_TIMETRACKER_FAST || 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
 const SONNET_MODEL = process.env.BEDROCK_MODEL_TIMETRACKER || 'us.anthropic.claude-sonnet-4-5-20250929-v1:0';
@@ -139,7 +139,7 @@ const inferCategorization = async ({
          modelId: HAIKU_MODEL,
          system: SYSTEM_PROMPT,
          messages,
-         maxTokens: 400,
+         maxTokens: outputBudget(HAIKU_MODEL, 400),
          accountId,
          userId,
          timesheetEntryId,
@@ -170,7 +170,7 @@ const inferCategorization = async ({
          modelId: SONNET_MODEL,
          system: SYSTEM_PROMPT,
          messages,
-         maxTokens: 400,
+         maxTokens: outputBudget(SONNET_MODEL, 400),
          accountId,
          userId,
          timesheetEntryId,

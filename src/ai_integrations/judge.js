@@ -1,6 +1,6 @@
 'use strict';
 
-const { invokeBedrockModel, firstObject } = require('./bedrock');
+const { invokeBedrockModel, firstObject, outputBudget } = require('./bedrock');
 const { detectAndRedact } = require('../utils/comprehend');
 
 const fields = ['customer', 'job', 'work_type', 'billable'];
@@ -77,7 +77,7 @@ async function review({ input, knownNames, models, context, bedrockInvoker = inv
       while (invalid < 2) {
          let response;
          try {
-            response = await bedrockInvoker({ ...context, modelId: model, system, maxTokens: 1500,
+            response = await bedrockInvoker({ ...context, modelId: model, system, maxTokens: outputBudget(model, 1500),
                feature: model === models[0] ? 'tracker_judge' : 'tracker_judge_fallback', messages: [{ role: 'user', content: [{ text: prompt }] }] });
             if (cost !== null) cost = response.cost == null ? null : cost + response.cost;
             if (response.status === 'error') throw new Error(response.error || 'model_error');
@@ -86,6 +86,10 @@ async function review({ input, knownNames, models, context, bedrockInvoker = inv
             const code = /throttl|too many requests/i.test(message) ? 'throttled' :
                /abort|timeout|timed out/i.test(message) ? 'timeout' : 'model_error';
             last = unavailable(code, model, cost);
+            break;
+         }
+         if (response.status === 'truncated') {
+            last = unavailable('truncated', model, cost);
             break;
          }
          const value = response.json ?? firstObject(response.text || '');

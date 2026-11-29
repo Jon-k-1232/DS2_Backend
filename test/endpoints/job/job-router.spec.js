@@ -75,7 +75,8 @@ describe('job-router DELETE /deleteJob (family-aware guard)', () => {
 
       const res = await del(db, 501);
 
-      expect(res.body.status).to.equal(500);
+      expect(res.status).to.equal(409);
+      expect(res.body.status).to.equal(409);
       expect(res.body.message).to.match(/Transactions are linked/);
       // Refused - nothing in the family was deleted.
       expect(db._store.customer_jobs).to.have.lengthOf(3);
@@ -92,7 +93,8 @@ describe('job-router DELETE /deleteJob (family-aware guard)', () => {
 
       const res = await del(db, 501);
 
-      expect(res.body.status).to.equal(500);
+      expect(res.status).to.equal(409);
+      expect(res.body.status).to.equal(409);
       expect(res.body.message).to.match(/Write offs are linked/);
       expect(db._store.customer_jobs).to.have.lengthOf(3);
    });
@@ -108,7 +110,8 @@ describe('job-router DELETE /deleteJob (family-aware guard)', () => {
 
       const res = await del(db, 501);
 
-      expect(res.body.status).to.equal(500);
+      expect(res.status).to.equal(409);
+      expect(res.body.status).to.equal(409);
       expect(res.body.message).to.match(/Payments are linked/);
       expect(db._store.customer_jobs).to.have.lengthOf(3);
    });
@@ -127,7 +130,8 @@ describe('job-router DELETE /deleteJob (family-aware guard)', () => {
 
       const res = await del(db, 999999);
 
-      expect(res.body.status).to.equal(500);
+      expect(res.status).to.equal(404);
+      expect(res.body.status).to.equal(404);
       expect(res.body.message).to.match(/Job not found/);
    });
 });
@@ -138,6 +142,42 @@ describe('job-router DELETE /deleteJob (family-aware guard)', () => {
 describe('job-router — ledger-serialized create/update (A2)', () => {
    describe('POST /createJob', () => {
       const create = (db, job) => supertest(makeApp(db)).post(`/job/createJob/${ACCOUNT}/${USER}`).send({ job });
+
+      for (const [code, status] of [['P0409', 409], ['P0400', 400], ['P0403', 403], ['P0404', 404], ['JOB_BILLABILITY', 400]]) {
+         it(`returns HTTP ${status} and the refusal message for ${code}`, async () => {
+            const db = buildFakeDb({ customers: baseCustomers() });
+            const message = 'The job change was refused.';
+            db.transaction = async () => { throw Object.assign(new Error(message), { code }); };
+
+            const res = await create(db, updateBody({}));
+
+            expect(res.status).to.equal(status);
+            expect(res.body).to.deep.equal({ status, message });
+         });
+      }
+
+      for (const [code, message] of [['22003', 'A number is too large for this field.'], ['23514', 'A value is not allowed for this field.']]) {
+         it(`returns HTTP 400 and a friendly message for Postgres ${code}`, async () => {
+            const db = buildFakeDb({ customers: baseCustomers() });
+            db.transaction = async () => { throw Object.assign(new Error('insert into "customer_jobs" - raw database text'), { code }); };
+
+            const res = await create(db, updateBody({}));
+
+            expect(res.status).to.equal(400);
+            expect(res.body).to.deep.equal({ status: 400, message });
+         });
+      }
+
+      it('uses an explicit statusCode before the trigger code', async () => {
+         const db = buildFakeDb({ customers: baseCustomers() });
+         const message = 'Job not found.';
+         db.transaction = async () => { throw Object.assign(new Error(message), { statusCode: 404, code: 'P0409' }); };
+
+         const res = await create(db, updateBody({}));
+
+         expect(res.status).to.equal(404);
+         expect(res.body).to.deep.equal({ status: 404, message });
+      });
 
       it('a brand new job is always a family root — a client-supplied parentJobID cannot attach it to an existing family', async () => {
          const db = buildFakeDb({ customer_jobs: jobFamily(), customer_transactions: [], customer_writeoffs: [], customer_payments: [], customers: baseCustomers() });
@@ -189,8 +229,8 @@ describe('job-router — ledger-serialized create/update (A2)', () => {
 
          const res = await create(db, { customerID: 100, jobTypeID: 1, currentJobTotal: 0, isJobComplete: false, isQuote: false, userID: USER, quoteAmount: 0 });
 
-         expect(res.body.status).to.equal(500);
-         expect(res.body.message).to.match(/Duplicate job/);
+         expect(res.status).to.equal(409);
+         expect(res.body).to.deep.equal({ status: 409, message: 'Duplicate job' });
          expect(db._store.customer_jobs).to.have.lengthOf(3);
       });
    });
@@ -227,6 +267,7 @@ describe('job-router — ledger-serialized create/update (A2)', () => {
             const db = buildFakeDb({ customer_jobs: jobs, customers: baseCustomers() });
             const res = await update(db, updateBody({ isBillable: false, reason }));
             expect(res.status).to.equal(400);
+            expect(res.body).to.deep.equal({ status: 400, message: 'Provide a reason of 3–500 characters for changing job billability.' });
             expect(db._store.customer_jobs).to.deep.equal(jobs);
          }
       });
@@ -236,7 +277,8 @@ describe('job-router — ledger-serialized create/update (A2)', () => {
 
          const res = await update(db, updateBody({ customerJobID: 999999 }));
 
-         expect(res.body.status).to.equal(500);
+         expect(res.status).to.equal(404);
+         expect(res.body.status).to.equal(404);
          expect(res.body.message).to.match(/Job not found/);
       });
 
@@ -261,7 +303,8 @@ describe('job-router — ledger-serialized create/update (A2)', () => {
 
          const res = await update(db, updateBody({ customerID: 200 }));
 
-         expect(res.body.status).to.equal(500);
+         expect(res.status).to.equal(409);
+         expect(res.body.status).to.equal(409);
          expect(res.body.message).to.match(/transactions are linked/);
          expect(db._store.customer_jobs.map(j => j.customer_id)).to.deep.equal([100, 100, 100]);
       });
@@ -276,8 +319,8 @@ describe('job-router — ledger-serialized create/update (A2)', () => {
 
          try {
             const res = await update(db, updateBody({ isJobComplete: true }));
-            expect(res.body.status).to.equal(500);
-            expect(res.body.message).to.match(/simulated failure/);
+            expect(res.status).to.equal(500);
+            expect(res.body).to.deep.equal({ status: 500, message: 'Unable to save job changes. Please try again.' });
             // toggleJobCompletion ran (in the same transaction) BEFORE the failing
             // updateJob call — its write must not have stuck.
             expect(db._store.customer_jobs).to.deep.equal(before);
@@ -303,7 +346,8 @@ describe('job-router — ledger-serialized create/update (A2)', () => {
 
          try {
             const res = await update(db, updateBody({}));
-            expect(res.body.status).to.equal(500);
+            expect(res.status).to.equal(409);
+            expect(res.body.status).to.equal(409);
             expect(res.body.message).to.match(/changed while saving/);
          } finally {
             jobService.getSingleJob = originalGetSingleJob;

@@ -15,6 +15,14 @@ describe('bedrock cost', () => {
       expect(estimateCost('claude-unknown-9000', 100, 100)).to.equal(null);
    });
 
+   it('keeps costs unknown for supported models without prices', () => {
+      for (const id of ['us.anthropic.claude-haiku-5-5', 'us.anthropic.claude-sonnet-5-5',
+         'us.anthropic.claude-opus-5-5', 'us.openai.gpt-6.2-astra', 'us.openai.gpt-6.2-sol']) {
+         expect(isKnownModel(id)).to.equal(true);
+         expect(estimateCost(id, 100, 100)).to.equal(null);
+      }
+   });
+
    it('handles zero token counts', () => {
       expect(estimateCost('us.anthropic.claude-haiku-4-5-20251001-v1:0', 0, 0)).to.equal(0);
    });

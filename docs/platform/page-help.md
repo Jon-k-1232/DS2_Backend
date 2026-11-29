@@ -246,9 +246,9 @@ Route: `/reports/client-rates`
 
 Route: `/reports/time-allocation`
 
-- What: Review where staff effort was spent across clients, services and businesses.
-- Use: Use actual effort to understand workload, including covered or nonbillable time. Use billed-revenue reports to assess issued fees.
-- Business effect: Worked-for business attribution describes effort and does not move historical client balances. Actual minutes and captured costs support margin; rounding up to each business’s billing increment (six minutes by default) is a separate calculation.
+- What: Review where staff time went and what it cost across work types, staff, clients, months and businesses, whether or not the time is billed.
+- Use: Choose one business or All businesses, and a year. The effort section counts all tracked time: total hours = billable + non-billable + unposted hours. Billable and non-billable follow the billable choice saved on each posted entry; unposted hours are tracker time not yet posted, so it has no billable choice yet. Tracker time posted as a flat charge counts once; other charges have no hours. The breakdowns by work type, staff, client and month split the same hours and cost, so each adds up to the summary; click a column to sort, and the month view includes unposted time. Staff or clients who share a name show their ID, and tracker time with no matched employee is listed under its recorded name, marked “unmatched tracker name”. Top clients by hours lists up to ten clients with the most time (unassigned tracker work is left out); Top work types by labor cost lists up to ten work types with the highest known cost. For a business that never bills by time, such as Kimmel Financial Advisors, the effort section is the useful view. The posted work and billing figures below it keep their meaning; use billed-revenue reports to assess issued fees.
+- Business effect: Labor cost is actual time at the cost rate recorded with the work when it was entered, rounded to cents per entry; today’s staff rate is never used. Cost is marked Estimated when some of it comes from a historical rate or from hours without actual minutes. If any cost is unknown, the total or the row shows Unknown, and Known labor cost still shows the priced part, marked “incl. estimated” when some of it is estimated. Total hours are rounded once to hundredths, so the same slice can differ by 0.01 between breakdowns. Worked-for business attribution describes effort and does not move historical client balances; rounding up to each business’s billing increment (six minutes by default) is a separate calculation.
 - Who: Super admins can use these reports. Opening or exporting a report does not change the ledger.
 - Correcting mistakes: Correct eligible source time with a reason. Finalized records and captured history remain protected; changing a staff rate does not reprice old labor cost.
 
@@ -287,7 +287,7 @@ Route: `/reports/tax-capacity`
 Route: `/reports/account-audit`
 
 - What: Reconcile balances, unbilled work and available funds across clients and businesses.
-- Use: Run a reconciliation when investigating a difference. Use the client’s Audit Record for the deterministic change history and immutable evidence documents.
+- Use: Run a reconciliation when investigating a difference. Choose Explain on a row to open that client’s Explain this account tab, in the business selected here, for the statement-by-statement story and suggested fixes; an Explain fix that sends you here opens the list searched to that client in that business, with Hide $0 app balance off so the client is listed even at a $0 balance. Use the client’s Audit Record for the deterministic change history and immutable evidence documents.
 - Business effect: The audit compares next-statement and issued-balance calculations without adding duplicate debt. It creates review evidence, not a payment, invoice or adjustment. Full audits run in the background.
 - Who: Super admins can use these reports. Opening or exporting a report does not change the ledger.
 - Correcting mistakes: Investigate findings and correct underlying records through authorized workflows. An audit is not permission to edit sent records or apply non-admin adjustments.
@@ -447,7 +447,7 @@ Route: `/dashboard/app`
 Route: `/clients/:customerId`
 
 - What: See a client’s contact details and current balances.
-- Use: Select our business to inspect a single ledger, or all businesses for an overview. Open the relevant tab for detailed activity.
+- Use: Select our business to inspect a single ledger, or all businesses for an overview. Open the relevant tab for detailed activity. Managers, admins and super admins can open Explain this account to see, in plain sentences, how each statement balance came about and what looks wrong.
 - Business effect: Issued balances, unbilled work and held funds are distinct amounts. Viewing the profile posts nothing and does not net funds between businesses.
 - Who: Managers, admins, super admins and the legacy owner role can use this page.
 - Correcting mistakes: Edit contact details through Edit client. Correct money through its own workflow; finalized records stay locked and adjustments are admin-only.
@@ -501,6 +501,16 @@ Route: `/clients/:customerId/credits`
 - Business effect: Retainer events change available funds, not invoice debt a second time. Applications, refunds and noncash adjustments remain distinct in reports and the audit history.
 - Who: Managers and admins may view these records. Only admins and super admins may apply adjustments, acting alone with a reason.
 - Correcting mistakes: Only admins and super admins may refund or adjust. Saved events cannot be edited; record a permitted new event and never remove funds already used.
+
+## Explain this account
+
+Route: `/clients/:customerId/explain`
+
+- What: Read, in plain sentences, how every statement balance for this client came about and what looks wrong, with a button to the fix.
+- Use: Choose one business or all businesses above. The timeline lists each issued statement oldest first: what was carried in, new work (and any late lines), payments, write-offs, credits and the balance after. The last line is now: unbilled work, held credit and the current balance, the figure Create invoices shows for the same work-through date. The default cutoff is the last day of the previous month. If Create invoices could not be read, the balance is Account audit’s figure, before held credit, and held credit is marked unavailable or incomplete. Problems are listed as cards, money first, then record history, then information; each gives the amount, says why and offers its fix. Nothing to fix appears only when both the explanation and the integrity flags loaded and neither found a problem. Print gives a copy without the buttons.
+- Business effect: Explaining reads the ledger and changes nothing. Statement links open the invoice page. When several work lines are listed, you can open each one (an issued line opens locked to its statement, where an admin issues a credit memo or voids and rebills). Lines filed under the wrong tax year can be moved while unbilled; once issued they stay locked and the fix opens the client’s statements instead. For two same-day statements, compare their carried balances, new charges and prior corrections before choosing a correction. Unapplied payments open the client’s receipts with each payment listed. For a waiting draft or pending bill-day write-off, open Create invoices and select the business named on the card. View draft opens the referenced draft PDF. It never runs a business-wide re-check. An open integrity flag blocks finalize, CSV and sending a draft for this client in its business until it is fixed or acknowledged.
+- Who: Managers, admins and super admins can use this tab; employees and the legacy owner role cannot. Fixes marked admin only, and acknowledging an integrity flag, are for admins and super admins; managers can still open the lines behind a tracker-link flag. The Account audit fix is for super admins.
+- Correcting mistakes: Make each correction on the page its fix button opens, then come back and check the card has cleared. An admin can acknowledge an integrity flag with a reason of 3 to 500 characters; each flag shows its business and number, and the confirmation names them, so check you are clearing the right one. The flag opens again if the next check still fails.
 
 ## Client AI Audit
 

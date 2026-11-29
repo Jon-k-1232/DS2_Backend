@@ -21,7 +21,7 @@ describe('Bedrock judge', () => {
          for (const invoke of [bedrock.invokeBedrockClaude, bedrock.invokeBedrockModel]) {
             const result = await invoke({ modelId: 'us.anthropic.claude-opus-5-5', messages: [], maxTokens: 400 });
             expect(result.json).to.deep.equal({ ok: true });
-            expect(result.text).not.to.include('private');
+            expect(result.text).to.equal('Answer {"ok":true} then {"next":false}');
          }
          for (const cmd of commands) expect(cmd.input.inferenceConfig).to.deep.equal({ maxTokens: 1500 });
       } finally { bedrock._setClientsForTest(); }
@@ -46,6 +46,11 @@ describe('Bedrock judge', () => {
       expect(calls).to.equal(2);
       expect(record.verdict).to.equal('unsure');
       expect(record).not.to.have.property('error');
+   });
+   it('discards a truncated verdict and uses the fallback judge', async () => {
+      const record = await review(async ({ modelId }) => modelId === 'primary' ?
+         { status: 'truncated', text: JSON.stringify(agree) } : { status: 'ok', json: judge.unsure('Review') });
+      expect(record).to.include({ model: 'fallback', verdict: 'unsure' });
    });
    it('keeps same-family verdicts in shadow, excludes gpt-oss, defaults invalid modes to off', () => {
       expect(judge.settings({ TIME_TRACKER_JUDGE: 'enforce', BEDROCK_MODEL_TIMETRACKER_JUDGE: 'us.anthropic.claude-opus-5-5',

@@ -40,6 +40,7 @@ const _setClientsForTest = ({ bedrockClient, s3Client } = {}) => {
 
 // The major version follows the Claude tier. The 5 in haiku-4-5 is a minor version.
 const omitsTemperature = id => /openai\.|fable|claude-(?:[a-z]+-)?5(?:[.:-]|$)/i.test(id);
+const outputBudget = (modelId, base) => omitsTemperature(modelId) ? Math.max(1500, base) : base;
 
 function firstObject(text) {
    for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
@@ -61,6 +62,11 @@ function firstObject(text) {
 const _parseAnthropicJson = raw => {
    try {
       const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const inputTokens = parsed?.usage?.input_tokens || 0;
+      const outputTokens = parsed?.usage?.output_tokens || 0;
+      if (['max_tokens', 'model_context_window_exceeded'].includes(parsed?.stop_reason)) {
+         return { truncated: true, stopReason: parsed.stop_reason, text: '', json: null, inputTokens, outputTokens };
+      }
       const content = parsed && parsed.content;
       if (!Array.isArray(content)) return null;
       const text = content
@@ -68,8 +74,6 @@ const _parseAnthropicJson = raw => {
          .map(c => c.text)
          .join('\n')
          .trim();
-      const inputTokens = (parsed.usage && parsed.usage.input_tokens) || 0;
-      const outputTokens = (parsed.usage && parsed.usage.output_tokens) || 0;
       const json = firstObject(text);
       return { text, json, inputTokens, outputTokens };
    } catch (e) {
@@ -109,6 +113,7 @@ async function converseOnce({ client, modelId, system, messages, maxTokens, temp
       inferenceConfig: { maxTokens, ...(temperature == null ? {} : { temperature }) }
    }), { abortSignal: AbortSignal.timeout(30000) });
    return JSON.stringify({
+      stop_reason: response.stopReason,
       content: (response.output?.message?.content || []).filter(b => typeof b.text === 'string')
          .map(({ text }) => ({ type: 'text', text })),
       usage: { input_tokens: response.usage?.inputTokens, output_tokens: response.usage?.outputTokens }
@@ -129,10 +134,8 @@ const invoke = async (send, {
    timesheetEntryId = null,
    db = null
 }, requireJson = false) => {
-   if (omitsTemperature(modelId)) {
-      maxTokens = Math.max(1500, maxTokens);
-      temperature = undefined;
-   }
+   maxTokens = outputBudget(modelId, maxTokens);
+   if (omitsTemperature(modelId)) temperature = undefined;
    const client = getBedrockClient();
    const requestId = crypto.randomUUID();
    const startedAt = Date.now();
@@ -166,6 +169,10 @@ const invoke = async (send, {
 
    const latencyMs = Date.now() - startedAt;
    if (raw) parsed = _parseAnthropicJson(raw);
+   if (parsed?.truncated) {
+      status = 'truncated';
+      errorMessage = `Bedrock response truncated (${parsed.stopReason})`;
+   }
    const inputTokens = parsed ? parsed.inputTokens : 0;
    const outputTokens = parsed ? parsed.outputTokens : 0;
    const costUsd = estimateCost(modelId, inputTokens, outputTokens);
@@ -264,7 +271,7 @@ const smokeTest = async ({ modelId, accountId = null, db = null } = {}) => {
       modelId: target,
       system: 'Reply with the JSON {"ok":true}.',
       messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
-      maxTokens: 32,
+      maxTokens: outputBudget(target, 32),
       accountId,
       feature: 'smoke_test',
       db: null
@@ -275,6 +282,7 @@ module.exports = {
    invokeBedrockClaude,
    invokeBedrockModel,
    omitsTemperature,
+   outputBudget,
    firstObject,
    smokeTest,
    _setClientsForTest,

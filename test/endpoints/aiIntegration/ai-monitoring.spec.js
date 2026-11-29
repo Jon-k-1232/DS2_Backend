@@ -1,6 +1,7 @@
 'use strict';
 
 const express = require('express');
+const { IncomingMessage, ServerResponse } = require('http');
 const knex = require('knex')({ client: 'pg' }); // compile bindings only
 const router = require('../../../src/endpoints/aiIntegration/ai-monitoring-router');
 const service = require('../../../src/endpoints/aiIntegration/ai-monitoring-service');
@@ -46,6 +47,8 @@ function fixture() {
       expect(sql).to.include('SELECT DISTINCT day, entity_id, id');
       expect(sql).to.include('c.created_at >= t.attempted');
       expect(sql).to.include('tx.source_timesheet_entry_id');
+      expect(sql).to.include("l.status IN ('error','malformed','truncated') AS error");
+      expect(sql).to.include('count(*) FILTER (WHERE cost_usd IS NULL) AS unknown_prices, sum(cost_usd) AS known_cost');
       expect(sql).to.include("GROUPING SETS ((day, entity_id), (day), (entity_id), ())");
       for (const q of ['0.5','0.95']) expect(sql).to.include('percentile_cont(' + q + ') WITHIN GROUP (ORDER BY latency_ms)');
       return { rows: groups.map(fact => ({ fact })) };
@@ -65,6 +68,7 @@ describe('AI monitoring summary and evidence', () => {
       expect(totals.bedrock.byModelFeature[0]).to.include({ model: 'backup', feature: 'tracker_judge', costUsd: 'unknown' });
       expect(daily.map(d => d.bedrock.p95LatencyMs)).to.deep.equal([19,100]);
       expect(daily[0].bedrock.costUsd).to.equal(0.003);
+      expect(daily[1].bedrock).to.include({ costUsd: 'unknown', knownCostUsd: null, unknownPrices: 1 });
       expect(daily[0].businesses[0]).to.include({ entityId: 10, autoPosted: 3 });
       expect(totals.businesses.find(b => b.entityId === null).bedrock.calls).to.equal(1);
    });
@@ -115,11 +119,20 @@ describe('AI monitoring summary and evidence', () => {
          app.use('/ai-monitoring', requireAuth, router);
       });
       afterEach(() => { [auth.verifyJwt, auth.getUserByEmail, auth.getUserRoleByEmail] = originals; });
-      const get = path => supertest(app).get('/ai-monitoring/' + path).set('Authorization', 'Bearer fixture');
+      // Exercise the mounted middleware and router without a loopback connection.
+      const get = (path, authenticated = true) => new Promise((resolve, reject) => {
+         const req = new IncomingMessage(null);
+         req.method = 'GET';
+         req.url = '/ai-monitoring/' + path;
+         if (authenticated) req.headers.authorization = 'Bearer fixture';
+         const res = new ServerResponse(req);
+         res.end = body => resolve({ status: res.statusCode, body: JSON.parse(body) });
+         app.handle(req, res, err => reject(err || new Error('Unhandled request')));
+      });
 
       it('requires authentication, Admin privileges and matching tenant on both routes', async () => {
          for (const route of ['summary','rows']) {
-            expect((await supertest(app).get('/ai-monitoring/' + route + '/7/1')).status).to.equal(401);
+            expect((await get(route + '/7/1', false)).status).to.equal(401);
             role = 'manager';
             expect((await get(route + '/7/1')).status).to.equal(403);
             role = 'admin';

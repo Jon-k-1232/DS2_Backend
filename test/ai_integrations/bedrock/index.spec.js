@@ -1,4 +1,5 @@
-const { invokeBedrockClaude, _setClientsForTest, _parseAnthropicJson } = require('../../../src/ai_integrations/bedrock');
+const { invokeBedrockClaude, invokeBedrockModel, outputBudget, _setClientsForTest, _parseAnthropicJson } =
+   require('../../../src/ai_integrations/bedrock');
 
 const _bedrockResponse = ({ text = '{"ok":true}', inputTokens = 100, outputTokens = 50 } = {}) => {
    const body = JSON.stringify({
@@ -89,6 +90,81 @@ describe('bedrock invokeBedrockClaude', () => {
          caught = e;
       }
       expect(caught).to.be.an('error');
+   });
+});
+
+describe('Bedrock Converse', () => {
+   afterEach(() => _setClientsForTest());
+
+   it('returns a text-only answer and preserves the 4.5 request settings', async () => {
+      let config;
+      _setClientsForTest({ bedrockClient: { send: async command => {
+         config = command.input.inferenceConfig;
+         return { stopReason: 'end_turn', output: { message: { content: [{ text: '{"ok":true}' }] } } };
+      } }, s3Client: { send: async () => {} } });
+      const result = await invokeBedrockModel({ modelId: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+         messages: [], maxTokens: 400, temperature: 0.1 });
+      expect(config).to.deep.equal({ maxTokens: 400, temperature: 0.1 });
+      expect(result).to.include({ status: 'ok', text: '{"ok":true}' });
+      expect(result.json).to.deep.equal({ ok: true });
+   });
+
+   it('rejects even parseable JSON at max_tokens and audits its usage and unknown cost', async () => {
+      const audit = [];
+      const db = () => ({ insert: row => ({ returning: async () => { audit.push(row); return [1]; } }) });
+      const response = { stopReason: 'max_tokens', usage: { inputTokens: 12, outputTokens: 1500 },
+         output: { message: { content: [{ text: '{"ok":true}' }] } } };
+      _setClientsForTest({ bedrockClient: { send: async () => response }, s3Client: { send: async () => {} } });
+      const options = { modelId: 'us.anthropic.claude-haiku-5-5', messages: [], db, accountId: 1 };
+      const result = await invokeBedrockModel(options);
+      expect(result).to.include({ status: 'truncated', json: null, text: '', cost: null });
+      const error = await invokeBedrockClaude(options).catch(err => err);
+      expect(error).to.be.an('error');
+      expect(error.status).to.equal('truncated');
+      expect(error.message).to.include('max_tokens');
+      expect(audit).to.have.length(2);
+      for (const row of audit) expect(row).to.include({
+         status: 'truncated', input_tokens: 12, output_tokens: 1500, cost_usd: null
+      });
+   });
+
+   it('treats model_context_window_exceeded as truncated on both invoke paths', async () => {
+      const content = [{ text: '{"ok":true}' }];
+      const body = Buffer.from(JSON.stringify({
+         stop_reason: 'model_context_window_exceeded', content: [{ type: 'text', text: '{"ok":true}' }]
+      }));
+      _setClientsForTest({ bedrockClient: { send: async command => command.input.body
+         ? { body }
+         : { stopReason: 'model_context_window_exceeded', output: { message: { content } } }
+      }, s3Client: { send: async () => {} } });
+      const audit = [];
+      const db = () => ({ insert: row => ({ returning: async () => { audit.push(row); return [1]; } }) });
+      const options = { modelId: 'us.anthropic.claude-haiku-5-5', messages: [], db, accountId: 1 };
+      const message = 'Bedrock response truncated (model_context_window_exceeded)';
+      const result = await invokeBedrockModel(options);
+      expect(result).to.include({ status: 'truncated', json: null, text: '', error: message });
+      for (const modelId of [options.modelId, 'us.anthropic.claude-haiku-4-5-20251001-v1:0']) {
+         const error = await invokeBedrockClaude({ ...options, modelId }).catch(err => err);
+         expect(error).to.be.an('error');
+         expect(error.status).to.equal('truncated');
+         expect(error.message).to.equal(message);
+      }
+      expect(audit).to.have.length(3);
+      for (const row of audit) expect(row).to.include({ status: 'truncated', error_message: message });
+   });
+});
+
+describe('Bedrock output budget', () => {
+   it('preserves each legacy budget and applies the reasoning floor to Claude 5.5 and GPT-6.2', () => {
+      for (const base of [32, 200, 256, 400, 900, 1024, 1500, 11056]) {
+         for (const id of ['us.anthropic.claude-haiku-4-5-20251001-v1:0', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0']) {
+            expect(outputBudget(id, base)).to.equal(base);
+         }
+         for (const id of ['us.anthropic.claude-haiku-5-5', 'us.anthropic.claude-sonnet-5-5',
+            'us.anthropic.claude-opus-5-5', 'us.openai.gpt-6.2-astra', 'us.openai.gpt-6.2-sol']) {
+            expect(outputBudget(id, base)).to.equal(Math.max(1500, base));
+         }
+      }
    });
 });
 

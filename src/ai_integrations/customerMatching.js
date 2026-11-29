@@ -1,5 +1,5 @@
 const { scoreCandidates, normalize, canonicalNameKey, sharedNameTokenCount, conflictingLegalForms, hasBusinessIndicator } = require('../utils/fuzzyMatch');
-const { invokeBedrockClaude } = require('./bedrock');
+const { invokeBedrockClaude, outputBudget } = require('./bedrock');
 
 const MATCH_THRESHOLD = Number(process.env.CUSTOMER_MATCH_THRESHOLD || 0.62);
 const LLM_SKIP_THRESHOLD = Number(process.env.CUSTOMER_LLM_SKIP_THRESHOLD || 0.90);
@@ -268,7 +268,7 @@ const matchCustomer = async ({
          modelId: SONNET_MODEL,
          system,
          messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
-         maxTokens: 200,
+         maxTokens: outputBudget(SONNET_MODEL, 200),
          accountId,
          userId,
          timesheetEntryId,

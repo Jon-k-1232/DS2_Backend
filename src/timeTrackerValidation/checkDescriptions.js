@@ -1,4 +1,4 @@
-const { invokeBedrockModel } = require('../ai_integrations/bedrock');
+const { invokeBedrockModel, outputBudget } = require('../ai_integrations/bedrock');
 const { detectAndRedact } = require('../utils/comprehend');
 const { _knownNamesFromCatalogs } = require('../utils/piiRedactor');
 const { getActiveWorkDescriptions } = require('../endpoints/workDescriptions/workDescriptions-service');
@@ -42,13 +42,16 @@ function model(setting, defaultId) {
 async function judge(rows, labels, db, accountId, invoke) {
    const primary = model('BEDROCK_MODEL_DESCRIPTION_CHECK', 'us.anthropic.claude-haiku-5-5');
    const fallback = model('BEDROCK_MODEL_DESCRIPTION_CHECK_FALLBACK', 'us.anthropic.claude-sonnet-5-5');
-   const options = { db, accountId, feature: 'upload_description_check', system, maxTokens: 256 + 180 * rows.length,
+   const options = { db, accountId, feature: 'upload_description_check', system,
       messages: [{ role: 'user', content: JSON.stringify({ workDescriptions: labels, rows }) }] };
    let useFallback = false;
    let retriedMalformed = false;
    for (;;) {
       let response;
-      try { response = await invoke({ ...options, modelId: useFallback ? fallback : primary }); }
+      const modelId = useFallback ? fallback : primary;
+      // Reserve room for each verdict in addition to the model's fixed overhead.
+      const maxTokens = outputBudget(modelId, 256) + 180 * rows.length;
+      try { response = await invoke({ ...options, modelId, maxTokens }); }
       catch { /* Thrown and returned service errors use the same fallback. */ }
       if (response?.status === 'ok') {
          try { return decode(response.text, rows); } catch {

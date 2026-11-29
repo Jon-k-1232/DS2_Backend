@@ -660,7 +660,8 @@ describe('Jobs / master-data HTTP route coverage (job, jobCategories, jobTypes, 
                }
             });
 
-         expectEnvelopeRefused(res, /overflow|numeric|out of range/i, 'updateJob rollback on oversized quote');
+         expect(res.status).to.equal(400);
+         expectEnvelopeRefused(res, /too large/i, 'updateJob rollback on oversized quote');
          const jobRow = await h.db('customer_jobs').where('customer_job_id', job.customer_job_id).first();
          const siblingRow = await h.db('customer_jobs').where('customer_job_id', sibling.customer_job_id).first();
          // The family-wide customer_id move — an earlier write in the SAME

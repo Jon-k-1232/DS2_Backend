@@ -1,6 +1,6 @@
 // Optional Bedrock-generated executive summary for an audit run.
 // Returns null (and logs) on any failure — the audit itself is not blocked.
-const { invokeBedrockClaude } = require('../../ai_integrations/bedrock');
+const { invokeBedrockClaude, outputBudget } = require('../../ai_integrations/bedrock');
 
 const DEFAULT_MODEL =
    process.env.BEDROCK_MODEL_AUDIT ||
@@ -80,7 +80,7 @@ const generateAuditNarrative = async ({ auditResult, accountId, userId, db }) =>
          modelId,
          system: SYSTEM,
          messages,
-         maxTokens: 900,
+         maxTokens: outputBudget(modelId, 900),
          temperature: 0.1,
          accountId,
          userId,
@@ -116,7 +116,7 @@ const shapeResponse = (bedrockOut, modelId) => {
       findings,
       actions,
       model: modelId,
-      cost: bedrockOut?.cost ?? 0,
+      cost: bedrockOut?.cost ?? null,
       requestId: bedrockOut?.requestId ?? null
    };
 };

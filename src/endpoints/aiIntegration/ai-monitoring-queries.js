@@ -87,7 +87,7 @@ function callFacts({ entityId }) {
       SELECT l.ai_call_log_id AS id, l.created_at::date AS day,
          CASE WHEN e.timesheet_entry_id IS NOT NULL THEN ${effectiveEntity} END AS entity_id,
          l.model_id, CASE WHEN l.feature = 'tracker_judge_fallback' THEN 'tracker_judge' ELSE l.feature END AS feature,
-         l.status IN ('error','malformed') AS error,
+         l.status IN ('error','malformed','truncated') AS error,
          (l.feature IN ('category_sonnet','tracker_judge_fallback') OR l.status = 'fallback') AS fallback,
          l.cost_usd, l.latency_ms, l.input_tokens, l.output_tokens
       FROM public.ai_call_log l
