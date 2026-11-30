@@ -8,6 +8,7 @@ const { estimateCost } = require('./cost');
 const { writeS3Log, writeDbLog } = require('./audit');
 const { acquireSlot } = require('./rateLimiter');
 const { _stringFallbackRedact } = require('../../utils/comprehend');
+const { SYSTEM_PROMPT, judgeSystem, dynamicTextFor } = require('../trackerPrompts');
 const { findKnownNames } = require('../../utils/piiGuard');
 
 const REGION = process.env.BEDROCK_REGION || 'us-west-2';
@@ -132,20 +133,24 @@ async function converseOnce({ client, modelId, system, messages, maxTokens, temp
 
 const _sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-// Every string that goes to the model. Block roles and types are protocol words.
-const _promptStrings = value => {
-   if (typeof value === 'string') return [value];
+// Scan all text in an unrecognized block. Tracker templates expose their interpolated text.
+const _promptStrings = (value, trustedSystems) => {
+   if (typeof value === 'string') return trustedSystems?.includes(value) ? [] : [value];
    if (!value || typeof value !== 'object') return [];
-   return Object.entries(value).filter(([key]) => key !== 'role' && key !== 'type').flatMap(([, v]) => _promptStrings(v));
+   const dynamic = dynamicTextFor(value);
+   if (dynamic !== undefined) return [dynamic];
+   return Object.entries(value).filter(([key]) => key !== 'role' && key !== 'type').flatMap(([, v]) => _promptStrings(v, trustedSystems));
 };
 
 // Owner rule: client and staff names are never sent to a cloud LLM. Returns why
 // a call must be refused, or null when it may be sent.
-const _piiRefusal = ({ system, messages, knownNames, piiFree }) => {
+const _piiRefusal = ({ system, trustedSystem, messages, knownNames, ordinaryWords, piiFree }) => {
    if (!Array.isArray(knownNames)) {
       return piiFree === true ? null : { status: 'pii_unchecked', message: 'pii_unchecked: knownNames or piiFree is required' };
    }
-   const count = findKnownNames(_promptStrings([system, messages]).join('\n'), knownNames).length;
+   // Only exact system constants are trusted. The same string in user data is still checked.
+   const text = [..._promptStrings(system, [SYSTEM_PROMPT, judgeSystem, trustedSystem]), ..._promptStrings(messages)];
+   const count = findKnownNames(text.join('\n'), knownNames, ordinaryWords).length;
    return count ? { status: 'pii_blocked', message: `pii_blocked: ${count} names` } : null;
 };
 
@@ -182,10 +187,12 @@ const invoke = async (send, {
    timesheetEntryId = null,
    db = null,
    knownNames,
+   ordinaryWords,
+   trustedSystem,
    piiFree = false
 }, requireJson = false) => {
    assertCurrentModel(modelId);
-   const refusal = _piiRefusal({ system, messages, knownNames, piiFree });
+   const refusal = _piiRefusal({ system, trustedSystem, messages, knownNames, ordinaryWords, piiFree });
    if (refusal) return _refuse({ modelId, accountId, userId, feature, timesheetEntryId, db }, refusal);
 
    maxTokens = outputBudget(modelId, maxTokens);
@@ -346,5 +353,6 @@ module.exports = {
    firstObject,
    smokeTest,
    _setClientsForTest,
-   _parseAnthropicJson
+   _parseAnthropicJson,
+   _piiRefusal
 };

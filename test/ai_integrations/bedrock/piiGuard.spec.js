@@ -88,12 +88,42 @@ describe('Bedrock PII guard', () => {
          });
 
          it('still checks supplied names when piiFree is also set', async () => {
-            const result = await call(invoke, options(modelId, { piiFree: true, knownNames: ['payroll'] }), throws);
+            const result = await call(invoke, options(modelId, { piiFree: true, knownNames: ['Velloran'], system: 'Reviewed by Velloran' }), throws);
             expect(result.status).to.equal('pii_blocked');
             expect(sends).to.equal(0);
          });
       });
    }
+
+   it('sends both judge attempts when known names occur only in fixed instructions', async () => {
+      const judge = require('../../../src/ai_integrations/judge');
+      const record = await judge.review({ input: { history: [], notes: 'Reviewed the ledger' },
+         knownNames: ['Fields', 'Review', 'Return'], models: [CONVERSE], redact: async redacted => ({ redacted }) });
+      // The stub returns schema-invalid JSON, so the second call includes the retry instruction.
+      expect(sends).to.equal(2);
+      expect(record.reason).to.equal('Invalid judge response');
+   });
+
+   it('checks the same fixed wording when it occurs in dynamic data', async () => {
+      const { categoryPrompt, SYSTEM_PROMPT, judgeRetryBlock } = require('../../../src/ai_integrations/trackerPrompts');
+      const request = data => options(CONVERSE, { system: SYSTEM_PROMPT, knownNames: ['Recent', 'Timesheet', 'Return'],
+         messages: [{ role: 'user', content: [categoryPrompt({ refData: {}, redactedRow: {}, ...data }).block] }] });
+      expect((await invokeBedrockModel(request({}))).status).to.equal('ok');
+      for (const data of [
+         { redactedRow: { notes: judgeRetryBlock.text } },
+         { refData: { job_types: [{ label: 'Timesheet' }] } },
+         { fewShots: [{ sanitized_notes: 'Recent' }] },
+         { customerPatterns: { parentJobs: [{ job_description: 'Return' }] } },
+         { customerPatterns: { fewShots: [{ dwd: 'Timesheet' }] } }
+      ]) expect((await invokeBedrockModel(request(data))).status).to.equal('pii_blocked');
+      const mixed = { ...request({}), system: SYSTEM_PROMPT + '\nReviewed by Fields', knownNames: ['Fields'] };
+      expect((await invokeBedrockModel(mixed)).status).to.equal('pii_blocked');
+      const system = [{ text: SYSTEM_PROMPT }, { text: 'Reviewed records' }];
+      expect((await invokeBedrockModel({ ...request({}), system, knownNames: ['Rules', 'Fields'] })).status).to.equal('ok');
+      system.push({ text: 'Assigned to Fields' });
+      expect((await invokeBedrockModel({ ...request({}), system, knownNames: ['Rules', 'Fields'] })).status).to.equal('pii_blocked');
+      expect(sends).to.equal(2);
+   });
 
    it('does not treat message roles or block types as prompt text', async () => {
       const result = await invokeBedrockModel(options(CONVERSE, { knownNames: ['user', 'text'] }));
@@ -102,7 +132,7 @@ describe('Bedrock PII guard', () => {
 
    it('stays blocked when the audit row cannot be written', async () => {
       const broken = () => { throw new Error('db down'); };
-      const result = await invokeBedrockModel(options(CONVERSE, { db: broken, knownNames: ['payroll'] }));
+      const result = await invokeBedrockModel(options(CONVERSE, { db: broken, knownNames: ['Velloran'], system: 'Reviewed by Velloran' }));
       expect(result.status).to.equal('pii_blocked');
       expect(sends).to.equal(0);
    });

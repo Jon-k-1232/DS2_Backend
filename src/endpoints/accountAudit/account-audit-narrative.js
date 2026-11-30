@@ -2,7 +2,8 @@
 // Returns null (and logs) on any failure — the audit itself is not blocked.
 const { invokeBedrockClaude } = require('../../ai_integrations/bedrock');
 const { taskSettings, settingsForModel } = require('../../ai_integrations/modelConfig');
-const { _knownNamesFromCatalogs } = require('../../utils/piiRedactor');
+const { loadAccountKnownNames, _knownNamesFromCatalogs } = require('../../utils/piiRedactor');
+const { isEligibleName } = require('../../utils/piiGuard');
 const { hasBusinessIndicator } = require('../../utils/fuzzyMatch');
 
 // Trim the audit payload before sending — full ledgers can be hundreds of
@@ -58,30 +59,23 @@ Return STRICT JSON only, no prose outside the object. Schema:
 
 Use $ formatting with two decimals. Do not include any other keys.`;
 
-// The names the Bedrock PII guard must not find in the prompt: this customer's
-// and the account's staff. Customers have no first/last name columns, so an
-// individual's are taken from the full name.
-const loadKnownNames = async (db, accountId, customerId) => {
-   const [customer, employees] = await Promise.all([
-      db('customers').where({ account_id: accountId, customer_id: customerId })
-         .first('display_name', 'business_name', 'customer_name', 'is_commercial_customer'),
-      db('users').where({ account_id: accountId }).select('display_name')
-   ]);
-   const individual = customer?.is_commercial_customer === false &&
-      ![customer.display_name, customer.customer_name].some(hasBusinessIndicator);
-   const parts = individual ? [customer.display_name, customer.customer_name]
-      .flatMap(name => String(name || '').split(/[\s,&]+/))
-      .filter(part => !['and', 'the'].includes(part.toLowerCase()))
-      .map(part => ({ last_name: part })) : [];
-   return _knownNamesFromCatalogs([customer, ...parts], employees);
-};
-
 const generateAuditNarrative = async ({ auditResult, accountId, userId, db }) => {
    let knownNames;
    try {
-      knownNames = await loadKnownNames(db, accountId, auditResult.customer?.customer_id);
-   } catch (err) {
-      console.warn(`[audit-narrative] skipped, names could not be loaded for the PII check: ${err.message}`);
+      knownNames = await loadAccountKnownNames(db, accountId);
+      // Preserve the additional protection for the audited individual's given names and aliases.
+      const customerId = auditResult.customer?.customer_id;
+      if (customerId != null) {
+         const customer = await db('customers').where({ account_id: accountId, customer_id: customerId })
+            .first('display_name', 'business_name', 'customer_name', 'is_commercial_customer');
+         knownNames = knownNames.concat(_knownNamesFromCatalogs([customer]));
+         const aliases = [customer?.display_name, customer?.customer_name].filter(Boolean);
+         if (customer?.is_commercial_customer === false && !aliases.some(hasBusinessIndicator)) {
+            knownNames = knownNames.concat(aliases.flatMap(name => name.split(/[\s,&]+/)).filter(isEligibleName));
+         }
+      }
+   } catch {
+      console.warn('[audit-narrative] skipped, names could not be loaded for the PII check');
       return null;
    }
    const payload = buildPrompt(auditResult);
@@ -97,7 +91,7 @@ const generateAuditNarrative = async ({ auditResult, accountId, userId, db }) =>
    const primary = taskSettings('audit_narrative');
    const attempt = settings => invokeBedrockClaude({
       ...settings,
-      system: SYSTEM,
+      system: SYSTEM, trustedSystem: SYSTEM,
       messages,
       accountId,
       userId,

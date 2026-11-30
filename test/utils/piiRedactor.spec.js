@@ -1,5 +1,6 @@
 const { redactRowForAi, unredactSuggestion, assertNoPii, containsAnyName, _knownNamesFromCatalogs, PII_COLUMNS } = require('../../src/utils/piiRedactor');
 const comprehend = require('../../src/utils/comprehend');
+const { findKnownNames } = require('../../src/utils/piiGuard');
 
 describe('piiRedactor', () => {
    afterEach(() => comprehend._setClientForTest(null));
@@ -60,6 +61,14 @@ describe('piiRedactor', () => {
          expect(sanitized.notes.toLowerCase()).to.not.contain('eliza smith');
       });
 
+      it('redacts eligible catalog and row given names and preserves short surnames', async () => {
+         comprehend._setClientForTest({ send: async () => ({ Entities: [] }) });
+         const client = { first_name: 'Summer', last_name: 'Fernwick' };
+         const row = { first_name: 'Azura', last_name: 'Le', notes: 'Summer billing ledger for Azura and Le' };
+         const { sanitized } = await redactRowForAi(row, [client]);
+         expect(sanitized.notes).to.equal('[REDACTED_NAME] billing ledger for [REDACTED_NAME] and Le');
+      });
+
       it('preserves duration as a number even if input is string', async () => {
          comprehend._setClientForTest({ send: () => Promise.resolve({ Entities: [] }) });
          const { sanitized } = await redactRowForAi({ date: '2026-05-01', notes: 'x', duration: '90' }, [], []);
@@ -107,6 +116,25 @@ describe('piiRedactor', () => {
    });
 
    describe('_knownNamesFromCatalogs', () => {
+      for (const display_name of ['Katherine Velloran, CPA', 'Katherine Velloran Jr.',
+         'Katherine Velloran III, C.P.A., MBA', 'Velloran, Katherine, Esq.', 'Velloran Jr., Katherine']) {
+         it(`guards and redacts both standalone staff names in "${display_name}"`, () => {
+            const names = _knownNamesFromCatalogs([], [{ display_name }]);
+            for (const part of ['Katherine', 'Velloran']) {
+               expect(findKnownNames(part, names)).to.include(part);
+               expect(comprehend._stringFallbackRedact(part, names)).to.equal('[REDACTED_NAME]');
+            }
+            expect(findKnownNames('CPA MBA Esq. Jr. III', names)).to.be.empty;
+         });
+      }
+
+      it('guards a full name with its credential omitted when both parts are exempt on their own', () => {
+         const names = _knownNamesFromCatalogs([], [{ display_name: 'Will Lux, CFP' }]);
+         expect(findKnownNames('Will Lux', names)).to.include('Will Lux');
+         expect(findKnownNames('Will', names)).to.be.empty;
+         expect(findKnownNames('Lux', names)).to.be.empty;
+      });
+
       it('flattens display_name and business_name from customers and display_name from users', () => {
          const names = _knownNamesFromCatalogs(seedCustomers, seedEmployees);
          expect(names).to.include('Acme Corp');

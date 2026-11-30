@@ -2,10 +2,14 @@
 // to a cloud LLM". Used by every Bedrock call (src/ai_integrations/bedrock).
 // Callers must never log the returned names.
 
+const { instructionWords } = require('../ai_integrations/trackerPrompts');
+
 // Single-word names that are also everyday English or accounting words. They are
 // ignored on their own; they still count inside a full name ("Will Young").
+const ROLE_WORDS = new Set('admin administrator office staff shared services service billing support test system user team accounting payroll reception owner manager intern firm'.split(' '));
 const STOPLIST = new Set([
-   'bill', 'billing', 'will', 'mark', 'grant', 'rich', 'may', 'june', 'april', 'august', 'page', 'case', 'cash', 'chase',
+   ...ROLE_WORDS,
+   'bill', 'will', 'mark', 'grant', 'rich', 'may', 'june', 'april', 'august', 'page', 'case', 'cash', 'chase',
    'bank', 'trust', 'ford', 'park', 'hall', 'young', 'king', 'price', 'cost', 'rose', 'joy', 'hope', 'faith', 'grace',
    'frank', 'gay', 'wade', 'cole', 'lane', 'dean', 'bond', 'gold', 'best', 'love', 'wise'
 ]);
@@ -14,12 +18,11 @@ const MIN_SINGLE_NAME_LENGTH = 4;
 const MIN_PHRASE_LETTERS = 3;
 const TRAILING_LEGAL_FORM = /(?:[\s,]+(?:llc|l\.l\.c\.|inc|incorporated|corp|corporation|ltd|limited|llp|pllc|plc|pc|pa|lp)\.?)+$/i;
 
-// Lowercase words separated by single spaces, padded so that a substring search
+// Words separated by single spaces, padded so that a substring search
 // can only match whole words. Accents are ignored.
 const _words = (value, apostrophe) => ' ' + String(value)
    .normalize('NFKD')
    .replace(/\p{M}/gu, '')
-   .toLowerCase()
    .replace(/['’‘`]/g, apostrophe)
    .replace(/[^\p{L}\p{N}]+/gu, ' ')
    .trim() + ' ';
@@ -46,27 +49,36 @@ const _isSearchable = joined => {
    const word = joined.trim();
    if (!/\p{L}/u.test(word)) return false;
    if (word.includes(' ')) return word.replace(/ /g, '').length >= MIN_PHRASE_LETTERS;
-   return word.length >= MIN_SINGLE_NAME_LENGTH && !STOPLIST.has(word);
+   return (word.match(/\p{L}/gu) || []).length >= MIN_SINGLE_NAME_LENGTH && !STOPLIST.has(word);
 };
+
+const isEligibleName = value => typeof value === 'string' && _isSearchable(_words(value, '').toLowerCase());
 
 /**
  * Names from `names` that appear in `text` as whole words, ignoring case,
  * punctuation and spacing. Multi-word names match as phrases. Single words match
- * only when at least 4 characters long and not in STOPLIST.
+ * only when eligible. Ordinary words also require an uppercase initial.
  * @param {string} text
  * @param {string[]} names
  * @returns {string[]}
  */
-const findKnownNames = (text, names) => {
+const findKnownNames = (text, names, ordinaryWords = instructionWords) => {
    if (!text || !Array.isArray(names) || !names.length) return [];
    const source = String(text);
    const sources = source.includes('\\') ? [source, _unescapeJson(source)] : [source];
-   const haystacks = sources.map(_readings);
+   const capitalized = new Set();
+   const haystacks = sources.map(value => _readings(value).map(reading => {
+      for (const word of reading.trim().split(' ')) {
+         if (/^\p{Lu}/u.test(word)) capitalized.add(word.toLowerCase());
+      }
+      return reading.toLowerCase();
+   }));
    const found = new Set();
    for (const name of new Set(names)) {
       if (typeof name !== 'string') continue;
       const hit = _spellings(name).some(spelling => {
-         const needles = _readings(spelling);
+         const needles = _readings(spelling).map(reading => reading.toLowerCase());
+         if (ordinaryWords.has(spelling.trim().toLowerCase()) && !capitalized.has(needles[1].trim())) return false;
          // Judge length and the stoplist on the joined reading, so "Al's" stays one short word.
          if (!_isSearchable(needles[1])) return false;
          return needles.some((needle, reading) => needle.trim() && haystacks.some(haystack => haystack[reading].includes(needle)));
@@ -76,4 +88,4 @@ const findKnownNames = (text, names) => {
    return [...found];
 };
 
-module.exports = { findKnownNames, STOPLIST };
+module.exports = { findKnownNames, isEligibleName, STOPLIST, ROLE_WORDS };

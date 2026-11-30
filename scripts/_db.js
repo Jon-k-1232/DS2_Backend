@@ -53,7 +53,7 @@ const path = require('path');
 const fs = require('fs');
 const dotenv = require('dotenv');
 
-const makeDb = ({ envFile = '.env.prod', database = 'ds2_prod', poolMax = 4 } = {}) => {
+const makeDb = ({ envFile = '.env.prod', database = 'ds2_prod', poolMax = 4, quiet = false } = {}) => {
    const resolvedEnv = process.env.DS2_ENV_FILE || envFile;
    const resolvedPath = path.resolve(process.cwd(), resolvedEnv);
 
@@ -79,7 +79,7 @@ const makeDb = ({ envFile = '.env.prod', database = 'ds2_prod', poolMax = 4 } = 
       ssl: sslDisabled ? false : { rejectUnauthorized: false }
    };
 
-   console.error(`[db] ${connection.user}@${connection.host}:${connection.port}/${connection.database} ssl=${sslDisabled ? 'off' : 'on'} (env ${resolvedEnv})`);
+   if (!quiet) console.error(`[db] ${connection.user}@${connection.host}:${connection.port}/${connection.database} ssl=${sslDisabled ? 'off' : 'on'} (env ${resolvedEnv})`);
 
    return require('knex')({ client: 'pg', connection, pool: { min: 0, max: poolMax } });
 };

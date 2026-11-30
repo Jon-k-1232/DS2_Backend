@@ -1,7 +1,9 @@
 const { invokeBedrockModel } = require('../ai_integrations/bedrock');
 const { taskSettings, settingsForModel } = require('../ai_integrations/modelConfig');
+const { ordinaryWordsForLabels } = require('../ai_integrations/trackerPrompts');
 const { detectAndRedact } = require('../utils/comprehend');
-const { _knownNamesFromCatalogs } = require('../utils/piiRedactor');
+const { loadAccountKnownNames, rowKnownNames } = require('../utils/piiRedactor');
+const { findKnownNames, isEligibleName } = require('../utils/piiGuard');
 const { getActiveWorkDescriptions } = require('../endpoints/workDescriptions/workDescriptions-service');
 
 // On an outage only the AI part is skipped; the basic note checks above still apply.
@@ -35,9 +37,9 @@ function decode(text, rows) {
    return verdicts;
 }
 
-async function judge(rows, labels, db, accountId, invoke, knownNames) {
+async function judge(rows, labels, db, accountId, invoke, knownNames, ordinaryWords) {
    const { modelId, fallbackModelId } = taskSettings('description_check');
-   const options = { db, accountId, feature: 'upload_description_check', system, knownNames,
+   const options = { db, accountId, feature: 'upload_description_check', system, trustedSystem: system, knownNames, ordinaryWords,
       messages: [{ role: 'user', content: JSON.stringify({ workDescriptions: labels, rows }) }] };
    let useFallback = false;
    let retriedMalformed = false;
@@ -60,15 +62,16 @@ async function judge(rows, labels, db, accountId, invoke, knownNames) {
 
 // Finish redacting every input before sending the first chunk. Deduplicate
 // repeated text and bound concurrent Comprehend requests per upload.
-async function redactTexts(texts, knownNames, redact) {
+async function redactTexts(texts, knownNames, ordinaryWords, redact) {
    const unique = [...new Set(texts)];
    const safe = new Map();
    for (let i = 0; i < unique.length; i += 6) {
       await Promise.all(unique.slice(i, i + 6).map(async text => {
          // Keep Comprehend character offsets aligned with the redactor's JS string indices.
          const input = text.replace(/[\u{10000}-\u{10ffff}]/gu, ' ');
-         const result = await redact(input, { knownNames });
-         if (!result.usedComprehend || result.error || typeof result.redacted !== 'string' || !result.redacted.trim()) {
+         const result = await redact(input, { knownNames, ordinaryWords });
+         if (!result.usedComprehend || result.error || typeof result.redacted !== 'string' || !result.redacted.trim()
+            || findKnownNames(result.redacted, knownNames, ordinaryWords).length) {
             throw new Error('PII redaction unavailable');
          }
          safe.set(text, result.redacted);
@@ -97,17 +100,18 @@ async function checkDescriptions({ entries, db, accountId, mode = process.env.UP
       try {
          const labels = (await loadLabels(db, accountId)).map(item => item.general_work_description).filter(Boolean);
          if (!labels.length) throw new Error('No active work descriptions');
-         const knownNames = _knownNamesFromCatalogs(entries.map(e => ({ first_name: e.first_name, last_name: e.last_name,
-            business_name: e.company_name, display_name: e.entity })),
-            entries.map(e => ({ display_name: e.employee_name })));
-         const safe = await redactTexts([...labels, ...pending.map(e => e.notes)], knownNames, redact);
+         const accountNames = await loadAccountKnownNames(db, accountId);
+         const uploadNames = entries.flatMap(e => [...rowKnownNames(e), e.entity].filter(isEligibleName));
+         const knownNames = [...new Set([...accountNames, ...uploadNames])];
+         const ordinaryWords = ordinaryWordsForLabels(labels);
+         const safe = await redactTexts([...labels, ...pending.map(e => e.notes)], knownNames, ordinaryWords, redact);
          const workDescriptions = labels.map(label => safe.get(label));
          for (let i = 0; i < pending.length; i += 60) {
             const chunk = pending.slice(i, i + 60);
             const rows = chunk.map(e => ({ row: e.source_row, notes: safe.get(e.notes) }));
-            const verdicts = await judge(rows, workDescriptions, db, accountId, invoke, knownNames);
+            const verdicts = await judge(rows, workDescriptions, db, accountId, invoke, knownNames, ordinaryWords);
             const bad = verdicts.filter(v => !v.adequate);
-            const feedback = await redactTexts(bad.flatMap(v => [v.reason, v.suggestion]), knownNames, redact);
+            const feedback = await redactTexts(bad.flatMap(v => [v.reason, v.suggestion]), knownNames, ordinaryWords, redact);
             const byRow = new Map(chunk.map(e => [e.source_row, e]));
             for (const v of bad) add(byRow.get(v.row), feedback.get(v.reason).slice(0, 150), feedback.get(v.suggestion).slice(0, 150));
          }

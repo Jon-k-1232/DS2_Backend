@@ -1,4 +1,6 @@
 const { ComprehendClient, DetectPiiEntitiesCommand } = require('@aws-sdk/client-comprehend');
+const { instructionWords } = require('../ai_integrations/trackerPrompts');
+const { isEligibleName } = require('./piiGuard');
 
 const REGION = process.env.BEDROCK_REGION || process.env.AWS_REGION || 'us-west-2';
 const REDACTED_ENTITY_TYPES = new Set([
@@ -28,13 +30,21 @@ const _setClientForTest = client => {
    cachedClient = client;
 };
 
-const _stringFallbackRedact = (text, knownNames = []) => {
+const _stringFallbackRedact = (text, knownNames = [], onNameReplace, ordinaryWords = instructionWords) => {
    if (!text) return text;
    let out = text;
-   for (const name of knownNames) {
-      if (!name || name.length < 2) continue;
+   // A surname replaced first would leave the given name of a known full name in the prompt.
+   const names = [...new Set(knownNames)].filter(isEligibleName);
+   for (const name of names.sort((a, b) => b.length - a.length)) {
       const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      out = out.replace(new RegExp(escaped, 'gi'), '[REDACTED_NAME]');
+      // A single name part can also occur inside an unrelated word (e.g. Li in billing).
+      const pattern = `(?<![\\p{L}\\p{M}\\p{N}])${escaped}(?![\\p{L}\\p{M}\\p{N}])`;
+      const requiresCapital = ordinaryWords.has(name.toLowerCase());
+      out = out.replace(new RegExp(pattern, 'giu'), match => {
+         if (requiresCapital && !/^\p{Lu}/u.test(match)) return match;
+         if (onNameReplace) onNameReplace(match);
+         return '[REDACTED_NAME]';
+      });
    }
    out = out.replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '[REDACTED_EMAIL]');
    out = out.replace(/(\+?\d{1,3}[\s.-]?)?(\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}/g, '[REDACTED_PHONE]');
@@ -43,7 +53,7 @@ const _stringFallbackRedact = (text, knownNames = []) => {
    return out;
 };
 
-const detectAndRedact = async (text, { knownNames = [], languageCode = 'en' } = {}) => {
+const detectAndRedact = async (text, { knownNames = [], ordinaryWords, languageCode = 'en' } = {}) => {
    if (!text || typeof text !== 'string') return { redacted: text, entities: [], usedComprehend: false };
    try {
       const client = getClient();
@@ -59,10 +69,10 @@ const detectAndRedact = async (text, { knownNames = [], languageCode = 'en' } = 
          const after = redacted.slice(entity.EndOffset);
          redacted = `${before}[REDACTED_${entity.Type}]${after}`;
       }
-      redacted = _stringFallbackRedact(redacted, knownNames);
+      redacted = _stringFallbackRedact(redacted, knownNames, undefined, ordinaryWords);
       return { redacted, entities, usedComprehend: true };
    } catch (e) {
-      const fallback = _stringFallbackRedact(text, knownNames);
+      const fallback = _stringFallbackRedact(text, knownNames, undefined, ordinaryWords);
       return { redacted: fallback, entities: [], usedComprehend: false, error: e.message };
    }
 };

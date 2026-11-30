@@ -72,8 +72,19 @@ describe('comprehend _stringFallbackRedact', () => {
       expect(out).to.contain('[REDACTED_NAME]');
    });
 
-   it('skips short or empty names', () => {
-      const out = _stringFallbackRedact('No PII here', ['', 'a']);
-      expect(out).to.equal('No PII here');
+   it('redacts the whole client name when the surname appears earlier in the catalog', () => {
+      expect(_stringFallbackRedact('Called Amber Quillmere', ['Quillmere', 'Amber Quillmere']))
+         .to.equal('Called [REDACTED_NAME]');
+   });
+
+   it('preserves short, stoplisted and role words even if supplied directly', () => {
+      const text = 'Admin and Amy filed A123 with the Office.';
+      expect(_stringFallbackRedact(text, ['', 'a', 'A123', 'and', 'Amy', 'Admin', 'Office'])).to.equal(text);
+   });
+
+   it('requires word boundaries around names and full phrases', () => {
+      const names = ['Velloran', 'Mossvale Yarn'];
+      const text = 'éVelloran Velloran\u0301 Mossvale Yarnmill Mossvale Yarn.';
+      expect(_stringFallbackRedact(text, names)).to.equal('éVelloran Velloran\u0301 Mossvale Yarnmill [REDACTED_NAME].');
    });
 });

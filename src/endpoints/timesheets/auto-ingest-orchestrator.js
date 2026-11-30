@@ -2,10 +2,12 @@ const { businessIncrement } = require('../billingRules/billingRules-service');
 const { computeTimeAmounts } = require('../../utils/timeAmounts');
 const pLimit = require('p-limit');
 const { matchCustomer, NEEDS_REVIEW_TIER } = require('../../ai_integrations/customerMatching');
+const { ordinaryWordsForRefs } = require('../../ai_integrations/trackerPrompts');
+const { loadReferenceData, loadFewShots } = require('../../ai_integrations/trackerPromptData');
 const { inferCategorization } = require('../../ai_integrations/categoryInference');
 const { loadCustomerHistoricalPatterns, loadWorkDescToBillableMap, pickJobFromHistory, pickBillableFromHistory } = require('../../ai_integrations/customerHistoricalPatterns');
 const { matchEmployee } = require('../../utils/employeeMatching');
-const { redactRowForAi, _knownNamesFromCatalogs, PII_COLUMNS } = require('../../utils/piiRedactor');
+const { redactRowForAi, loadAccountKnownNames, rowKnownNames } = require('../../utils/piiRedactor');
 const { canonicalNameKey } = require('../../utils/fuzzyMatch');
 const { isNonWorkEntry } = require('../../timeTrackerValidation/nonWorkEntries');
 const transactions = require('../transactions/sharedTransactionFunctions');
@@ -22,7 +24,6 @@ const judgeConfig = judge.settings();
 const AUTO_INSERT_THRESHOLD = Number(process.env.AUTO_INSERT_CONFIDENCE_THRESHOLD || 0.85);
 const FUZZY_HIGH_THRESHOLD = Number(process.env.CUSTOMER_FUZZY_HIGH_THRESHOLD || 0.90);
 const CONCURRENCY = Number(process.env.AUTO_INGEST_CONCURRENCY || 8);
-const FEW_SHOT_LIMIT = Number(process.env.FEW_SHOT_LIMIT || 5);
 // A search name becomes a reviewer-confirmed alias once reviewers have billed
 // it to the same customer at least this many times and never to another one.
 const MIN_ALIAS_CONFIRMATIONS = Number(process.env.CUSTOMER_ALIAS_MIN_CONFIRMATIONS || 2);
@@ -61,7 +62,7 @@ const _customerSearchName = entry => {
 };
 
 const _loadCatalogs = async (db, accountId) => {
-   const [customers, employees, categories, jobTypes, gwds, account] = await Promise.all([
+   const [customers, employees, refData, account] = await Promise.all([
       // Deterministic order: matchCustomer's fuzzy tier depends only on
       // (query, label) now (see src/utils/fuzzyMatch.js), but an unordered
       // SELECT still lets Postgres return the catalog in a different physical
@@ -69,21 +70,10 @@ const _loadCatalogs = async (db, accountId) => {
       // and which duplicate-name candidate is reported first — nondeterministic.
       db('customers').where({ account_id: accountId, is_customer_active: true }).orderBy('customer_id').select('customer_id', 'business_name', 'customer_name', 'display_name', 'is_commercial_customer'),
       db('users').where({ account_id: accountId, is_user_active: true }).select('user_id', 'display_name', 'billing_rate', 'cost_rate'),
-      db('customer_job_categories').where({ account_id: accountId, is_job_category_active: true }).select('customer_job_category_id', 'customer_job_category'),
-      db('customer_job_types').where({ account_id: accountId, is_job_type_active: true }).select('job_type_id', 'customer_job_category_id', 'job_description'),
-      db('customer_general_work_descriptions').where({ account_id: accountId, is_general_work_description_active: true }).select('general_work_description_id', 'general_work_description'),
+      loadReferenceData(db, accountId),
       db('accounts').where({ account_id: accountId }).select('ai_daily_cost_cap_usd').first()
    ]);
-   return {
-      customers,
-      employees,
-      account,
-      refData: {
-         general_work_descriptions: gwds.map(g => ({ id: g.general_work_description_id, label: g.general_work_description })),
-         job_categories: categories.map(c => ({ id: c.customer_job_category_id, label: c.customer_job_category })),
-         job_types: jobTypes.map(j => ({ id: j.job_type_id, label: j.job_description, category_id: j.customer_job_category_id }))
-      }
-   };
+   return { customers, employees, account, refData, ordinaryWords: ordinaryWordsForRefs(refData) };
 };
 
 // Search names that human reviewers have repeatedly — and only ever — billed to
@@ -124,45 +114,9 @@ const _loadConfirmedAliases = async (db, accountId) => {
    }
 };
 
-const _loadFewShots = async (db, accountId) => {
+const _loadFewShots = async (db, accountId, ordinaryWords) => {
    try {
-      // Combine the legacy ai_category_training_examples (work-desc-only) with the
-      // newer ai_reviewer_corrections (any field). Both must have sanitized_notes
-      // to be useful as a few-shot prompt.
-      const [legacy, reviewerEdits] = await Promise.all([
-         db('ai_category_training_examples')
-            .where({ account_id: accountId })
-            .whereNotNull('final_category')
-            .whereNotNull('sanitized_notes')
-            .orderBy('updated_at', 'desc')
-            .limit(FEW_SHOT_LIMIT)
-            .select('sanitized_notes', 'duration_minutes', 'final_category as final_label', 'updated_at as ts'),
-         db('ai_reviewer_corrections')
-            .where({ account_id: accountId, field_name: 'general_work_description_id' })
-            .whereNotNull('sanitized_notes')
-            .whereNotNull('final_label')
-            .orderBy('created_at', 'desc')
-            .limit(FEW_SHOT_LIMIT)
-            .select('sanitized_notes', db.raw('NULL as duration_minutes'), 'final_label', 'created_at as ts')
-      ]);
-
-      // Merge, dedupe by (sanitized_notes, final_label), keep most recent first
-      const merged = [...reviewerEdits, ...legacy]
-         .sort((a, b) => new Date(b.ts) - new Date(a.ts));
-      const seen = new Set();
-      const out = [];
-      for (const r of merged) {
-         const key = `${r.sanitized_notes}|${r.final_label}`;
-         if (seen.has(key)) continue;
-         seen.add(key);
-         out.push({
-            sanitized_notes: r.sanitized_notes,
-            duration_minutes: r.duration_minutes,
-            final_general_work_description: r.final_label
-         });
-         if (out.length >= FEW_SHOT_LIMIT) break;
-      }
-      return out;
+      return await loadFewShots(db, accountId, await loadAccountKnownNames(db, accountId), ordinaryWords);
    } catch (e) {
       return [];
    }
@@ -650,10 +604,10 @@ const _autoInsertEntry = async (db, { entry, accountId, userId, suggestion, cust
    if (config.mode !== 'off' && !manual) {
       try {
          const workId = suggestion.suggested_general_work_description_id;
-         evidence = await trackerJudge.preview(db, { jobArgs, workId,
+         evidence = await trackerJudge.preview(db, { jobArgs, workId, ordinaryWords: catalogs.ordinaryWords,
             workLabel: catalogs.refData.general_work_descriptions.find(g => g.id === workId)?.label,
             customerMatch, workSource: ov.general_work_description_id ? 'reviewer_override' : 'ai',
-            billability, business, minutes: minutesValue, catalogs, models: config.models, bedrockInvoker });
+            billability, business, minutes: minutesValue, models: config.models, bedrockInvoker });
       } catch (err) {
          // The locked posting path still owns ordinary job holds in shadow mode.
          if (config.mode === 'enforce' && err.holdReason) throw err;
@@ -862,10 +816,12 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
       // are PII-redacted against the account's known names before use.
       // A fully specified job and work description need only billability history.
       // In particular, Create and post must not redact few-shots or invoke a model.
-      customerPatterns = ov.customer_job_id && ov.general_work_description_id
+      const manual = ov.customer_job_id && ov.general_work_description_id;
+      const accountNames = manual ? null : await loadAccountKnownNames(db, accountId);
+      customerPatterns = manual
          ? { workDescToBillableMap: await loadWorkDescToBillableMap(db, accountId, customerMatch.customerId) }
          : await loadCustomerHistoricalPatterns(db, accountId, customerMatch.customerId, {
-            entityId, cache: catalogs.patternsCache, knownNames: catalogs.knownNames
+            entityId, cache: catalogs.patternsCache, knownNames: accountNames, ordinaryWords: catalogs.ordinaryWords
          });
 
       if (ov.general_work_description_id) {
@@ -880,9 +836,10 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
             ai_reason: 'reviewer override'
          };
       } else {
+         const knownNames = accountNames.concat(rowKnownNames(entry));
          const { sanitized } = await redactRowForAi(entry, catalogs.customers, catalogs.employees, {
             resolvedCustomerId: customerMatch.customerId,
-            resolvedUserId: employeeMatch.userId
+            resolvedUserId: employeeMatch.userId, knownNames, ordinaryWords: catalogs.ordinaryWords
          });
          try {
             const inferred = await inferCategorization({
@@ -894,9 +851,7 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
                userId,
                timesheetEntryId: entry.timesheet_entry_id,
                db,
-               // The account's names plus this row's own, as the judge checks them.
-               knownNames: (catalogs.knownNames || _knownNamesFromCatalogs(catalogs.customers, catalogs.employees))
-                  .concat(PII_COLUMNS.map(k => entry[k]).filter(Boolean))
+               knownNames, ordinaryWords: catalogs.ordinaryWords
             });
             suggestion = inferred.suggestion;
             suggestionCost = inferred.totalCost || 0;
@@ -994,11 +949,11 @@ const processEntries = async ({ db, accountId, userId, entryIds, overridesByEntr
    }
 
    const catalogs = await _loadCatalogs(db, accountId);
-   catalogs.knownNames = _knownNamesFromCatalogs(catalogs.customers, catalogs.employees);
    catalogs.confirmedAliases = await _loadConfirmedAliases(db, accountId);
    catalogs.internalCustomerIds = await loadInternalCustomerIds(db, accountId, { customers: catalogs.customers });
    catalogs.patternsCache = new Map();
-   const fewShots = await _loadFewShots(db, accountId);
+   const needsCategorization = entries.some(entry => !overridesByEntryId?.[entry.timesheet_entry_id]?.general_work_description_id);
+   const fewShots = needsCategorization ? await _loadFewShots(db, accountId, catalogs.ordinaryWords) : [];
 
    let costSoFar = await _todayDailyCostUsd(db, accountId);
    const limiter = pLimit(CONCURRENCY);

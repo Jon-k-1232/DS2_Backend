@@ -2,12 +2,12 @@
 
 const judge = require('../../ai_integrations/judge');
 const { judgeHistory } = require('../../ai_integrations/customerHistoricalPatterns');
-const { _knownNamesFromCatalogs, PII_COLUMNS } = require('../../utils/piiRedactor');
+const { loadAccountKnownNames, rowKnownNames } = require('../../utils/piiRedactor');
 const { planPostingJob } = require('../job/tracker-jobs');
 const { resolveRuleBillability } = require('../billingRules/billingRules-service');
 
 async function preview(db, { jobArgs, workId, workLabel, customerMatch, workSource, billability,
-   business, minutes, catalogs, models, bedrockInvoker }) {
+   business, minutes, models, ordinaryWords, bedrockInvoker }) {
    const { accountId, customerId, entry, userId, pick, overrideId } = jobArgs;
    const job = await planPostingJob(db, jobArgs);
    const entityId = entry.billing_entity_id;
@@ -33,9 +33,8 @@ async function preview(db, { jobArgs, workId, workLabel, customerMatch, workSour
    const basis = { customer_id: customerId, customer_job_id: job.jobId, job_type_id: job.typeId,
       general_work_description_id: workId, is_transaction_billable: Boolean(billability.billable && customer &&
          customer.is_billable !== false && !rules.length), auto_created: job.jobId == null, rules, sources };
-   const knownNames = (catalogs.knownNames || _knownNamesFromCatalogs(catalogs.customers, catalogs.employees))
-      .concat(PII_COLUMNS.map(k => entry[k]).filter(Boolean));
-   const record = await judge.review({ models, bedrockInvoker, knownNames,
+   const knownNames = (await loadAccountKnownNames(db, accountId)).concat(rowKnownNames(entry));
+   const record = await judge.review({ models, bedrockInvoker, knownNames, ordinaryWords,
       context: { db, accountId, userId, timesheetEntryId: entry.timesheet_entry_id },
       input: { notes: entry.notes, category: entry.category, minutes, business, work_type: workLabel,
          job_type: job.label, auto_created: basis.auto_created, billable: basis.is_transaction_billable,

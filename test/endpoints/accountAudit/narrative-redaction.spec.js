@@ -9,7 +9,9 @@ describe('account audit narrative PII check', () => {
    const customer = { display_name: 'Raman, Priya', business_name: null, customer_name: 'Priya Raman', is_commercial_customer: false };
    const db = table => table === 'ai_call_log'
       ? { insert: row => ({ returning: async () => { rows.push(row); return [1]; } }) }
-      : { where: () => ({ first: async () => customer, select: async () => [{ display_name: 'Jordan Okafor' }] }) };
+      : { where: () => ({ first: async () => customer, distinct: async () => [],
+         select: async () => table === 'users' ? [{ display_name: 'Jordan Okafor' }]
+            : [customer, { display_name: 'Velloran Studio', is_customer_active: false }] }) };
    const run = (detail, handle = db) => generateAuditNarrative({
       auditResult: { customer: { customer_id: 42 }, totals: {}, discrepancies: [{ detail }] }, accountId: 9, userId: 3, db: handle
    });
@@ -35,6 +37,12 @@ describe('account audit narrative PII check', () => {
          assert.deepEqual(rows.map(r => r.status), ['pii_blocked']);
       });
    }
+
+   it('blocks another inactive client in an audit discrepancy', async () => {
+      assert.equal(await run('Reviewed Velloran Studio records'), null);
+      assert.equal(sends, 0);
+      assert.deepEqual(rows.map(r => r.status), ['pii_blocked']);
+   });
 
    it('skips the narrative when the names cannot be loaded', async () => {
       assert.equal(await run('Invoice remaining differs', () => { throw new Error('db down'); }), null);

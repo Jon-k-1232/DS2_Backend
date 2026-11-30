@@ -79,7 +79,7 @@ const _loadWorkDescToBillableMap = async (db, accountId, customerId) => {
 // known-name / email / phone / SSN / card fallback — BEFORE it can reach a
 // model prompt. Redaction runs before truncation so a name cut at the 200-char
 // boundary can't survive.
-const _loadCustomerFewShots = async (db, accountId, customerId, gwdMap, knownNames = []) => {
+const _loadCustomerFewShots = async (db, accountId, customerId, gwdMap, knownNames = [], ordinaryWords) => {
    const cutoff = new Date();
    cutoff.setUTCDate(cutoff.getUTCDate() - HISTORICAL_LOOKBACK_DAYS);
    const rows = await db('customer_transactions as t')
@@ -108,29 +108,29 @@ const _loadCustomerFewShots = async (db, accountId, customerId, gwdMap, knownNam
    }
    return Promise.all(
       picked.map(async r => {
-         const { redacted } = await detectAndRedact(r.detailed_work_description, { knownNames });
+         const { redacted } = await detectAndRedact(r.detailed_work_description, { knownNames, ordinaryWords });
          return { dwd: String(redacted || '').slice(0, 200), work_desc_label: r.work_desc_label };
       })
    );
 };
 
-const _loadCustomerHistory = async (db, accountId, customerId, gwdMap, knownNames) => {
+const _loadCustomerHistory = async (db, accountId, customerId, gwdMap, knownNames, ordinaryWords) => {
    const [jobs, counts, workDescToBillableMap, fewShots] = await Promise.all([
       _loadParentJobs(db, accountId, customerId),
       _loadWorkDescJobCounts(db, accountId, customerId),
       _loadWorkDescToBillableMap(db, accountId, customerId),
-      _loadCustomerFewShots(db, accountId, customerId, gwdMap, knownNames)
+      _loadCustomerFewShots(db, accountId, customerId, gwdMap, knownNames, ordinaryWords)
    ]);
    return { jobs, counts, workDescToBillableMap, fewShots };
 };
 
-const loadCustomerHistoricalPatterns = async (db, accountId, customerId, { entityId, cache, gwdMap = null, knownNames = [] } = {}) => {
+const loadCustomerHistoricalPatterns = async (db, accountId, customerId, { entityId, cache, gwdMap = null, knownNames = [], ordinaryWords } = {}) => {
    if (!customerId) return null;
    // The batch cache belongs to one account. Share reads and few-shot redaction
    // across its rows, then rank jobs for each row's resolved business.
    let pending = cache?.get(customerId);
    if (!pending) {
-      pending = _loadCustomerHistory(db, accountId, customerId, gwdMap, knownNames).catch(err => {
+      pending = _loadCustomerHistory(db, accountId, customerId, gwdMap, knownNames, ordinaryWords).catch(err => {
          cache?.delete(customerId);
          throw err;
       });

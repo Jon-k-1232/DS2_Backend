@@ -49,7 +49,7 @@ describe('Bedrock call-site output budgets', () => {
 
    describe('account audit narrative', () => {
       // No names on file: only the budgets are under test.
-      const db = () => ({ where: () => ({ first: async () => undefined, select: async () => [] }) });
+      const db = () => ({ where: () => ({ first: async () => undefined, select: async () => [], distinct: async () => [] }) });
       const path = require.resolve('../../src/endpoints/accountAudit/account-audit-narrative');
       const original = bedrock.invokeBedrockClaude;
       const cached = require.cache[path];

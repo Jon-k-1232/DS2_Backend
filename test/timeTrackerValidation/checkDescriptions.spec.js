@@ -1,4 +1,5 @@
 const { checkDescriptions } = require('../../src/timeTrackerValidation/checkDescriptions');
+const { _stringFallbackRedact } = require('../../src/utils/comprehend');
 const { NATIVE_ID, addNativeModel, removeNativeModel } = require('../fixtures/nativeClaudeModel');
 
 const entry = (source_row, notes) => ({ source_row, notes, date: '04/28/2026', category: 'Tax Return Preparation',
@@ -11,18 +12,19 @@ const ok = values => ({ status: 'ok', text: JSON.stringify(values) });
 function harness(entries, options = {}) {
    const calls = [];
    const redactions = [];
-   const db = {};
+   const db = table => ({ where: () => ({ distinct: async () => [], select: async () =>
+      table === 'users' ? [{ display_name: 'Katherine Velloran', is_user_active: false }] : [] }) });
    const run = () => checkDescriptions({
       entries, accountId: 42, db, mode: 'enforce',
       loadLabels: async (handle, id) => {
          expect(handle).to.equal(db);
          expect(id).to.equal(42);
-         return [{ general_work_description: 'Payroll for Sample' }];
+         return [{ general_work_description: 'Payroll for Katherine' }];
       },
       redact: async (text, { knownNames }) => {
          redactions.push(text);
-         expect(knownNames).to.include('Sample');
-         return { usedComprehend: true, redacted: text.replace(/Sample/g, '[REDACTED_NAME]') };
+         expect(knownNames).to.include('Katherine');
+         return { usedComprehend: true, redacted: _stringFallbackRedact(text, knownNames) };
       },
       ...options,
       invoke: async request => {
@@ -79,8 +81,31 @@ describe('upload description feedback', () => {
       expect(payloads[0].workDescriptions).to.deep.equal(['Payroll for [REDACTED_NAME]']);
       expect(JSON.stringify(payloads)).not.to.include('Sample');
       expect(h.calls[0]).to.include({ db: h.db, accountId: 42 });
-      for (const call of h.calls) expect(call.knownNames).to.include.members(['Sample', 'Surname']);
+      for (const call of h.calls) expect(call.knownNames).to.include('Katherine');
       expect(h.calls.map(c => c.maxTokens)).to.deep.equal([12300, 1680]);
+   });
+
+   it('redacts one row’s uploaded company in another row’s note', async () => {
+      const notes = 'Reconciled Mossvale statements';
+      const h = harness([{ ...entry(6, notes), company_name: 'Mossvale' }, entry(7, notes)]);
+      expect((await h.run()).lineFeedback).to.be.empty;
+      const { rows } = JSON.parse(h.calls[0].messages[0].content);
+      expect(rows.map(r => r.notes)).to.deep.equal(Array(2).fill('Reconciled [REDACTED_NAME] statements'));
+      expect(h.calls[0].knownNames).to.include('Mossvale');
+   });
+
+   it('includes names from upload rows that failed the basic checks', async () => {
+      const h = harness([{ ...entry(6, ''), employee_name: 'Elara Mosswick' }, entry(7, 'Reviewed quarterly records with mosswick')]);
+      const result = await h.run();
+      expect(result.lineFeedback.map(f => f.row)).to.deep.equal([6]);
+      const { rows } = JSON.parse(h.calls[0].messages[0].content);
+      expect(rows).to.deep.equal([{ row: 7, notes: 'Reviewed quarterly records with [REDACTED_NAME]' }]);
+   });
+
+   it('withholds a row if its own company survives redaction in a different spelling', async () => {
+      const h = harness([{ ...entry(6, 'Reconciled Mossvale-Yarn invoices'), company_name: 'Mossvale Yarn' }]);
+      expect((await h.run()).warnings).to.have.length(1);
+      expect(h.calls).to.be.empty;
    });
 
    it('reads fenced JSON on the first call and merges out-of-order verdicts with deterministic feedback', async () => {

@@ -8,14 +8,15 @@ describe('tracker judge posting boundary', () => {
    const originals = [trackerJudge.preview, jobs.jobForPosting, transactions.addNewTransaction];
    afterEach(() => { [trackerJudge.preview, jobs.jobForPosting, transactions.addNewTransaction] = originals; });
 
-   async function run(mode, verdict, { changed = false, billable = true, billableBlockedBy, manual = false, autonomous = false } = {}) {
+   async function run(mode, verdict, { changed = false, billable = true, billableBlockedBy, manual = false, autonomous = false, workLabel = 'Accounting' } = {}) {
       let calls = 0, posts = 0, inTransaction = false;
       const entry = { company_name: 'Fixture Firm', account_id: 1, timesheet_entry_id: 2, user_id: 3, matched_user_id: 3, duration: 6, billing_entity_id: 4 };
       const entity = { billing_entity_id: 4, name: 'Firm', active: true };
       let payload, suggestion, held;
       function db(table) {
          const q = {
-            where: () => q, select: () => q, first: async () => table.endsWith('billing_entities') ? entity :
+            distinct: async () => [], where: () => q,
+            select: (...cols) => cols.includes('display_name') ? (table === 'users' ? [{ display_name: 'Katherine Velloran' }] : []) : q, first: async () => table.endsWith('billing_entities') ? entity :
                table === 'users' ? { user_id: 3, billing_rate: 100 } : entry,
             forUpdate: () => q, whereNotNull: () => q, groupBy: () => q, count: async () => [],
             update: patch => {
@@ -48,7 +49,7 @@ describe('tracker judge posting boundary', () => {
       transactions.addNewTransaction = async () => { posts++; return { is_transaction_billable: billable, billableBlockedBy }; };
       const patterns = { jobs: [{ customer_job_id: 7 }], counts: [], workDescToBillableMap: new Map(), fewShots: [] };
       const catalogs = { customers: [{ customer_id: 5, display_name: 'Fixture Firm', is_business: true }], employees: [{ user_id: 3 }], patternsCache: new Map([[5, patterns]]),
-         refData: { general_work_descriptions: [{ id: 6, label: 'Accounting' }] } };
+         refData: { general_work_descriptions: [{ id: 6, label: workLabel }] } };
       const result = await processEntry({ db, entry, accountId: 1, userId: 3, catalogs,
          overrides: autonomous ? null : { customer_id: 5, general_work_description_id: 6, ...(manual ? { customer_job_id: 7 } : {}) },
          config: judge.settings({ TIME_TRACKER_JUDGE: mode }), bedrockInvoker: async () => {
@@ -78,6 +79,47 @@ describe('tracker judge posting boundary', () => {
       const r = await run('off', 'agree', { billable: false, billableBlockedBy: reasons });
       expect(r.result.decision).to.equal('auto_insert');
       expect(r.result.billableBlockedBy).to.deep.equal(reasons);
+   });
+
+   it('judge preview redacts and guards against names outside the tracker row', async () => {
+      const comprehend = require('../../../src/utils/comprehend');
+      const db = table => {
+         const q = {
+            where: () => q, whereNull: () => q, select: () => q, distinct: () => [],
+            join: () => q, leftJoin: () => q, groupBy: () => q, count: () => q, orderBy: () => q, limit: () => [],
+            first: async () => table.startsWith('public.customer_jobs')
+               ? { customer_job_id: 7, job_type_id: 8, is_job_complete: false } : undefined,
+            then: (ok, fail) => Promise.resolve(table === 'users' ? [{ display_name: 'Katherine Velloran' }] : []).then(ok, fail)
+         };
+         return q;
+      };
+      db.raw = () => null;
+      const calls = [];
+      comprehend._setClientForTest({ send: async () => ({ Entities: [] }) });
+      try {
+         await trackerJudge.preview(db, {
+            jobArgs: { accountId: 1, customerId: 5, entry: { notes: 'Reviewed with Katherine' }, pick: { jobId: 7 } },
+            models: judge.settings().models, customerMatch: {}, billability: {}, bedrockInvoker: async request => {
+               calls.push(request);
+               return { status: 'pii_blocked' };
+            }
+         });
+         expect(calls).to.have.length(1);
+         expect(calls[0].knownNames).to.include('Katherine');
+         expect(calls[0].messages[0].content[0].text).to.contain('Reviewed with [REDACTED_NAME]');
+      } finally { comprehend._setClientForTest(null); }
+   });
+
+   it('categorization blocks a reference label containing an unrelated staff first name', async () => {
+      const bedrock = require('../../../src/ai_integrations/bedrock');
+      let sends = 0;
+      bedrock._setClientsForTest({ bedrockClient: { send: async () => { sends++; } } });
+      try {
+         const r = await run('off', 'agree', { autonomous: true, workLabel: 'Katherine reconciliation' });
+         expect(r.result.reason).to.equal('bedrock_error');
+         expect(r.result.suggestionError).to.contain('pii_blocked');
+         expect(sends).to.equal(0);
+      } finally { bedrock._setClientsForTest(); }
    });
 
    it('emits one committed autonomous outcome and the final judge verdict in each mode', async () => {
