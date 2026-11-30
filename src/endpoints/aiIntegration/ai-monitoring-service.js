@@ -57,7 +57,8 @@ const emptyUsage = () => ({ calls: 0, errors: 0, fallbacks: 0, inputTokens: 0, o
 function bucket() {
    return { processed: 0, autoPosted: 0, held: 0, heldByReason: {}, correctedRows: 0, correctionsByField: {},
       judge: { shadow: verdicts(), enforce: verdicts(), unknown: verdicts() },
-      bedrock: { ...emptyUsage(), byModelFeature: [] } };
+      bedrock: { ...emptyUsage(), byModelFeature: [] },
+      providerCalls: { bedrock: 0, local: 0 }, local: { calls: 0, succeeded: 0, failed: 0 }, piiBlocked: 0 };
 }
 
 function addFact(target, f) {
@@ -69,6 +70,13 @@ function addFact(target, f) {
          case 'judge': target.judge[f.mode][f.reason] = n; break;
          default: target[f.metric] = n;
       }
+      return;
+   }
+   if (f.kind === 'providers') {
+      const calls = Number(f.local_calls), succeeded = Number(f.local_succeeded);
+      target.providerCalls = { bedrock: Number(f.bedrock_calls), local: calls };
+      target.local = { calls, succeeded, failed: calls - succeeded };
+      target.piiBlocked = Number(f.pii_blocked);
       return;
    }
    const usage = { calls: Number(f.calls), errors: Number(f.errors), fallbacks: Number(f.fallbacks),

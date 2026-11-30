@@ -3,8 +3,8 @@
   "period": {
     "start": "2026-01-01",
     "end": "2026-12-31",
-    "asOf": "2026-09-27",
-    "recordedThrough": "2026-09-27T08:37:43.343Z",
+    "asOf": "2026-11-28",
+    "recordedThrough": "2026-11-28T18:25:21.789Z",
     "entityId": null,
     "entity": "All businesses"
   },
@@ -174,7 +174,7 @@
       "invoice_id": 1,
       "invoice_number": "INV-2026-00001",
       "customer_id": 7,
-      "issue_date": "2026-08-13",
+      "issue_date": "2026-10-14",
       "billed_by": "Clean Room CPA",
       "billing_entity_id": 1,
       "gross_billed": 200,
@@ -193,7 +193,7 @@
       "invoice_id": 6,
       "invoice_number": "INV-2026-00002",
       "customer_id": 7,
-      "issue_date": "2026-09-27",
+      "issue_date": "2026-11-28",
       "billed_by": "Clean Room CPA",
       "billing_entity_id": 1,
       "gross_billed": 0,
@@ -212,7 +212,7 @@
       "invoice_id": 8,
       "invoice_number": "INV-2026-00003",
       "customer_id": 7,
-      "issue_date": "2026-09-27",
+      "issue_date": "2026-11-28",
       "billed_by": "Clean Room CPA",
       "billing_entity_id": 1,
       "gross_billed": 50,
@@ -231,7 +231,7 @@
       "invoice_id": 3,
       "invoice_number": "HADV-2026-00001",
       "customer_id": 7,
-      "issue_date": "2026-09-27",
+      "issue_date": "2026-11-28",
       "billed_by": "H7 Advisory",
       "billing_entity_id": 2,
       "gross_billed": 165,
@@ -250,7 +250,7 @@
       "invoice_id": 13,
       "invoice_number": "HADV-2026-00002",
       "customer_id": 7,
-      "issue_date": "2026-09-27",
+      "issue_date": "2026-11-28",
       "billed_by": "H7 Advisory",
       "billing_entity_id": 2,
       "gross_billed": 170,
@@ -356,7 +356,7 @@
     {
       "work_id": 1,
       "customer": "H7 complete two-business lifecycle",
-      "service_date": "2026-09-27",
+      "service_date": "2026-11-28",
       "employee": "Uma User",
       "staff_active": true,
       "worked_for": "Clean Room CPA",
@@ -371,12 +371,12 @@
       "cost_status": "recorded",
       "labor_cost": 34,
       "duration_source": "entered actual",
-      "cost_snapshot_at": "2026-09-27T08:37:36.232Z"
+      "cost_snapshot_at": "2026-11-28T18:25:11.808Z"
     },
     {
       "work_id": 2,
       "customer": "H7 complete two-business lifecycle",
-      "service_date": "2026-09-27",
+      "service_date": "2026-11-28",
       "employee": "Uma User",
       "staff_active": true,
       "worked_for": "Clean Room CPA",
@@ -391,12 +391,12 @@
       "cost_status": "not applicable",
       "labor_cost": 0,
       "duration_source": "not time",
-      "cost_snapshot_at": "2026-09-27T08:37:36.267Z"
+      "cost_snapshot_at": "2026-11-28T18:25:11.883Z"
     },
     {
       "work_id": 7,
       "customer": "H7 complete two-business lifecycle",
-      "service_date": "2026-09-27",
+      "service_date": "2026-11-28",
       "employee": "Uma User",
       "staff_active": true,
       "worked_for": "Clean Room CPA",
@@ -411,12 +411,12 @@
       "cost_status": "not applicable",
       "labor_cost": 0,
       "duration_source": "not time",
-      "cost_snapshot_at": "2026-09-27T08:37:41.027Z"
+      "cost_snapshot_at": "2026-11-28T18:25:18.623Z"
     },
     {
       "work_id": 4,
       "customer": "H7 complete two-business lifecycle",
-      "service_date": "2026-09-27",
+      "service_date": "2026-11-28",
       "employee": "Unknown staff",
       "staff_active": false,
       "worked_for": "H7 Advisory",
@@ -431,12 +431,12 @@
       "cost_status": "not applicable",
       "labor_cost": 0,
       "duration_source": "not time",
-      "cost_snapshot_at": "2026-09-27T08:37:38.140Z"
+      "cost_snapshot_at": "2026-11-28T18:25:14.491Z"
     },
     {
       "work_id": 5,
       "customer": "H7 complete two-business lifecycle",
-      "service_date": "2026-09-27",
+      "service_date": "2026-11-28",
       "employee": "Uma User",
       "staff_active": true,
       "worked_for": "H7 Advisory",
@@ -451,12 +451,12 @@
       "cost_status": "recorded",
       "labor_cost": 18,
       "duration_source": "entered actual",
-      "cost_snapshot_at": "2026-09-27T08:37:38.199Z"
+      "cost_snapshot_at": "2026-11-28T18:25:14.560Z"
     },
     {
       "work_id": 6,
       "customer": "H7 complete two-business lifecycle",
-      "service_date": "2026-09-27",
+      "service_date": "2026-11-28",
       "employee": "Uma User",
       "staff_active": true,
       "worked_for": "H7 Advisory",
@@ -471,138 +471,138 @@
       "cost_status": "not applicable",
       "labor_cost": 0,
       "duration_source": "not time",
-      "cost_snapshot_at": "2026-09-27T08:37:38.238Z"
+      "cost_snapshot_at": "2026-11-28T18:25:14.610Z"
     }
   ],
   "events": [
     {
-      "date": "2026-08-13",
+      "date": "2026-10-14",
       "kind": "issued charges",
       "amount": 180,
       "invoice_id": 1,
       "billing_entity_id": 1
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "issued charges",
       "amount": 0,
       "invoice_id": 6,
       "billing_entity_id": 1
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "issued charges",
       "amount": 50,
       "invoice_id": 8,
       "billing_entity_id": 1
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "issued charges",
       "amount": 165,
       "invoice_id": 3,
       "billing_entity_id": 2
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "issued charges",
       "amount": 170,
       "invoice_id": 13,
       "billing_entity_id": 2
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "credit memo",
       "amount": -20,
       "invoice_id": 1,
       "billing_entity_id": 1
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "credit memo",
       "amount": -15,
       "invoice_id": 3,
       "billing_entity_id": 2
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "voided new charges",
       "amount": -150,
       "invoice_id": 3,
       "billing_entity_id": 2
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "receipt-backed application",
       "amount": 180,
       "invoice_id": 1,
       "billing_entity_id": 1
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "pending source payments applied at issue",
       "amount": 40,
       "invoice_id": 3,
       "billing_entity_id": 2
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "receipt-backed application",
       "amount": 40,
       "invoice_id": 3,
       "billing_entity_id": 2
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "receipt-backed application",
       "amount": 30,
       "invoice_id": 8,
       "billing_entity_id": 1
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "noncash application",
       "amount": 0,
       "invoice_id": 8,
       "billing_entity_id": 1
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "noncash application",
       "amount": 0,
       "invoice_id": 3,
       "billing_entity_id": 2
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "pending source payments applied at issue",
       "amount": -40,
       "invoice_id": 3,
       "billing_entity_id": 2
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "receipt-backed application",
       "amount": -40,
       "invoice_id": 3,
       "billing_entity_id": 2
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "noncash application",
       "amount": 0,
       "invoice_id": 3,
       "billing_entity_id": 2
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "receipt-backed application",
       "amount": 40,
       "invoice_id": 13,
       "billing_entity_id": 2
     },
     {
-      "date": "2026-09-27",
+      "date": "2026-11-28",
       "kind": "reapplied original funding after rebill",
       "amount": 40,
       "invoice_id": 13,

@@ -2,9 +2,9 @@
  * Integration test for the upload -> validation -> auto-ingest pipeline against
  * the sandbox/dev DB (fixture account 9001, see test/fixtures/seed.sql).
  *
- * Skipped automatically if the DB isn't reachable. Bedrock AND Comprehend are
- * replaced with local stubs (test/fixtures/integrationHelpers.js) — no AWS call
- * is ever made. Fixtures are real prod-layout trackers parsed by the real
+ * Skipped automatically if the DB isn't reachable. Bedrock, Comprehend AND the
+ * on-prem LLM are replaced with local stubs (test/fixtures/integrationHelpers.js)
+ * — no AWS or office call is ever made. Fixtures are real prod-layout trackers parsed by the real
  * validator, so the orchestrator actually resolves customers and exercises the
  * match -> categorize -> auto-insert path.
  *
@@ -17,7 +17,7 @@ const { requireDb, closeDb, cleanupTestData, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID
 const orchestrator = require('../../src/endpoints/timesheets/auto-ingest-orchestrator');
 const { processEntries, processEntry, HOLD_REASONS } = orchestrator;
 const { buildSheet, toSerial, MIXED_MESSY, LEGACY_NON_WORK } = require('../fixtures/buildTrackerFixtures');
-const { uploadTrackerBuffer, installStubbedAws, installFailClosedAws, ensureMonthlyClientJob, SEED_GWD_ID } = require('../fixtures/integrationHelpers');
+const { uploadTrackerBuffer, installStubbedAws, installStubbedLocalLlm, installFailClosedAws, ensureMonthlyClientJob, SEED_GWD_ID } = require('../fixtures/integrationHelpers');
 const { _knownNamesFromCatalogs } = require('../../src/utils/piiRedactor');
 
 const FIXTURE_DIR = path.join(__dirname, '..', 'fixtures', 'timetrackers');
@@ -59,6 +59,7 @@ describe('integration: auto-ingest orchestrator (prod-layout trackers, stubbed B
    this.timeout(120_000);
    let db;
    let aws;
+   let local;
    let cleanUpload;
 
    // Globex gets its Monthly Bookkeeping job (owner rule: monthly work never bills a tax
@@ -69,11 +70,13 @@ describe('integration: auto-ingest orchestrator (prod-layout trackers, stubbed B
       db = await requireDb.call(this);
       await cleanupTestData(db);
       aws = installStubbedAws();
+      local = installStubbedLocalLlm();
       removeMonthlyJob = await ensureMonthlyClientJob(db, { accountId: TEST_ACCOUNT_ID, userId: TEST_ADMIN_USER_ID });
    });
 
    after(async () => {
       installFailClosedAws();
+      if (local) local.restore();
       if (db) await cleanupTestData(db);
       if (db) await removeMonthlyJob();
       await closeDb();
@@ -87,7 +90,7 @@ describe('integration: auto-ingest orchestrator (prod-layout trackers, stubbed B
       const result = await processEntries({ db, accountId: TEST_ACCOUNT_ID, userId: TEST_ADMIN_USER_ID, entryIds });
       expect(result).to.include({ processed: 45, autoInserted: 45, held: 0, skipped: 0 });
       expect(aws.categoryPrompts().length).to.be.at.least(45);
-      expect(aws.customerMatchPrompts()).to.have.lengthOf(0); // exact / canonical matches never need the LLM
+      expect(local.calls).to.have.lengthOf(0); // exact / canonical matches never need the LLM
 
       const entries = await db('timesheet_entries').whereIn('timesheet_entry_id', entryIds).select('*');
       const txns = await transactionsByEntry(db, entryIds);
@@ -269,6 +272,33 @@ describe('integration: auto-ingest orchestrator (prod-layout trackers, stubbed B
             }
          }
       }
+   });
+
+   it('a near-miss customer name goes to the on-prem tiebreak; when that fails the line is held for review with no Bedrock fallback', async () => {
+      const wb = buildSheet({ employee: 'Bob Jones', startDate: '2026-04-27', endDate: '2026-05-01', rows: [
+         // Scores below the LLM skip threshold against 'Globex Industries'.
+         { date: '2026-04-28', category: 'Phone Call', customer: { company: 'Glbex Industrys' }, duration: 35, notes: `Tiebreak check call ${uniqueName('tiebreak')}` }] });
+      const upload = await uploadTrackerBuffer(db, { accountId: TEST_ACCOUNT_ID, ownerUserId: BOB,
+         fileBuffer: Buffer.from(await wb.xlsx.writeBuffer()), timesheetName: uniqueName('tiebreak') });
+      expect(upload.entryIds).to.have.lengthOf(1);
+      const [entryId] = upload.entryIds;
+      const localBefore = local.calls.length;
+      const bedrockBefore = aws.prompts.length;
+
+      const result = await processEntries({ db, accountId: TEST_ACCOUNT_ID, userId: TEST_ADMIN_USER_ID, entryIds: upload.entryIds });
+      expect(result).to.include({ processed: 1, autoInserted: 0, held: 1, skipped: 0 });
+
+      const calls = local.calls.slice(localBefore);
+      expect(calls).to.have.lengthOf(1);
+      expect(calls[0]).to.include({ modelId: 'local.nemotron-super', feature: 'customer_match', accountId: TEST_ACCOUNT_ID, timesheetEntryId: entryId });
+      expect(calls[0].messages[0].content[0].text).to.include('Glbex Industrys');
+      expect(aws.prompts.length, 'no Bedrock call of any kind for the held line').to.equal(bedrockBefore);
+
+      const entry = await db('timesheet_entries').where({ timesheet_entry_id: entryId }).first();
+      expect(entry).to.include({ is_processed: false, hold_reason: HOLD_REASONS.AMBIGUOUS_CUSTOMER_MATCH, suggested_customer_id: null });
+      expect(entry.ai_payload.customer).to.include({ tier: 'needs_review', reason: 'local_llm_unavailable' });
+      expect(entry.ai_payload.customer.candidates.map(c => c.id)).to.include(CUSTOMER_IDS['Globex Industries']);
+      expect((await transactionsByEntry(db, [entryId])).get(entryId)).to.have.lengthOf(0);
    });
 
    // Upload refuses personal time now (Trello #49). A Vacation row stored before

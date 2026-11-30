@@ -5,21 +5,33 @@ describe('bedrock cost', () => {
       expect(estimateCost('claude-unknown-9000', 100, 100)).to.equal(null);
    });
 
-   it('computes Claude 5.5 costs at list price', () => {
-      expect(estimateCost('us.anthropic.claude-haiku-5-5', 1e6, 1e6)).to.equal(0.6);
-      expect(estimateCost('us.anthropic.claude-sonnet-5-5', 1e6, 1e6)).to.equal(12);
-      expect(estimateCost('us.anthropic.claude-opus-5-5', 1e6, 1e6)).to.equal(24);
+   // USD per 1M tokens: input, output, cache read, cache write (5-minute).
+   for (const [id, rates] of [
+      ['us.anthropic.claude-fable-5-2', [8.80, 44, 0.22, 11.00]],
+      ['us.anthropic.claude-haiku-5-5', [0.11, 0.55, 0.011, 0.1375]],
+      ['us.anthropic.claude-sonnet-5-5', [2.20, 11, 0.11, 2.75]],
+      ['us.anthropic.claude-opus-5-5', [4.40, 22, 0.22, 5.50]],
+      ['us.openai.gpt-6.2-astra', [8.80, 44, 0.44, 11.00]],
+      ['us.openai.gpt-6.2-sol', [2.20, 11, 0.11, 2.75]],
+      ['local.nemotron-super', [0, 0, 0, 0]]
+   ]) {
+      it(`prices each token kind of ${id}`, () => {
+         rates.forEach((rate, kind) => {
+            const tokens = [0, 0, 0, 0];
+            tokens[kind] = 1e6;
+            expect(estimateCost(id, ...tokens), `kind ${kind}`).to.equal(rate);
+         });
+      });
+   }
+
+   it('adds input, output, cache read and cache write', () => {
+      expect(estimateCost('us.openai.gpt-6.2-astra', 2, 100, 1000, 5000)).to.equal(0.059858);
+      expect(estimateCost('us.openai.gpt-6.2-sol', 2, 100, 1000, 5000)).to.equal(0.014964);
    });
 
-   it('computes Fable 5.2 cost at list price', () => {
-      expect(estimateCost('us.anthropic.claude-fable-5-2', 1e6, 1e6)).to.equal(48);
-   });
-
-   it('keeps costs unknown for supported models without prices', () => {
-      for (const id of ['us.openai.gpt-6.2-astra', 'us.openai.gpt-6.2-sol']) {
-         expect(isKnownModel(id)).to.equal(true);
-         expect(estimateCost(id, 100, 100)).to.equal(null);
-      }
+   it('treats omitted cache counts as zero', () => {
+      expect(estimateCost('us.anthropic.claude-haiku-5-5', 1e6, 1e6)).to.equal(0.66);
+      expect(estimateCost('us.anthropic.claude-fable-5-2', 1e6, 1e6)).to.equal(52.8);
    });
 
    it('handles zero token counts', () => {

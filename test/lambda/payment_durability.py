@@ -78,7 +78,7 @@ class PaymentHarness(unittest.TestCase):
         module('reference_finder', ACCOUNT_ROUTING_RE=re.compile(r'never-matches'), find_reference_numbers=lambda *args,**kw: [])
         module('ocr', extract_text=lambda fp:'', redact_check_pdf=lambda fp: None, redact_check_image=lambda fp: None)
         module('pii', anonymize_text_keep_names=lambda s:s, redact_numeric_pii=lambda s:s)
-        module('llm', bedrock_extract_payments=lambda *args: [])
+        module('llm', extract_payments=lambda *args,**kw: [], bedrock_extract_payments=lambda *args,**kw: [])
         module('customer_matching', match_customers=lambda *args,**kw: None)
         self.db = load('database')
         self.ops = load('s3_ops')

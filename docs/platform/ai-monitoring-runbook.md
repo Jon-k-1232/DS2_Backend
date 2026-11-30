@@ -15,6 +15,16 @@ GET /ai-monitoring/rows/:accountID/:userID?metric=errors&day=2026-11-28&feature=
 
 The summary includes daily and period totals, each with a business breakdown. Omit `entityId` for all businesses. Use a positive business ID or `unassigned` to reproduce a single bucket. A call without a linked tracker has no business attribution. Use a day or the same `from` and `to` on the rows endpoint. It returns at most 200 IDs, sorted by ID. Narrow the interval, business or reason when the count exceeds the cap.
 
+Each total, day and business bucket also carries these counts. They have no drill-down metric.
+
+| Field | Meaning |
+| --- | --- |
+| `providerCalls.bedrock`, `providerCalls.local` | `ai_call_log` rows per provider. Bedrock includes calls the guard refused, which were never sent. |
+| `local.calls`, `local.succeeded`, `local.failed` | On-prem calls. Success is status `ok`; every other status, including `disabled`, is a failure. |
+| `piiBlocked` | Calls blocked by the name guard (status `pii_blocked`). `pii_unchecked` refusals are not counted here. |
+
+The `bedrock` block and the rows endpoint cover Bedrock calls only.
+
 | Summary number | Drill-down metric and optional filters | ID returned |
 | --- | --- | --- |
 | Tracker processing and auto-post rate | `processed`, `autoPosted` | Tracker entry |

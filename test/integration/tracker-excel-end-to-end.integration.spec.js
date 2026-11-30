@@ -28,14 +28,15 @@
  *
  * Why not 'J. Smith' vs the fixture Smiths for the ambiguous line: the fuzzy
  * scorer is catalog-order dependent (see the DEFECT test in the orchestrator
- * block), so that line flips between an ambiguous hold and a Bedrock tie-break.
+ * block), so that line flips between an ambiguous hold and an LLM tie-break.
  *
  * The tracker week is last Mon–Fri (relative to the run date), so every date is
  * inside the upload window; the "current" tax year is that week's year - 1
  * (the orchestrator's rule), and the year-bearing job type is created for it.
  *
- * No AWS is ever reached: Bedrock + Comprehend are replaced by the shared
- * stubs (installStubbedAws), and SES (the "tracker ready for billing" email the
+ * No AWS or office LLM is ever reached: Bedrock + Comprehend are replaced by
+ * the shared stubs (installStubbedAws), the on-prem customer tiebreak by
+ * installStubbedLocalLlm, and SES (the "tracker ready for billing" email the
  * upload route sends) is stubbed on SESClient.prototype.send and captured.
  */
 const fs = require('fs');
@@ -51,7 +52,7 @@ const { expect } = require('chai');
 const { SESClient } = require('@aws-sdk/client-ses');
 const { bootHttp, expectEnvelopeOk } = require('./_http');
 const { buildTrackerFromTemplate, readTrackerRows, HEADERS } = require('../fixtures/buildTrackerFromTemplate');
-const { installStubbedAws, installFailClosedAws, SEED_GWD_ID } = require('../fixtures/integrationHelpers');
+const { installStubbedAws, installStubbedLocalLlm, installFailClosedAws, SEED_GWD_ID } = require('../fixtures/integrationHelpers');
 const { processEntries, HOLD_REASONS, _computeTimeAmounts } = require('../../src/endpoints/timesheets/auto-ingest-orchestrator');
 const { getObject, deleteObject, listObjects } = require('../../src/utils/s3');
 const { fetchInitialQueryItems } = require('../../src/endpoints/invoice/createInvoice/createInvoiceQueries');
@@ -247,6 +248,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
    let h;
    let db;
    let aws;
+   let local;
    let restoreSes = () => {};
    let restoreEnv = () => {};
    let scratchDir;
@@ -413,6 +415,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
       scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ds2-tracker-e2e-'));
       restoreSes = stubSes();
       aws = installStubbedAws();
+      local = installStubbedLocalLlm();
 
       // Customers + jobs through the app.
       customers.alpha = await createCustomer(ALPHA_NAME, 'alpha');
@@ -454,6 +457,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
       restoreEnv();
       restoreSes();
       installFailClosedAws();
+      if (local) local.restore();
       if (db) {
          const entryIds = created.timesheetNames.length
             ? await db('timesheet_entries').where({ account_id: A }).whereIn('timesheet_name', created.timesheetNames).pluck('timesheet_entry_id')
@@ -683,7 +687,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
          const autoInserted = ALL_INGESTED.filter(r => !r.expect.hold).length; // 9: 8 tracker work lines + the re-upload's new line
          expect(orchestratorResult).to.include({ processed: ALL_INGESTED.length, autoInserted, held: 2, skipped: 0 });
          expect(aws.categoryPrompts().length, 'one categorization call per matched line').to.equal(autoInserted + 1); // + the missing-year line (it matches Beta before it is held)
-         expect(aws.customerMatchPrompts().map(p => p.text.split('\n')[0]), 'exact / canonical / needs_review never reach the LLM tiebreak').to.deep.equal([]);
+         expect(local.calls.map(c => c.timesheetEntryId), 'exact / canonical / needs_review never reach the LLM tiebreak').to.deep.equal([]);
 
          const customerIdOf = { alpha: customers.alpha.customer_id, beta: customers.beta.customer_id, internal: customers.internal.customer_id, john: JOHN_SMITH };
          const entries = await db('timesheet_entries').whereIn('timesheet_entry_id', entryIds).select('*');
@@ -1361,6 +1365,41 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
          expect(money(parent.total_amount_due)).to.equal(NON_OWNER_TOTAL);
 
          await expectThreeViewsAgree(nonOwnerCustomer.customer_id, NON_OWNER_TOTAL, 'non-owner rebuild round trip');
+      });
+   });
+
+   // ─────────────────────────────────────────────────────────────────────────
+   // Last, so the extra line cannot change the counts or figures asserted above.
+   describe('on-prem customer tiebreak (account 9001)', () => {
+      // Scores below the LLM skip threshold against the fixture 'Globex Industries'.
+      const row = { day: 3, category: 'Phone Call', company: 'Glbex Industrys', duration: 35, timeRange: '1500-1535', notes: `Tiebreak check call (ref ${REF})` };
+
+      it('calls the local model; when it fails the line is held for review with no Bedrock fallback', async () => {
+         await waitForNextSecond();
+         const res = await upload('admin', ADMIN, buildTracker([toBuilderRow(row)]), { owner: ELIZA, fileName: `Eliza_Smith_tiebreak_${RUN}.xlsx` });
+         expect(res.status, JSON.stringify(res.body).slice(0, 400)).to.equal(201);
+         recordUpload(res.body);
+         const rows = await entriesFor(ELIZA, { timesheet_name: res.body.fileName });
+         expect(rows).to.have.lengthOf(1);
+         const entryId = rows[0].timesheet_entry_id;
+         created.entryIds.push(entryId);
+         const localBefore = local.calls.length;
+         const bedrockBefore = aws.prompts.length;
+
+         const result = await processEntries({ db, accountId: A, userId: ADMIN, entryIds: [entryId] });
+         expect(result).to.include({ processed: 1, autoInserted: 0, held: 1, skipped: 0 });
+
+         const calls = local.calls.slice(localBefore);
+         expect(calls).to.have.lengthOf(1);
+         expect(calls[0]).to.include({ modelId: 'local.nemotron-super', feature: 'customer_match', accountId: A, timesheetEntryId: entryId });
+         expect(calls[0].messages[0].content[0].text).to.include(row.company);
+         expect(aws.prompts.length, 'no Bedrock call of any kind for the held line').to.equal(bedrockBefore);
+
+         const entry = await db('timesheet_entries').where({ timesheet_entry_id: entryId }).first();
+         expect(entry).to.include({ is_processed: false, hold_reason: HOLD_REASONS.AMBIGUOUS_CUSTOMER_MATCH, suggested_customer_id: null });
+         expect(entry.ai_payload.customer).to.include({ tier: 'needs_review', reason: 'local_llm_unavailable' });
+         expect(entry.ai_payload.customer.candidates.map(c => c.id)).to.include(900102);
+         expect((await transactionsByEntry([entryId])).get(entryId)).to.have.lengthOf(0);
       });
    });
 });

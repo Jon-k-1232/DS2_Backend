@@ -1,7 +1,8 @@
 const { scoreCandidates, normalize, canonicalNameKey, sharedNameTokenCount, conflictingLegalForms, hasBusinessIndicator } = require('../utils/fuzzyMatch');
 // The tiebreak prompt names clients, so it only ever goes to the on-prem LLM.
 // Do not import a cloud invoker here.
-const { invokeLocalLlm } = require('./local/localLlm');
+// The module is kept so the default invoker is looked up per call (tests stub it).
+const localLlm = require('./local/localLlm');
 const { taskSettings } = require('./modelConfig');
 
 const MATCH_THRESHOLD = Number(process.env.CUSTOMER_MATCH_THRESHOLD || 0.62);
@@ -153,7 +154,7 @@ const matchCustomer = async ({
    userId = null,
    timesheetEntryId = null,
    db = null,
-   localInvoker = invokeLocalLlm,
+   localInvoker = localLlm.invokeLocalLlm,
    matchThreshold = MATCH_THRESHOLD,
    llmSkipThreshold = LLM_SKIP_THRESHOLD,
    minMargin = MIN_AUTO_MARGIN,

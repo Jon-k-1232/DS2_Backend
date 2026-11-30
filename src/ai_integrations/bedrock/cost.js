@@ -4,7 +4,8 @@ const isKnownModel = id => Object.hasOwn(MODELS, id);
 const PRICE_PER_MILLION_TOKENS = Object.fromEntries(Object.entries(MODELS).map(([id, model]) => [id, model.price]));
 
 const warnedUnpriced = new Set();
-const estimateCost = (modelId, inputTokens = 0, outputTokens = 0) => {
+// Bedrock counts cached prompt tokens apart from inputTokens, so all four add up.
+const estimateCost = (modelId, inputTokens = 0, outputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0) => {
    const price = priceFor(modelId);
    if (!price) {
       // The catalog already warns for unknown IDs.
@@ -14,9 +15,10 @@ const estimateCost = (modelId, inputTokens = 0, outputTokens = 0) => {
       }
       return null;
    }
-   const inCost = (inputTokens / 1_000_000) * price.input;
-   const outCost = (outputTokens / 1_000_000) * price.output;
-   return Number((inCost + outCost).toFixed(6));
+   const part = (tokens, rate) => (tokens / 1_000_000) * rate;
+   const total = part(inputTokens, price.input) + part(outputTokens, price.output) +
+      part(cacheReadTokens, price.cacheRead) + part(cacheWriteTokens, price.cacheWrite);
+   return Number(total.toFixed(6));
 };
 
 module.exports = { estimateCost, isKnownModel, PRICE_PER_MILLION_TOKENS };

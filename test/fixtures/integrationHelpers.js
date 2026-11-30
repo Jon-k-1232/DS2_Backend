@@ -7,6 +7,8 @@
  *     advisory lock + duplicate plan -> insert, in one transaction.
  *   installStubbedAws   — Bedrock AND Comprehend clients replaced with local
  *     stubs so no test ever reaches AWS. Captures every Bedrock prompt.
+ *   installStubbedLocalLlm — invokeLocalLlm (the on-prem customer tiebreak)
+ *     replaced with a failing stand-in that records every call.
  */
 const dayjs = require('dayjs');
 const customParseFormat = require('dayjs/plugin/customParseFormat');
@@ -15,6 +17,7 @@ const { findTrackerDuplicates, lockTrackerUploads } = require('../../src/endpoin
 const timesheetsService = require('../../src/endpoints/timesheets/timesheets-service');
 const bedrock = require('../../src/ai_integrations/bedrock');
 const comprehend = require('../../src/utils/comprehend');
+const localLlm = require('../../src/ai_integrations/local/localLlm');
 
 dayjs.extend(customParseFormat);
 
@@ -140,6 +143,18 @@ const installStubbedAws = ({ categoryConfidence = 0.92, vagueConfidence = 0.5 } 
    };
 };
 
+// Every call fails, as it would with the office LLM unreachable. Call restore()
+// in teardown.
+const installStubbedLocalLlm = () => {
+   const original = localLlm.invokeLocalLlm;
+   const calls = [];
+   localLlm.invokeLocalLlm = async options => {
+      calls.push(options);
+      return { status: 'error', error: 'stub: local LLM unavailable', json: null, text: '', cost: 0 };
+   };
+   return { calls, restore: () => { localLlm.invokeLocalLlm = original; } };
+};
+
 // Teardown: leave FAIL-CLOSED clients behind instead of nulling them (a null
 // client makes the next caller lazily build a real AWS client). Bedrock calls
 // fail as a non-retryable auth error; Comprehend failures fall back to the
@@ -181,4 +196,4 @@ const ensureMonthlyClientJob = async (db, { accountId = 9001, userId = 90013 } =
    };
 };
 
-module.exports = { uploadTrackerBuffer, installStubbedAws, installFailClosedAws, ensureMonthlyClientJob, CATEGORY_SYSTEM_PREFIX, CUSTOMER_MATCH_SYSTEM_PREFIX, SEED_GWD_ID };
+module.exports = { uploadTrackerBuffer, installStubbedAws, installStubbedLocalLlm, installFailClosedAws,ensureMonthlyClientJob, CATEGORY_SYSTEM_PREFIX, CUSTOMER_MATCH_SYSTEM_PREFIX, SEED_GWD_ID };

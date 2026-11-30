@@ -5,6 +5,7 @@ const { matchCustomer, NEEDS_REVIEW_TIER } = require('../../../src/ai_integratio
 const { taskSettings } = require('../../../src/ai_integrations/modelConfig');
 const { _setClientsForTest } = require('../../../src/ai_integrations/bedrock');
 const { _resetForTest } = require('../../../src/ai_integrations/bedrock/rateLimiter');
+const { installStubbedLocalLlm } = require('../../fixtures/integrationHelpers');
 
 // Offline: fetch is stubbed. Names are invented.
 const ANSWER = '{"match_id":3,"match_confidence":0.9,"reason":"Priya Raman Jr is on the Raman, Priya account"}';
@@ -141,6 +142,10 @@ describe('on-prem LLM', () => {
             feature: 'customer_match', account_id: 7, user_id: 3, timesheet_entry_id: 12, input_tokens: 210,
             output_tokens: 40, cost_usd: 0, status: 'ok', error_message: null, s3_log_key: null });
          expect(rows[0].latency_ms).to.be.a('number');
+         // Metadata columns only: there is nowhere for prompt or response text.
+         expect(Object.keys(rows[0])).to.have.members(['table', 'request_id', 'account_id', 'user_id',
+            'timesheet_entry_id', 'provider', 'feature', 'model_id', 'input_tokens', 'output_tokens', 'cost_usd',
+            'latency_ms', 'status', 'error_message', 's3_log_key']);
          expectNoText();
       });
 
@@ -214,6 +219,32 @@ describe('on-prem LLM', () => {
          expect(requests[0].body).to.include('Priya Raman Jr');
          expect(rows.map(r => r.provider)).to.deep.equal(['local']);
          expectNoText();
+      });
+
+      // The integration specs rely on this stand-in and this near-miss name.
+      it('uses a stubbed invokeLocalLlm by default and holds its failure for review', async () => {
+         const local = installStubbedLocalLlm();
+         try {
+            const result = await matchCustomer({
+               searchName: 'Glbex Industrys', searchKind: 'business', accountId: 7, db,
+               customerCatalog: [
+                  { customer_id: 900101, display_name: 'Acme Corp', is_commercial_customer: true },
+                  { customer_id: 900102, display_name: 'Globex Industries', is_commercial_customer: true },
+                  { customer_id: 900103, display_name: 'Smith, John', is_commercial_customer: false },
+                  { customer_id: 900104, display_name: 'Smith, Jane', is_commercial_customer: false },
+                  { customer_id: 900105, display_name: 'Wayne Enterprises', is_commercial_customer: true }
+               ]
+            });
+            expect(result).to.include({ tier: NEEDS_REVIEW_TIER, customerId: null, reason: 'local_llm_unavailable' });
+            expect(result.candidates.map(c => c.id)).to.include(900102);
+            expect(local.calls).to.have.length(1);
+            expect(local.calls[0]).to.include({ feature: 'customer_match', modelId: 'local.nemotron-super' });
+            expect(requests).to.be.empty;
+            expect(cloudCalls).to.equal(0);
+         } finally {
+            local.restore();
+         }
+         expect((await match()).tier).to.equal('llm_tiebreak');
       });
 
       for (const [name, arrange, reason] of [

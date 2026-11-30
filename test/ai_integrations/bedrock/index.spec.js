@@ -151,15 +151,53 @@ describe('Bedrock Converse', () => {
       _setClientsForTest({ bedrockClient: { send: async () => response }, s3Client: { send: async () => {} } });
       const options = { modelId: 'us.anthropic.claude-haiku-5-5', messages: [], db, accountId: 1, knownNames: [] };
       const result = await invokeBedrockModel(options);
-      expect(result).to.include({ status: 'truncated', json: null, text: '', cost: 0.000751 });
+      expect(result).to.include({ status: 'truncated', json: null, text: '', cost: 0.000826 });
       const error = await invokeBedrockClaude(options).catch(err => err);
       expect(error).to.be.an('error');
       expect(error.status).to.equal('truncated');
       expect(error.message).to.include('max_tokens');
       expect(audit).to.have.length(2);
       for (const row of audit) expect(row).to.include({
-         status: 'truncated', input_tokens: 12, output_tokens: 1500, cost_usd: 0.000751
+         status: 'truncated', input_tokens: 12, output_tokens: 1500, cost_usd: 0.000826
       });
+   });
+
+   // GPT-6.2 reports most of the prompt as a cache write, with input tokens near 2.
+   const cached = { inputTokens: 2, outputTokens: 100, cacheReadTokens: 1000, cacheWriteTokens: 5000 };
+   const converseUsage = { inputTokens: 2, outputTokens: 100, cacheReadInputTokens: 1000, cacheWriteInputTokens: 5000 };
+   const invokeModelUsage = { input_tokens: 2, output_tokens: 100, cache_read_input_tokens: 1000,
+      cache_creation_input_tokens: 5000 };
+   for (const [name, invoke, modelId, cost] of [
+      ['Converse', invokeBedrockModel, 'us.openai.gpt-6.2-astra', 0.059858],
+      ['InvokeModel', invokeBedrockClaude, NATIVE_ID, 0.006852]
+   ]) {
+      it(`prices cached prompt tokens reported by ${name}`, async () => {
+         const audit = [];
+         const db = () => ({ insert: row => ({ returning: async () => { audit.push(row); return [1]; } }) });
+         const text = '{"ok":true}';
+         _setClientsForTest({ bedrockClient: { send: async command => command.input.body
+            ? { body: Buffer.from(JSON.stringify({ content: [{ type: 'text', text }], usage: invokeModelUsage })) }
+            : { stopReason: 'end_turn', output: { message: { content: [{ text }] } }, usage: converseUsage }
+         }, s3Client: { send: async () => {} } });
+         const result = await invoke({ modelId, messages: [], db, accountId: 1, knownNames: [] });
+         expect(result).to.include({ status: 'ok', ...cached, cost });
+         expect(audit).to.have.length(1);
+         expect(audit[0]).to.include({ input_tokens: 2, output_tokens: 100, cost_usd: cost });
+         // ai_call_log has no cache columns.
+         expect(Object.keys(audit[0]).filter(key => /cache/i.test(key))).to.deep.equal([]);
+      });
+   }
+
+   it('keeps the cache counts of a truncated answer from both response shapes', () => {
+      const parsed = _parseAnthropicJson({ stop_reason: 'max_tokens', content: [], usage: invokeModelUsage });
+      expect(parsed).to.include({ truncated: true, ...cached });
+   });
+
+   it('prices the cache write of a truncated Converse answer', async () => {
+      _setClientsForTest({ bedrockClient: { send: async () => ({ stopReason: 'max_tokens', usage: converseUsage,
+         output: { message: { content: [] } } }) }, s3Client: { send: async () => {} } });
+      const result = await invokeBedrockModel({ modelId: 'us.openai.gpt-6.2-sol', messages: [], knownNames: [] });
+      expect(result).to.include({ status: 'truncated', ...cached, cost: 0.014964 });
    });
 
    it('treats model_context_window_exceeded as truncated on both invoke paths', async () => {

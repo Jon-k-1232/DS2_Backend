@@ -80,6 +80,42 @@ describe('AI monitoring summary and evidence', () => {
       expect(totals.bedrock).to.include({ costUsd: 0, calls: 0, p95LatencyMs: null });
    });
 
+   it('reports calls per provider, on-prem outcomes and name-guard blocks for the same buckets', async () => {
+      const providers = (day, all_entities, entity_id, bedrock_calls, local_calls, local_succeeded, pii_blocked) =>
+         ({ fact: { kind: 'providers', day, all_entities, entity_id, bedrock_calls, local_calls, local_succeeded, pii_blocked } });
+      const db = { raw: async () => ({ rows: [
+         providers(null, 1, null, 5, 3, 2, 1), providers(first, 1, null, 5, 3, 2, 1), providers(null, 0, 10, 4, 3, 2, 0)
+      ] }) };
+      const { totals, daily } = await service.summary(db, { accountId, from: first, to: second });
+      for (const period of [totals, daily[0]]) {
+         expect(period.providerCalls).to.deep.equal({ bedrock: 5, local: 3 });
+         expect(period.local).to.deep.equal({ calls: 3, succeeded: 2, failed: 1 });
+         expect(period.piiBlocked).to.equal(1);
+      }
+      expect(totals.businesses[0]).to.include({ entityId: 10, piiBlocked: 0 });
+      expect(totals.businesses[0].providerCalls).to.deep.equal({ bedrock: 4, local: 3 });
+      expect(daily[1]).to.include({ piiBlocked: 0 });
+      expect(daily[1].providerCalls).to.deep.equal({ bedrock: 0, local: 0 });
+      expect(daily[1].local).to.deep.equal({ calls: 0, succeeded: 0, failed: 0 });
+      // The existing Bedrock block is still there.
+      expect(totals.bedrock).to.include({ calls: 0, costUsd: 0 });
+   });
+
+   it('counts both providers while Bedrock usage and drill-downs stay Bedrock only', () => {
+      const params = { accountId, from: first, to: second };
+      const { sql, bindings } = knex.raw(queries.summaryQuery(params), params).toSQL().toNative();
+      expect(bindings).to.include.members([accountId, first, second]);
+      expect(sql).to.include("l.provider IN ('bedrock','local')");
+      expect(sql).to.include("count(*) FILTER (WHERE provider = 'bedrock') AS bedrock_calls");
+      expect(sql).to.include("count(*) FILTER (WHERE provider = 'local') AS local_calls");
+      expect(sql).to.include("count(*) FILTER (WHERE provider = 'local' AND status = 'ok') AS local_succeeded");
+      expect(sql).to.include("count(*) FILTER (WHERE status = 'pii_blocked') AS pii_blocked");
+      expect(sql).to.include('FROM all_calls GROUP BY GROUPING SETS');
+      for (const query of [sql, queries.rowsQuery({ metric: 'calls' })]) {
+         expect(query).to.include("calls AS (SELECT * FROM all_calls WHERE provider = 'bedrock')");
+      }
+   });
+
    it('defaults to 30 inclusive UTC dates and accepts exactly 92 days', () => {
       expect(service.parameters({}, 7, false, new Date('2026-03-01T23:00:00Z'))).to.deep.equal({
          accountId: 7, from: '2026-01-31', to: '2026-03-01' });

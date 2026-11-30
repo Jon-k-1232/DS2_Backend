@@ -60,7 +60,11 @@ The client posts to `${LOCAL_LLM_URL}/v1/chat/completions` with `Authorization: 
 
 **Failures go to human review, and names never go to Bedrock.** A missing URL or token, an error, a timeout, a busy gateway (HTTP 429 or 503), a truncated or unreadable answer, no match or an unknown ID holds the row as `ambiguous_customer_match` with its fuzzy candidates. The match reason is `local_llm_unavailable`, `llm_no_match` or `llm_returned_unknown_id`.
 
-Each attempt with a database handle writes an `ai_call_log` row with provider `local`: model, feature, token counts, zero cost, latency and status. Prompt and response text is never stored, and local calls have no S3 LLM log. The AI monitoring page reports Bedrock rows only.
+Each attempt with a database handle writes an `ai_call_log` row with provider `local`: model, feature, token counts, zero cost, latency and status. Prompt and response text is never stored, and local calls have no S3 LLM log. The upstream name has no column, so it appears only in the backend log. The AI monitoring summary counts local calls and their successes and failures; its usage, cost and drill-down figures cover Bedrock rows only.
+
+## Token prices
+
+The catalog holds USD per million tokens for input, output, cache read and 5-minute cache write: us-west-2 standard (`us.` profile) prices from the AWS Price List, checked 2026-11-30. [Cost](../../src/ai_integrations/bedrock/cost.js) adds all four. GPT-6.2 reports most of a prompt as a cache write, with only a few input tokens. `ai_call_log` has no cache columns, so its `input_tokens` excludes cached tokens while `cost_usd` includes them.
 
 ## PII guard on Bedrock calls
 

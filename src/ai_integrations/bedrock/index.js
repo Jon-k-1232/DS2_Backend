@@ -63,10 +63,14 @@ function firstObject(text) {
 const _parseAnthropicJson = raw => {
    try {
       const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      const inputTokens = parsed?.usage?.input_tokens || 0;
-      const outputTokens = parsed?.usage?.output_tokens || 0;
+      const usage = {
+         inputTokens: parsed?.usage?.input_tokens || 0,
+         outputTokens: parsed?.usage?.output_tokens || 0,
+         cacheReadTokens: parsed?.usage?.cache_read_input_tokens || 0,
+         cacheWriteTokens: parsed?.usage?.cache_creation_input_tokens || 0
+      };
       if (['max_tokens', 'model_context_window_exceeded'].includes(parsed?.stop_reason)) {
-         return { truncated: true, stopReason: parsed.stop_reason, text: '', json: null, inputTokens, outputTokens };
+         return { truncated: true, stopReason: parsed.stop_reason, text: '', json: null, ...usage };
       }
       const content = parsed && parsed.content;
       if (!Array.isArray(content)) return null;
@@ -76,7 +80,7 @@ const _parseAnthropicJson = raw => {
          .join('\n')
          .trim();
       const json = firstObject(text);
-      return { text, json, inputTokens, outputTokens };
+      return { text, json, ...usage };
    } catch (e) {
       return null;
    }
@@ -117,7 +121,12 @@ async function converseOnce({ client, modelId, system, messages, maxTokens, temp
       stop_reason: response.stopReason,
       content: (response.output?.message?.content || []).filter(b => typeof b.text === 'string')
          .map(({ text }) => ({ type: 'text', text })),
-      usage: { input_tokens: response.usage?.inputTokens, output_tokens: response.usage?.outputTokens }
+      usage: {
+         input_tokens: response.usage?.inputTokens,
+         output_tokens: response.usage?.outputTokens,
+         cache_read_input_tokens: response.usage?.cacheReadInputTokens,
+         cache_creation_input_tokens: response.usage?.cacheWriteInputTokens
+      }
    });
 }
 
@@ -157,7 +166,7 @@ const _refuse = async ({ modelId, accountId, userId, feature, timesheetEntryId, 
    }
    return {
       json: null, text: '', status, error: message, raw: null, latencyMs: 0, inputTokens: 0, outputTokens: 0,
-      cost: 0, requestId, s3LogKey: null
+      cacheReadTokens: 0, cacheWriteTokens: 0, cost: 0, requestId, s3LogKey: null
    };
 };
 
@@ -220,7 +229,10 @@ const invoke = async (send, {
    }
    const inputTokens = parsed ? parsed.inputTokens : 0;
    const outputTokens = parsed ? parsed.outputTokens : 0;
-   const costUsd = estimateCost(modelId, inputTokens, outputTokens);
+   const cacheReadTokens = parsed ? parsed.cacheReadTokens : 0;
+   const cacheWriteTokens = parsed ? parsed.cacheWriteTokens : 0;
+   // ai_call_log has no cache columns: the cache counts reach it only through cost_usd.
+   const costUsd = estimateCost(modelId, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens);
 
    const auditStatus = status === 'ok' && requireJson && !parsed?.json ? 'malformed' : status;
    const dimensions = { model: modelId };
@@ -289,6 +301,8 @@ const invoke = async (send, {
       latencyMs,
       inputTokens,
       outputTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
       cost: costUsd,
       requestId,
       s3LogKey

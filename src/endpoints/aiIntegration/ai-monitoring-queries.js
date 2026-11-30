@@ -82,10 +82,12 @@ const trackerEvents = `events AS (
    UNION ALL SELECT day, entity_id, correction_id, 'corrections', field_name, NULL FROM corrections
 )`;
 
+// all_calls covers both providers; calls (usage, cost and drill-down) is Bedrock only.
 function callFacts({ entityId }) {
    return `call_base AS (
       SELECT l.ai_call_log_id AS id, l.created_at::date AS day,
          CASE WHEN e.timesheet_entry_id IS NOT NULL THEN ${effectiveEntity} END AS entity_id,
+         l.provider, l.status,
          l.model_id, CASE WHEN l.feature = 'tracker_judge_fallback' THEN 'tracker_judge' ELSE l.feature END AS feature,
          l.status IN ('error','malformed','truncated') AS error,
          (l.feature IN ('category_sonnet','tracker_judge_fallback') OR l.status = 'fallback') AS fallback,
@@ -93,9 +95,10 @@ function callFacts({ entityId }) {
       FROM public.ai_call_log l
       LEFT JOIN public.timesheet_entries e ON e.account_id = l.account_id AND e.timesheet_entry_id = l.timesheet_entry_id
       ${entityMatch}
-      WHERE l.account_id = :accountId AND l.provider = 'bedrock'
+      WHERE l.account_id = :accountId AND l.provider IN ('bedrock','local')
          AND l.created_at >= CAST(:from AS date) AND l.created_at < CAST(:to AS date) + 1
-   ), calls AS (SELECT * FROM call_base ${entityFilter(entityId)})`;
+   ), all_calls AS (SELECT * FROM call_base ${entityFilter(entityId)}),
+   calls AS (SELECT * FROM all_calls WHERE provider = 'bedrock')`;
 }
 
 // GROUPING distinguishes an actual unassigned business from an all-businesses rollup.
@@ -116,9 +119,17 @@ function summaryQuery(params) {
             percentile_cont(0.5) WITHIN GROUP (ORDER BY latency_ms) AS p50,
             percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms) AS p95
          FROM calls GROUP BY ${periods}, GROUPING SETS ((model_id, feature), ())
+      ), providers AS (
+         SELECT 'providers'::text AS kind, ${bucket},
+            count(*) FILTER (WHERE provider = 'bedrock') AS bedrock_calls,
+            count(*) FILTER (WHERE provider = 'local') AS local_calls,
+            count(*) FILTER (WHERE provider = 'local' AND status = 'ok') AS local_succeeded,
+            count(*) FILTER (WHERE status = 'pii_blocked') AS pii_blocked
+         FROM all_calls GROUP BY ${periods}
       )
       SELECT to_jsonb(counts) AS fact FROM counts
-      UNION ALL SELECT to_jsonb(usage) AS fact FROM usage`;
+      UNION ALL SELECT to_jsonb(usage) AS fact FROM usage
+      UNION ALL SELECT to_jsonb(providers) AS fact FROM providers`;
 }
 
 const callMetrics = new Map(Object.entries({

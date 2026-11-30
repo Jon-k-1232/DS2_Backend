@@ -12,21 +12,23 @@ const ROLES = {
 
 const reasoning = { takesTemperature: false, minOutputTokens: 1500 };
 const claude = { provider: 'anthropic', ...reasoning };
-const openai = { provider: 'openai', ...reasoning, price: null, rpm: 60 };
+const openai = { provider: 'openai', ...reasoning, rpm: 60 };
+const usd = (input, output, cacheRead, cacheWrite) => ({ input, output, cacheRead, cacheWrite });
 
-// USD per million tokens. Claude 5.x uses list prices for our short prompts.
+// USD per million tokens: us-west-2 standard (us. profile) prices from the AWS
+// Price List, checked 2026-11-30. cacheWrite is the 5-minute rate.
 // Haiku 5.5's higher rate above 100K input tokens is outside this workload.
 const MODELS = {
    // The account quota for Fable is token based (10M tokens per minute).
-   'us.anthropic.claude-fable-5-2': { ...claude, price: { input: 8, output: 40 }, rpm: 300,
+   'us.anthropic.claude-fable-5-2': { ...claude, price: usd(8.80, 44, 0.22, 11.00), rpm: 300,
       note: 'Requires Bedrock data-retention mode aws_review.' },
    'local.nemotron-super': { provider: 'local', onPrem: true, takesTemperature: true, minOutputTokens: 600,
-      price: { input: 0, output: 0 }, rpm: 30, note: 'Office Nemotron 3 Super via the mini gateway; client names allowed.' },
-   'us.anthropic.claude-haiku-5-5': { ...claude, price: { input: 0.10, output: 0.50 }, rpm: 600 },
-   'us.anthropic.claude-sonnet-5-5': { ...claude, price: { input: 2, output: 10 }, rpm: 120 },
-   'us.anthropic.claude-opus-5-5': { ...claude, price: { input: 4, output: 20 }, rpm: 60 },
-   'us.openai.gpt-6.2-astra': openai,
-   'us.openai.gpt-6.2-sol': openai
+      price: usd(0, 0, 0, 0), rpm: 30, note: 'Office Nemotron 3 Super via the mini gateway; client names allowed.' },
+   'us.anthropic.claude-haiku-5-5': { ...claude, price: usd(0.11, 0.55, 0.011, 0.1375), rpm: 600 },
+   'us.anthropic.claude-sonnet-5-5': { ...claude, price: usd(2.20, 11, 0.11, 2.75), rpm: 120 },
+   'us.anthropic.claude-opus-5-5': { ...claude, price: usd(4.40, 22, 0.22, 5.50), rpm: 60 },
+   'us.openai.gpt-6.2-astra': { ...openai, price: usd(8.80, 44, 0.44, 11.00) },
+   'us.openai.gpt-6.2-sol': { ...openai, price: usd(2.20, 11, 0.11, 2.75) }
 };
 
 const TASKS = {

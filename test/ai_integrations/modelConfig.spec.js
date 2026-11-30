@@ -29,13 +29,20 @@ describe('Bedrock model configuration', () => {
       expect(ROLES.onPrem).to.equal('local.nemotron-super');
       expect(MODELS[ROLES.onPrem]).to.include({ provider: 'local', onPrem: true, takesTemperature: true,
          minOutputTokens: 600, rpm: 30 });
-      expect(MODELS[ROLES.onPrem].price).to.deep.equal({ input: 0, output: 0 });
+      expect(MODELS[ROLES.onPrem].price).to.deep.equal({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
       expect(TASKS.customer_tiebreak).to.deep.equal({ role: 'onPrem', maxTokens: 600, temperature: 0 });
       const cloud = ROLES.primary;
       const env = { AI_MODEL_PRIMARY: cloud, AI_MODEL_LIGHT: cloud, AI_MODEL_ONPREM: cloud, AI_MODEL_ON_PREM: cloud };
       expect(taskSettings('customer_tiebreak', env)).to.deep.equal({
          modelId: 'local.nemotron-super', fallbackModelId: undefined, maxTokens: 600, temperature: 0 });
       expect(Object.entries(MODELS).filter(([, model]) => model.onPrem).map(([id]) => id)).to.deep.equal([ROLES.onPrem]);
+   });
+
+   it('gives every catalog model all four token prices', () => {
+      for (const [id, { price }] of Object.entries(MODELS)) {
+         expect(price, id).to.have.all.keys('input', 'output', 'cacheRead', 'cacheWrite');
+         for (const rate of Object.values(price)) expect(Number.isFinite(rate), id).to.equal(true);
+      }
    });
 
    it('allows Fable the token-quota request rate', () => {
