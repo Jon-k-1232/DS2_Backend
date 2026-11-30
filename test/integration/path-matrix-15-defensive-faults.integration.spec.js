@@ -23,7 +23,7 @@ describe('Path matrix: defensive database and configuration failures', function 
    it('PUT cascade edit | second customer lookup disappears: invalid reference and no writes', async () => {
       const other = await s.customer('PM disappeared reference'), job = await s.job(other);
       await s.queryFault(/select \* from "customers" where "customer_id" = .*"account_id" = .*limit/i,
-         () => s.refused(() => s.put(`/billing-review/transaction/${w.transaction_id}/1/1`, { updates: { customer_id: other.id, customer_job_id: job.customer_job_id }, confirmCustomerChange: true }), 400, undefined, /Customer.*not found/), { empty: true });
+         () => s.refused(() => s.put(`/billing-review/transaction/${w.transaction_id}/1/1`, { updates: { customer_id: other.id, customer_job_id: job.customer_job_id }, confirmCustomerChange: true }), 400, undefined, /Client.*not found/), { empty: true });
    });
    it('POST finalize | missing inserted parent mapping rolls back its insert and all ledger writes', async () => {
       const original = invoices.createInvoice;

@@ -28,6 +28,9 @@ process.env.NODE_ENV = 'test';
 process.env.SEND_REAL_EMAIL = 'false';
 process.env.RUN_SCHEDULED_AUTOMATIONS = 'false';
 delete process.env.EMAIL_OUTBOX_DIR;
+// Tests never reach the office LLM. Specs that need it set stub values.
+delete process.env.LOCAL_LLM_URL;
+delete process.env.LOCAL_LLM_TOKEN;
 process.env.S3_BUCKET_NAME = process.env.S3_BUCKET_NAME || 'test-bucket';
 process.env.S3_REGION = process.env.S3_REGION || 'us-east-1';
 process.env.S3_ENDPOINT = process.env.S3_ENDPOINT || 'http://localhost';

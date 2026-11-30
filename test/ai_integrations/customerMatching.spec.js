@@ -24,6 +24,7 @@ const nearDuplicates = [
 ];
 
 const failingInvoker = () => Promise.reject(new Error('should not be called'));
+const answers = json => () => Promise.resolve({ status: 'ok', json, cost: 0 });
 
 const expectHeld = result => {
    expect(result.tier).to.equal(NEEDS_REVIEW_TIER);
@@ -33,7 +34,7 @@ const expectHeld = result => {
 describe('customerMatching matchCustomer', () => {
    describe('customer kind', () => {
       const run = (searchName, searchKind, row, options = {}) => matchCustomer({
-         searchName, searchKind, customerCatalog: [{ customer_id: 1, ...row }], bedrockInvoker: failingInvoker, ...options
+         searchName, searchKind, customerCatalog: [{ customer_id: 1, ...row }], localInvoker: failingInvoker, ...options
       });
       const cases = [
          ['John Smith, LLC', undefined, { display_name: 'Smith, John' }],
@@ -95,9 +96,9 @@ describe('customerMatching matchCustomer', () => {
          const result = await matchCustomer({
             searchName: name, searchKind: 'individual', customerCatalog: [visible, conflict],
             confirmedAliases: new Map([[canonicalNameKey(name), 1]]), llmSkipThreshold: 1.01, minMargin: 1,
-            bedrockInvoker: async args => {
+            localInvoker: async args => {
                prompt = args.messages[0].content[0].text;
-               return { json: { match_id: 1 } };
+               return { status: 'ok', json: { match_id: 1 } };
             }
          });
          expect(prompt).to.include('id=2').and.not.include('id=1');
@@ -111,19 +112,19 @@ describe('customerMatching matchCustomer', () => {
          searchName: 'acme corp',
          customerCatalog: customers,
          accountId: 1,
-         bedrockInvoker: failingInvoker
+         localInvoker: failingInvoker
       });
       expect(result.tier).to.equal('exact');
       expect(result.customerId).to.equal(1);
       expect(result.score).to.equal(1.0);
    });
 
-   it('matches a legal-suffix / punctuation variant as an exact business-name match without Bedrock', async () => {
+   it('matches a legal-suffix / punctuation variant as an exact business-name match without a model', async () => {
       const result = await matchCustomer({
          searchName: 'Acme Corporation',
          customerCatalog: customers,
          accountId: 1,
-         bedrockInvoker: failingInvoker
+         localInvoker: failingInvoker
       });
       expect(result.tier).to.equal('exact');
       expect(result.reason).to.equal('canonical_name_match');
@@ -135,20 +136,23 @@ describe('customerMatching matchCustomer', () => {
          searchName: 'Zyxx Quaerendum',
          customerCatalog: customers,
          accountId: 1,
-         bedrockInvoker: failingInvoker
+         localInvoker: failingInvoker
       });
       expect(result.tier).to.equal('none');
       expect(result.customerId).to.equal(null);
    });
 
-   it('escalates to Bedrock when fuzzy is in [matchThreshold, llmSkipThreshold) range', async () => {
+   it('escalates to the on-prem model when fuzzy is in [matchThreshold, llmSkipThreshold) range', async () => {
       let invoked = 0;
-      const fakeInvoker = ({ feature }) => {
+      const fakeInvoker = ({ feature, modelId, maxTokens, temperature, fallbackModelId }) => {
          invoked += 1;
          expect(feature).to.equal('customer_match');
+         expect({ modelId, maxTokens, temperature, fallbackModelId }).to.deep.equal({
+            modelId: 'local.nemotron-super', maxTokens: 600, temperature: 0, fallbackModelId: undefined });
          return Promise.resolve({
+            status: 'ok',
             json: { match_id: 3, match_confidence: 0.78, reason: 'John Smith Jr is the son on the Smith, John account' },
-            cost: 0.001
+            cost: 0
          });
       };
       // Force the LLM tier by setting llmSkipThreshold above any plausible fuzzy score.
@@ -156,7 +160,7 @@ describe('customerMatching matchCustomer', () => {
          searchName: 'John Smith Jr',
          customerCatalog: customers,
          accountId: 1,
-         bedrockInvoker: fakeInvoker,
+         localInvoker: fakeInvoker,
          llmSkipThreshold: 1.01
       });
       expect(invoked).to.equal(1);
@@ -168,58 +172,38 @@ describe('customerMatching matchCustomer', () => {
       expect(JSON.stringify(result.reason)).to.not.contain('Smith');
    });
 
-   it('returns tier=llm_no_match when Bedrock returns null match_id', async () => {
-      const fakeInvoker = () => Promise.resolve({ json: { match_id: null, match_confidence: 0, reason: 'shared last name only: Smith' } });
-      const result = await matchCustomer({
-         searchName: 'Smithe',
-         customerCatalog: customers,
-         accountId: 1,
-         bedrockInvoker: fakeInvoker,
-         llmSkipThreshold: 1.01
+   for (const [name, localInvoker, reason] of [
+      ...['disabled', 'error', 'timeout', 'busy', 'truncated'].map(status =>
+         [`status ${status}`, () => Promise.resolve({ status, json: null }), 'local_llm_unavailable']),
+      ['a non-ok status carrying a pick', () => Promise.resolve({ status: 'error', json: { match_id: 3 } }), 'local_llm_unavailable'],
+      ['a thrown error', () => Promise.reject(new Error('John Smith')), 'local_llm_unavailable'],
+      ['unparseable output', () => Promise.resolve({ status: 'malformed', json: null }), 'llm_no_match'],
+      ['a null match_id', answers({ match_id: null, match_confidence: 0, reason: 'shared last name only: Smith' }), 'llm_no_match'],
+      ['an unknown id', answers({ match_id: 9999, match_confidence: 0.9 }), 'llm_returned_unknown_id']
+   ]) {
+      it(`holds for review with the fuzzy candidates on ${name}`, async () => {
+         const result = await matchCustomer({
+            searchName: 'John Smith Jr', customerCatalog: customers, accountId: 1, localInvoker, llmSkipThreshold: 1.01
+         });
+         expectHeld(result);
+         expect(result.reason).to.equal(reason);
+         expect(result.candidates.map(c => c.id)).to.include(3);
       });
-      expect(result.tier).to.equal('llm_no_match');
-      expect(result.customerId).to.equal(null);
-      expect(result.reason).to.equal('llm_returned_null');
-   });
-
-   it('returns tier=llm_invalid_id when Bedrock returns an unknown id', async () => {
-      const fakeInvoker = () => Promise.resolve({ json: { match_id: 9999, match_confidence: 0.9 } });
-      const result = await matchCustomer({
-         searchName: 'John S.',
-         customerCatalog: customers,
-         accountId: 1,
-         bedrockInvoker: fakeInvoker,
-         llmSkipThreshold: 1.01
-      });
-      expect(result.tier).to.equal('llm_invalid_id');
-   });
-
-   it('returns tier=llm_error when Bedrock throws', async () => {
-      const fakeInvoker = () => Promise.reject(new Error('rate limited'));
-      const result = await matchCustomer({
-         searchName: 'John S.',
-         customerCatalog: customers,
-         accountId: 1,
-         bedrockInvoker: fakeInvoker,
-         llmSkipThreshold: 1.01
-      });
-      expect(result.tier).to.equal('llm_error');
-      expect(result.reason).to.contain('bedrock_error');
-   });
+   }
 
    it('returns reason=empty_search for blank input', async () => {
       const result = await matchCustomer({
          searchName: '   ',
          customerCatalog: customers,
          accountId: 1,
-         bedrockInvoker: failingInvoker
+         localInvoker: failingInvoker
       });
       expect(result.reason).to.equal('empty_search');
    });
 
    describe('near-duplicate names (never auto-bill the wrong household)', () => {
       const run = (searchName, extra = {}) =>
-         matchCustomer({ searchName, customerCatalog: nearDuplicates, accountId: 1, bedrockInvoker: failingInvoker, ...extra });
+         matchCustomer({ searchName, customerCatalog: nearDuplicates, accountId: 1, localInvoker: failingInvoker, ...extra });
 
       it('"John Smith" resolves to "Smith, John" (not "Smith, Jane") via the canonical name', async () => {
          const result = await run('John Smith');
@@ -240,14 +224,14 @@ describe('customerMatching matchCustomer', () => {
       });
 
       it('"Smith, J" is held (only one shared name token with either household)', async () => {
-         const pickJohn = () => Promise.resolve({ json: { match_id: 3, match_confidence: 0.95, reason: 'guess' } });
-         const result = await run('Smith, J', { bedrockInvoker: pickJohn });
+         const pickJohn = () => Promise.resolve({ status: 'ok', json:{ match_id: 3, match_confidence: 0.95, reason: 'guess' } });
+         const result = await run('Smith, J', { localInvoker: pickJohn });
          expectHeld(result);
       });
 
       it('a Bedrock tiebreak pick that shares only one name token is held, not auto-billed', async () => {
-         const pickJohn = () => Promise.resolve({ json: { match_id: 3, match_confidence: 0.95, reason: 'guess' } });
-         const result = await run('Smith, J', { bedrockInvoker: pickJohn, llmSkipThreshold: 1.01 });
+         const pickJohn = () => Promise.resolve({ status: 'ok', json:{ match_id: 3, match_confidence: 0.95, reason: 'guess' } });
+         const result = await run('Smith, J', { localInvoker: pickJohn, llmSkipThreshold: 1.01 });
          expectHeld(result);
          expect(result.reason).to.equal('llm_pick_insufficient_name_token_agreement');
       });
@@ -264,13 +248,13 @@ describe('customerMatching matchCustomer', () => {
             { customer_id: 30, display_name: 'Joel and Angela Tufte' },
             { customer_id: 31, display_name: 'Joel and Misty Tufte' }
          ];
-         const result = await matchCustomer({ searchName: 'Joel Tufte', customerCatalog: catalog, accountId: 1, bedrockInvoker: failingInvoker, llmSkipThreshold: 0.8 });
+         const result = await matchCustomer({ searchName: 'Joel Tufte', customerCatalog: catalog, accountId: 1, localInvoker: failingInvoker, llmSkipThreshold: 0.8 });
          expectHeld(result);
          expect(result.reason).to.equal('ambiguous_fuzzy_margin');
       });
 
       it('"LTDFH 3" is held (shares only the LTDFH token with either entity)', async () => {
-         const result = await run('LTDFH 3', { bedrockInvoker: () => Promise.resolve({ json: { match_id: 10, match_confidence: 0.9 } }) });
+         const result = await run('LTDFH 3', { localInvoker: () =>Promise.resolve({ status: 'ok', json:{ match_id: 10, match_confidence: 0.9 } }) });
          expectHeld(result);
       });
 
@@ -288,8 +272,8 @@ describe('customerMatching matchCustomer', () => {
       // this pair's to ~0.95 depending on catalog order). Even a same-surname
       // Bedrock guess must still clear the 2-shared-token bar.
       it('"Wallace Illsley" is NOT auto-matched to "Donald Illsley" even when Bedrock guesses it', async () => {
-         const guessDonald = () => Promise.resolve({ json: { match_id: 12, match_confidence: 0.9, reason: 'guess' } });
-         const result = await run('Wallace Illsley', { bedrockInvoker: guessDonald });
+         const guessDonald = () => Promise.resolve({ status: 'ok', json:{ match_id: 12, match_confidence: 0.9, reason: 'guess' } });
+         const result = await run('Wallace Illsley', { localInvoker: guessDonald });
          expectHeld(result);
          expect(result.reason).to.equal('llm_pick_insufficient_name_token_agreement');
       });
@@ -310,8 +294,8 @@ describe('customerMatching matchCustomer', () => {
       // the 2-shared-token bar (shares only "kimmel"), so it stays held without a
       // reviewer-confirmed alias.
       it('a near-tie between two-token matches is held without a reviewer-confirmed alias', async () => {
-         const guessOtherKimmelHousehold = () => Promise.resolve({ json: { match_id: 16, match_confidence: 0.7, reason: 'guess' } });
-         const result = await run('Kimmel Financial Advisors', { bedrockInvoker: guessOtherKimmelHousehold });
+         const guessOtherKimmelHousehold = () => Promise.resolve({ status: 'ok', json:{ match_id: 16, match_confidence: 0.7, reason: 'guess' } });
+         const result = await run('Kimmel Financial Advisors', { localInvoker: guessOtherKimmelHousehold });
          expectHeld(result);
          expect(result.reason).to.equal('llm_pick_insufficient_name_token_agreement');
       });
@@ -331,15 +315,15 @@ describe('customerMatching matchCustomer', () => {
       // beats a direct LLM pick too, not just the alias map.
       it('a reviewer-confirmed alias can never override the two-token rule', async () => {
          const confirmedAliases = new Map([[canonicalNameKey('Dana Oliverson'), 17]]);
-         const guessAliasedCustomer = () => Promise.resolve({ json: { match_id: 17, match_confidence: 0.8, reason: 'guess' } });
-         const result = await run('Dana Oliverson', { confirmedAliases, bedrockInvoker: guessAliasedCustomer });
+         const guessAliasedCustomer = () => Promise.resolve({ status: 'ok', json:{ match_id: 17, match_confidence: 0.8, reason: 'guess' } });
+         const result = await run('Dana Oliverson', { confirmedAliases, localInvoker: guessAliasedCustomer });
          expectHeld(result);
          expect(result.reason).to.equal('llm_pick_insufficient_name_token_agreement');
       });
 
       it('duplicate display names are held instead of picking the first one', async () => {
          const dupes = [...nearDuplicates, { customer_id: 99, display_name: 'Acme Corp' }];
-         const result = await matchCustomer({ searchName: 'Acme Corp', customerCatalog: dupes, accountId: 1, bedrockInvoker: failingInvoker });
+         const result = await matchCustomer({ searchName: 'Acme Corp', customerCatalog: dupes, accountId: 1, localInvoker: failingInvoker });
          expectHeld(result);
          expect(result.reason).to.equal('duplicate_display_name');
          expect(result.candidates.map(c => c.id)).to.have.members([1, 99]);
@@ -356,22 +340,22 @@ describe('customerMatching matchCustomer', () => {
    describe('conflicting legal forms never auto-match (C5)', () => {
       it('"Acme LLC" searched against a catalog that only has "Acme Inc" is held, not matched exact/canonical', async () => {
          const catalog = [{ customer_id: 1, display_name: 'Acme Inc' }];
-         const result = await matchCustomer({ searchName: 'Acme LLC', customerCatalog: catalog, accountId: 1, bedrockInvoker: failingInvoker });
+         const result = await matchCustomer({ searchName: 'Acme LLC', customerCatalog: catalog, accountId: 1, localInvoker: failingInvoker });
          expect(result.tier).to.not.equal('exact');
          expect(result.customerId).to.equal(null);
       });
 
       it('"Acme Inc" searched against a catalog that only has "Acme LLC" is likewise never auto-matched, even via the LLM tiebreak', async () => {
          const catalog = [{ customer_id: 1, display_name: 'Acme LLC' }];
-         const pickIt = () => Promise.resolve({ json: { match_id: 1, match_confidence: 0.9, reason: 'looks the same to me' } });
-         const result = await matchCustomer({ searchName: 'Acme Inc', customerCatalog: catalog, accountId: 1, bedrockInvoker: pickIt, llmSkipThreshold: 1.01 });
+         const pickIt = () => Promise.resolve({ status: 'ok', json:{ match_id: 1, match_confidence: 0.9, reason: 'looks the same to me' } });
+         const result = await matchCustomer({ searchName: 'Acme Inc', customerCatalog: catalog, accountId: 1, localInvoker: pickIt, llmSkipThreshold: 1.01 });
          expectHeld(result);
          expect(result.reason).to.equal('llm_pick_insufficient_name_token_agreement');
       });
 
       it('"Acme Corp" still resolves to "Acme Corporation" (same canonical legal form, not a conflict)', async () => {
          const catalog = [{ customer_id: 1, display_name: 'Acme Corporation' }];
-         const result = await matchCustomer({ searchName: 'Acme Corp', customerCatalog: catalog, accountId: 1, bedrockInvoker: failingInvoker });
+         const result = await matchCustomer({ searchName: 'Acme Corp', customerCatalog: catalog, accountId: 1, localInvoker: failingInvoker });
          expect(result.tier).to.equal('exact');
          expect(result.reason).to.equal('canonical_name_match');
          expect(result.customerId).to.equal(1);
@@ -379,7 +363,7 @@ describe('customerMatching matchCustomer', () => {
 
       it('a bare name with no legal suffix still resolves to the one candidate that has one (no conflict, existing rule unchanged)', async () => {
          const catalog = [{ customer_id: 1, display_name: 'Acme Inc' }];
-         const result = await matchCustomer({ searchName: 'Acme', customerCatalog: catalog, accountId: 1, bedrockInvoker: failingInvoker });
+         const result = await matchCustomer({ searchName: 'Acme', customerCatalog: catalog, accountId: 1, localInvoker: failingInvoker });
          expect(result.tier).to.equal('exact');
          expect(result.reason).to.equal('canonical_name_match');
          expect(result.customerId).to.equal(1);
@@ -393,15 +377,15 @@ describe('customerMatching matchCustomer', () => {
       // carry TWO legal-form tokens.
       it('"Acme Company LLC" vs catalog "Acme Company Inc" is never an exact/canonical match despite sharing the Company/Co token', async () => {
          const catalog = [{ customer_id: 1, display_name: 'Acme Company Inc' }];
-         const result = await matchCustomer({ searchName: 'Acme Company LLC', customerCatalog: catalog, accountId: 1, bedrockInvoker: failingInvoker });
+         const result = await matchCustomer({ searchName: 'Acme Company LLC', customerCatalog: catalog, accountId: 1, localInvoker: failingInvoker });
          expect(result.tier).to.not.equal('exact');
          expect(result.customerId).to.equal(null);
       });
 
       it('"Acme Company LLC" vs "Acme Company Inc" is never auto-matched via the LLM tiebreak either', async () => {
          const catalog = [{ customer_id: 1, display_name: 'Acme Company Inc' }];
-         const pickIt = () => Promise.resolve({ json: { match_id: 1, match_confidence: 0.9, reason: 'shares Company' } });
-         const result = await matchCustomer({ searchName: 'Acme Company LLC', customerCatalog: catalog, accountId: 1, bedrockInvoker: pickIt, llmSkipThreshold: 1.01 });
+         const pickIt = () => Promise.resolve({ status: 'ok', json:{ match_id: 1, match_confidence: 0.9, reason: 'shares Company' } });
+         const result = await matchCustomer({ searchName: 'Acme Company LLC', customerCatalog: catalog, accountId: 1, localInvoker: pickIt, llmSkipThreshold: 1.01 });
          expectHeld(result);
          expect(result.reason).to.equal('llm_pick_insufficient_name_token_agreement');
       });
@@ -409,7 +393,7 @@ describe('customerMatching matchCustomer', () => {
       it('a reviewer-confirmed alias pointing at a conflicting legal form (Company LLC -> Company Inc) is never honored', async () => {
          const catalog = [{ customer_id: 1, display_name: 'Acme Company Inc' }];
          const confirmedAliases = new Map([[canonicalNameKey('Acme Company LLC'), 1]]);
-         const result = await matchCustomer({ searchName: 'Acme Company LLC', customerCatalog: catalog, accountId: 1, bedrockInvoker: failingInvoker, confirmedAliases, llmSkipThreshold: 1.01 });
+         const result = await matchCustomer({ searchName: 'Acme Company LLC', customerCatalog: catalog, accountId: 1, localInvoker: failingInvoker, confirmedAliases, llmSkipThreshold: 1.01 });
          expect(result.tier).to.not.equal('confirmed_alias');
          expect(result.customerId).to.not.equal(1);
       });
@@ -443,7 +427,7 @@ describe('customerMatching matchCustomer', () => {
       const confirmedAliases = new Map([[canonicalNameKey('Alpha Beta Consulting'), 6]]);
 
       it('the alias resolves customer 6 in forward catalog order, even though 6 is absent from the displayed top-5 candidates', async () => {
-         const result = await matchCustomer({ searchName: 'Alpha Beta Consulting', customerCatalog: sixWayTie, accountId: 1, bedrockInvoker: failingInvoker, confirmedAliases });
+         const result = await matchCustomer({ searchName: 'Alpha Beta Consulting', customerCatalog: sixWayTie, accountId: 1, localInvoker: failingInvoker, confirmedAliases });
          expect(result.tier).to.equal('confirmed_alias');
          expect(result.customerId).to.equal(6);
          expect(result.candidates.map(c => c.id)).to.deep.equal([1, 2, 3, 4, 5]);
@@ -451,7 +435,7 @@ describe('customerMatching matchCustomer', () => {
       });
 
       it('the alias STILL resolves customer 6 in reverse catalog order (same decision, not order-dependent)', async () => {
-         const result = await matchCustomer({ searchName: 'Alpha Beta Consulting', customerCatalog: [...sixWayTie].reverse(), accountId: 1, bedrockInvoker: failingInvoker, confirmedAliases });
+         const result = await matchCustomer({ searchName: 'Alpha Beta Consulting', customerCatalog: [...sixWayTie].reverse(), accountId: 1, localInvoker: failingInvoker, confirmedAliases });
          expect(result.tier).to.equal('confirmed_alias');
          expect(result.customerId).to.equal(6);
          expect(result.candidates.map(c => c.id)).to.not.include(6);
@@ -459,7 +443,7 @@ describe('customerMatching matchCustomer', () => {
 
       it('and in a shuffled catalog order', async () => {
          const shuffled = [sixWayTie[3], sixWayTie[1], sixWayTie[5], sixWayTie[0], sixWayTie[4], sixWayTie[2]];
-         const result = await matchCustomer({ searchName: 'Alpha Beta Consulting', customerCatalog: shuffled, accountId: 1, bedrockInvoker: failingInvoker, confirmedAliases });
+         const result = await matchCustomer({ searchName: 'Alpha Beta Consulting', customerCatalog: shuffled, accountId: 1, localInvoker: failingInvoker, confirmedAliases });
          expect(result.tier).to.equal('confirmed_alias');
          expect(result.customerId).to.equal(6);
          expect(result.candidates.map(c => c.id)).to.not.include(6);

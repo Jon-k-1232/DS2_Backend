@@ -39,6 +39,8 @@ const { ruleError, lockCustomerLedger } = require('../payments/ledger-helpers');
 const { committedResponse } = require('../../utils/committedResponse');
 const phaseTiming = require('../../utils/phaseTiming');
 const gridChecks = require('./createInvoice/gridChecks');
+// Set false to compare the grid against full statement reads, including all child chains.
+const USE_GRID_INVOICE_INPUTS = true;
 
 // The firm's billing calendar day (America/Phoenix by default) — see billingDate.js.
 const { billingDateToday } = require('./billingDate');
@@ -129,7 +131,7 @@ invoiceRouter
             // statement that explains it.
             const current = await trx('customer_invoices').where({ account_id: accountID, customer_invoice_id: invoiceID }).forNoKeyUpdate().first();
             if (!current) throw new Error('Invoice not found.');
-            if (Number(current.customer_id) !== Number(targetInvoice.customer_id)) throw new Error('Invoice changed customer while being deleted; refresh and try again.');
+            if (Number(current.customer_id) !== Number(targetInvoice.customer_id)) throw new Error('Invoice changed client while being deleted; refresh and try again.');
             const absorbedNow = await invoiceService.countRowsAbsorbedBy(trx, accountID, current.customer_id, current.invoice_number);
             if (current.parent_invoice_id || /\[absorbed_by:[^\]]+\]/.test(current.notes || '') || Number(current.beginning_balance) !== 0 || absorbedNow > 0) {
                throw new Error(`Invoice ${current.invoice_number} became part of statement history while being deleted (a later statement rolled it forward); it cannot be deleted.`);
@@ -217,7 +219,8 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
       return Promise.all(groups.map(entityId => scope.run(entityId,async()=>{
          const invoicesToCreate=listed.filter(c=>(c.billing_entity_id || null)===entityId).map(c=>({customer_id:c.customer_id,showWriteOffs:false}));
          const invoiceQueryData=await phaseTiming.timed('engine.business',
-            () => fetchInitialQueryItems(db,Object.fromEntries(invoicesToCreate.map(c=>[c.customer_id,c])),accountID,{billingDate,...period}), { clients: invoicesToCreate.length });
+            () => fetchInitialQueryItems(db, Object.fromEntries(invoicesToCreate.map(c => [c.customer_id, c])),
+               accountID, { billingDate, ...period, gridOnly: USE_GRID_INVOICE_INPUTS }), { clients: invoicesToCreate.length });
          const t = phaseTiming.begin('engine.calculate', { clients: invoicesToCreate.length });
          try { return { entityId, invoices: calculateInvoices(invoicesToCreate,invoiceQueryData) }; } finally { phaseTiming.end(t); }
       })));
@@ -367,7 +370,7 @@ invoiceRouter.route('/createInvoice/preBillChecks/:accountID/:userID').get(async
          entityIds.length ? db('public.billing_entities').where('account_id', Number(accountID)).whereIn('billing_entity_id', entityIds).select('billing_entity_id') : []
       ]);
       if (new Set(owned.map(r => Number(r.customer_id))).size !== customerIds.length) {
-         return res.status(404).send({ status: 404, message: 'Selected customer was not found in this account.' });
+         return res.status(404).send({ status: 404, message: 'Selected client was not found in this account.' });
       }
       if (new Set(entities.map(r => Number(r.billing_entity_id))).size !== entityIds.length) {
          return res.status(404).send({ status: 404, message: 'Billing entity not found.' });
@@ -409,7 +412,7 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
       const { invoicesToCreate: requestedInvoices, invoiceCreationSettings = {} } = sanitizedData;
       const { isFinalized, isRoughDraft, isCsvOnly, globalInvoiceNote, allowSameDayRebill = false } = invoiceCreationSettings;
       const owned = await db('customers').where('account_id', accountID).whereIn('customer_id', requestedIDs).select('customer_id');
-      if (owned.length !== requestedIDs.length) throw ruleError('Selected customer was not found in this account.', 404);
+      if (owned.length !== requestedIDs.length) throw ruleError('Selected client was not found in this account.', 404);
       const billingDate = billingDateToday();
       const settings = req.body.invoiceConfiguration.invoiceCreationSettings || {};
       const period = workPeriod(settings.workThroughDate === undefined ? req.body.workThroughDate : settings.workThroughDate, billingDate);

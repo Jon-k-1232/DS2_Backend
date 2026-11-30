@@ -49,15 +49,15 @@ const badInput = message => Object.assign(new Error(message), { statusCode: 400 
  */
 function parseCheckRows(query) {
    const customers = asList(query.customerIds), entities = asList(query.entityIds);
-   if (customers == null || customers.trim() === '') throw badInput('customerIds is required.');
-   if (entities == null) throw badInput('entityIds is required (one entry per customerIds entry; leave an entry empty for no business).');
+   if (customers == null || customers.trim() === '') throw badInput('Client IDs are required.');
+   if (entities == null) throw badInput('entityIds is required (one entry per client ID; leave an entry empty for no business).');
    const c = customers.split(','), e = entities.split(',');
-   if (c.length !== e.length) throw badInput('customerIds and entityIds must have the same number of entries.');
+   if (c.length !== e.length) throw badInput('Client IDs and entityIds must have the same number of entries.');
    if (c.length > MAX_CHECK_ROWS) throw badInput(`At most ${MAX_CHECK_ROWS} rows per request.`);
    const rows = new Map();
    for (let i = 0; i < c.length; i++) {
       const customer = c[i].trim(), entity = e[i].trim();
-      if (!validId(customer)) throw badInput('customerIds must be positive integers.');
+      if (!validId(customer)) throw badInput('Client IDs must be positive integers.');
       if (entity !== '' && !validId(entity)) throw badInput('entityIds must be positive integers or empty.');
       const row = { customer_id: Number(customer), billing_entity_id: entity === '' ? null : Number(entity) };
       if (!rows.has(checksKey(row))) rows.set(checksKey(row), row);

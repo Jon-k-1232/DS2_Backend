@@ -253,7 +253,7 @@ const listConsolidatedTransactions = async (
 };
 
 const HELD_FIELD_LABELS = Object.freeze({
-   customer_id: 'Customer',
+   customer_id: 'Client',
    customer_job_id: 'Job',
    general_work_description_id: 'Work description',
    transaction_date: 'Date',
@@ -282,10 +282,10 @@ const applyHeldEntry = async (db, accountId, entryId, edits, editingUserId,
    // Every reference must belong to this account, and the job to the customer
    // (a job on another customer's ledger bills the work to the wrong client).
    const customer = await db('customers').where({ customer_id: edits.customer_id, account_id: accountId }).first();
-   if (!customer) throw _serviceError('INVALID_FIELD', `Customer #${edits.customer_id} was not found in this account.`, { field: 'customer_id' });
+   if (!customer) throw _serviceError('INVALID_FIELD', `Client #${edits.customer_id} was not found in this account.`, { field: 'customer_id' });
    const job = await db('customer_jobs').where({ customer_job_id: edits.customer_job_id, account_id: accountId }).first();
    if (!job || Number(job.customer_id) !== Number(edits.customer_id)) {
-      throw _serviceError('INVALID_FIELD', `Job #${edits.customer_job_id} does not belong to the chosen customer.`, { field: 'customer_job_id' });
+      throw _serviceError('INVALID_FIELD', `Job #${edits.customer_job_id} does not belong to the chosen client.`, { field: 'customer_job_id' });
    }
    // A valid FK does not establish tenant ownership — the work description
    // must belong to THIS account, not merely exist somewhere in the database

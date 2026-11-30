@@ -48,7 +48,7 @@ describe('scenario lifecycle S: state and finalization refusal boundaries (07-re
       const first = (await s.pay(c, 40, { selectedInvoiceID: inv.customer_invoice_id })).row; await s.check(c, { n: 160, b: 160 });
       const second = (await s.pay(c, 30, { selectedInvoiceID: inv.customer_invoice_id })).row; await s.check(c, { n: 130, b: 130 });
       const update = overrides => s.put('/payments/updatePayment/1/1', { payment: { paymentID: first.payment_id, unitCost: 40, ...overrides } });
-      for (const [changes, pattern] of [[{ unitCost: 50 }, /newer/i], [{ unitCost: 0 }, /amount/i], [{ customerID: pending.id }, /customer/i], [{ selectedInvoiceID: 99999 }, /invoice/i], [{ selectedRetainerID: hold.retainer_id }, /retainer/i], [{ selectedJobID: pj.customer_job_id }, /job/i]]) {
+      for (const [changes, pattern] of [[{ unitCost: 50 }, /newer/i], [{ unitCost: 0 }, /amount/i], [{ customerID: pending.id }, /client/i], [{ selectedInvoiceID: 99999 }, /invoice/i], [{ selectedRetainerID: hold.retainer_id }, /retainer/i], [{ selectedJobID: pj.customer_job_id }, /job/i]]) {
          await s.reject(() => update(changes), pattern, c, { n: 130, b: 130 });
       }
       await s.reject(() => s.del('/payments/deletePayment/1/1', { payment: { paymentID: first.payment_id } }), /newer/i, c, { n: 130, b: 130 });
@@ -91,7 +91,7 @@ describe('scenario lifecycle S: state and finalization refusal boundaries (07-re
    });
    it('S missing mailing contact and sequence exhaustion refuse safely', async () => {
       await s.db('customer_information').where({ customer_info_id: pending.info.customer_info_id }).update({ is_customer_mailing_address: false });
-      try { await s.reject(() => s.post('/invoices/createInvoice/1/1', s.configuration([pending], { isFinalized: true })), /mail|contact|customer/i); }
+      try { await s.reject(() => s.post('/invoices/createInvoice/1/1', s.configuration([pending], { isFinalized: true })), /mail|contact|client/i); }
       finally { await s.db('customer_information').where({ customer_info_id: pending.info.customer_info_id }).update({ is_customer_mailing_address: true }); }
       await s.check(pending, u);
       await require('./_sent-fixture').fixtureMaintenance(s.db,1,trx=>trx('customer_invoices').where({ customer_invoice_id: inv.customer_invoice_id }).update({ invoice_number: no(99999) }));

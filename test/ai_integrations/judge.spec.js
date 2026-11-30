@@ -19,7 +19,7 @@ describe('Bedrock judge', () => {
       } }, s3Client: { send: async () => {} } });
       try {
          for (const invoke of [bedrock.invokeBedrockClaude, bedrock.invokeBedrockModel]) {
-            const result = await invoke({ modelId: 'us.anthropic.claude-opus-5-5', messages: [], maxTokens: 400 });
+            const result = await invoke({ modelId: 'us.anthropic.claude-opus-5-5', messages: [], maxTokens: 400, knownNames: [] });
             expect(result.json).to.deep.equal({ ok: true });
             expect(result.text).to.equal('Answer {"ok":true} then {"next":false}');
          }
@@ -52,9 +52,26 @@ describe('Bedrock judge', () => {
          { status: 'truncated', text: JSON.stringify(agree) } : { status: 'ok', json: judge.unsure('Review') });
       expect(record).to.include({ model: 'fallback', verdict: 'unsure' });
    });
+   it('passes its known names to the invoker', async () => {
+      let sent;
+      await judge.review({ input: { history: [] }, models: ['primary'], knownNames: ['Priya Raman'],
+         redact: async value => ({ redacted: value }), bedrockInvoker: async request => {
+            sent = request.knownNames;
+            return { status: 'ok', json: agree };
+         } });
+      expect(sent).to.deep.equal(['Priya Raman']);
+   });
+   for (const status of ['pii_blocked', 'pii_unchecked']) {
+      it(`reports ${status} as unavailable without trying the fallback judge`, async () => {
+         let calls = 0;
+         const record = await review(async () => { calls++; return { status, json: null, text: '', cost: 0 }; });
+         expect(calls).to.equal(1);
+         expect(record).to.include({ verdict: 'unsure', error: status, model: 'primary', cost_usd: 0 });
+      });
+   }
    it('keeps same-family verdicts in shadow, excludes gpt-oss, defaults invalid modes to off', () => {
-      expect(judge.settings({ TIME_TRACKER_JUDGE: 'enforce', BEDROCK_MODEL_TIMETRACKER_JUDGE: 'us.anthropic.claude-opus-5-5',
-         BEDROCK_MODEL_TIMETRACKER_JUDGE_FALLBACK: 'openai.gpt-oss-120b' })).to.deep.equal({
+      expect(judge.settings({ TIME_TRACKER_JUDGE: 'enforce', AI_MODEL_JUDGE: 'us.anthropic.claude-opus-5-5',
+         AI_MODEL_JUDGE_FALLBACK: 'openai.gpt-oss-120b' })).to.deep.equal({
          mode: 'shadow', models: ['us.anthropic.claude-opus-5-5'] });
       expect(judge.settings({ TIME_TRACKER_JUDGE: 'typo' }).mode).to.equal('off');
    });

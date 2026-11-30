@@ -1,7 +1,6 @@
-const { invokeBedrockClaude, outputBudget } = require('./bedrock');
+const { invokeBedrockClaude } = require('./bedrock');
+const { taskSettings } = require('./modelConfig');
 
-const HAIKU_MODEL = process.env.BEDROCK_MODEL_TIMETRACKER_FAST || 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
-const SONNET_MODEL = process.env.BEDROCK_MODEL_TIMETRACKER || 'us.anthropic.claude-sonnet-4-5-20250929-v1:0';
 const ESCALATE_THRESHOLD = Number(process.env.CATEGORY_ESCALATION_THRESHOLD || 0.75);
 const MAX_REF_JOB_TYPES = Number(process.env.MAX_JOB_TYPES_IN_PROMPT || 150);
 
@@ -18,7 +17,7 @@ const SYSTEM_PROMPT = [
    'Rules:',
    '- Pick IDs ONLY from the provided reference arrays. NEVER invent an ID.',
    '- The notes describe what the employee actually did. The category_freetext is the human\'s loose self-tag and is often inaccurate.',
-   '  When the notes describe a concrete activity (e.g. "Meeting with Jim", "Conference with Eliza", "Handover"), prefer the description',
+   '  When the notes describe a concrete activity (e.g. "Meeting with the client", "Staff conference", "Handover"), prefer the description',
    '  that matches the notes over the description that matches the category_freetext. Treat synonyms ("meeting", "conference",',
    '  "handover", "call") as the same kind of work.',
    '- Two rows whose notes describe semantically equivalent work should receive the same suggested_general_work_description_id,',
@@ -125,61 +124,77 @@ const inferCategorization = async ({
    userId = null,
    timesheetEntryId = null,
    db = null,
+   knownNames,
    bedrockInvoker = invokeBedrockClaude
 }) => {
    const userPrompt = _buildUserPrompt({ redactedRow, refData, fewShots, customerPatterns });
    const messages = [{ role: 'user', content: [{ type: 'text', text: userPrompt }] }];
 
+   const first = taskSettings('category_first');
+   const escalation = taskSettings('category_escalation');
+   const singleModel = first.modelId === escalation.modelId;
    let totalCost = 0;
    let lastError = null;
    let modelUsed = null;
 
+   // A single-model run that got an unusable answer ends after the first call.
+   const invalidFirstAnswer = error => ({ suggestion: null, modelUsed: first.modelId, totalCost, escalated: false, error });
+
    try {
-      const haikuResult = await bedrockInvoker({
-         modelId: HAIKU_MODEL,
+      const firstResult = await bedrockInvoker({
+         ...first,
          system: SYSTEM_PROMPT,
          messages,
-         maxTokens: outputBudget(HAIKU_MODEL, 400),
          accountId,
          userId,
          timesheetEntryId,
          feature: 'category_haiku',
-         db
+         db,
+         knownNames
       });
-      totalCost += haikuResult.cost || 0;
-      modelUsed = HAIKU_MODEL;
-      const validated = _validateSuggestion(haikuResult.json, refData);
+      totalCost += firstResult.cost || 0;
+      modelUsed = first.modelId;
+      const validated = _validateSuggestion(firstResult.json, refData);
       if (validated && validated.category_confidence >= ESCALATE_THRESHOLD) {
          return { suggestion: validated, modelUsed, totalCost, escalated: false };
       }
+      if (singleModel) {
+         return validated
+            ? { suggestion: validated, modelUsed, totalCost, escalated: false }
+            : invalidFirstAnswer('sonnet_returned_invalid_suggestion');
+      }
    } catch (err) {
       lastError = err;
-      // Don't escalate to Sonnet on auth / permission errors — Sonnet will
-      // fail the same way and we'd waste an InvokeModel call. Same for
-      // ResourceNotFound (model not enabled). Throttling DOES escalate
-      // because Haiku-specific throttle quotas can run out independently.
+      // A second call cannot recover an authorization or validation failure,
+      // and the PII guard would refuse the same prompt again.
       const msg = String(err && err.message || '');
-      const fatal = /AccessDeniedException|UnrecognizedClientException|InvalidSignatureException|not authorized|AuthFailure|ResourceNotFoundException|ValidationException/i.test(msg);
+      const fatal = ['pii_blocked', 'pii_unchecked'].includes(err.status) ||
+         /AccessDeniedException|UnrecognizedClientException|InvalidSignatureException|not authorized|AuthFailure|ResourceNotFoundException|ValidationException/i.test(msg);
       if (fatal) {
-         return { suggestion: null, modelUsed: HAIKU_MODEL, totalCost, escalated: false, error: err.message };
+         return { suggestion: null, modelUsed: first.modelId, totalCost, escalated: false, error: err.message };
+      }
+      // The invoker throws on unparseable or truncated output. Those are invalid
+      // answers; throttling and other call failures still get the second call.
+      if (singleModel && ['malformed', 'truncated'].includes(err.status)) {
+         return invalidFirstAnswer(err.message);
       }
    }
 
    try {
-      const sonnetResult = await bedrockInvoker({
-         modelId: SONNET_MODEL,
+      const escalationResult = await bedrockInvoker({
+         ...escalation,
          system: SYSTEM_PROMPT,
          messages,
-         maxTokens: outputBudget(SONNET_MODEL, 400),
          accountId,
          userId,
          timesheetEntryId,
          feature: 'category_sonnet',
-         db
+         db,
+         knownNames
       });
-      totalCost += sonnetResult.cost || 0;
-      modelUsed = SONNET_MODEL;
-      const validated = _validateSuggestion(sonnetResult.json, refData);
+      totalCost += escalationResult.cost || 0;
+      modelUsed = escalation.modelId;
+      const validated = _validateSuggestion(escalationResult.json, refData);
       if (validated) {
          return { suggestion: validated, modelUsed, totalCost, escalated: true };
       }
@@ -202,7 +217,5 @@ module.exports = {
    SYSTEM_PROMPT,
    _buildUserPrompt,
    _validateSuggestion,
-   ESCALATE_THRESHOLD,
-   HAIKU_MODEL,
-   SONNET_MODEL
+   ESCALATE_THRESHOLD
 };

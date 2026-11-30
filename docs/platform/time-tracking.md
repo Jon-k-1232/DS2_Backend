@@ -296,7 +296,7 @@ Trello #48 and #49. These checks are not committed or deployed yet.
 **Description check** (`UPLOAD_DESCRIPTION_CHECK` = `off`, `warn` or `enforce`; default `off`). This is `src/timeTrackerValidation/checkDescriptions.js`.
 - **Basic checks first.** A note needs at least three meaningful words and must not just repeat the category.
 - **Then Bedrock.** The model judges whether each note clearly identifies one active work description.
-  - Models: Haiku 5.5, with Sonnet 5.5 as fallback; never gpt-oss. Override them with `BEDROCK_MODEL_DESCRIPTION_CHECK` and `BEDROCK_MODEL_DESCRIPTION_CHECK_FALLBACK`.
+  - The check uses the light model and its fallback. See [AI models](ai-models.md).
   - Notes and work-description labels are redacted with Comprehend first. If any redaction fails, no model call is made.
 - **Read-only.** It stores nothing except the AI call log row.
 - **When it runs.** After the duplicate pre-check, outside the save transaction, and only on the rows that will be saved.

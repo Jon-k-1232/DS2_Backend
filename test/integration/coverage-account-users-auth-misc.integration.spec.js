@@ -1308,7 +1308,7 @@ describe('integration: coverage — account / user / auth / notifications / heal
             recurringCustomer: { subscriptionFrequency: 'Monthly', billingCycle: 1, recurringAmount: 100, userID: ADMIN_ID }
          });
          expect(res.status).to.equal(422);
-         expect(res.body.message).to.equal('Customer not found in this account.');
+         expect(res.body.message).to.equal('Client not found in this account.');
          expect(await db('recurring_customers').where({ account_id: A }).orderBy('recurring_customer_id')).to.deep.equal(recurringBefore);
          expect(await db('customers').where({ account_id: A }).orderBy('customer_id')).to.deep.equal(customersBefore);
       });
@@ -1746,7 +1746,7 @@ describe('integration: coverage — account / user / auth / notifications / heal
          });
          expect(res.status).to.equal(200);
          expect(res.body.status).to.equal(500);
-         expect(res.body.message).to.equal('Customer not found for this account.');
+         expect(res.body.message).to.equal('Client not found for this account.');
          expect(res.body).not.to.have.property('customersList');
          expect(res.body).not.to.have.property('recurringCustomersList');
          expect(await db('customers').where({ account_id: A, customer_id: customerId }).first()).to.deep.equal(customerBefore);
@@ -1799,7 +1799,7 @@ describe('integration: coverage — account / user / auth / notifications / heal
          const res = await h.as('admin').delete(`/customer/deleteCustomer/999999999/${A}/${ADMIN_ID}`);
          expect(res.status).to.equal(200);
          expect(res.body.status).to.equal(404);
-         expect(res.body.message).to.equal('No matching customer record found.');
+         expect(res.body.message).to.equal('No matching client record found.');
       });
 
       it('refuses to delete a customer with a recurring-billing row (guard keyed by customer_id, not recurring_customer_id), then deletes once it is gone', async () => {

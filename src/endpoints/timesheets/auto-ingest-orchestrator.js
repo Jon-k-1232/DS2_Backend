@@ -5,7 +5,7 @@ const { matchCustomer, NEEDS_REVIEW_TIER } = require('../../ai_integrations/cust
 const { inferCategorization } = require('../../ai_integrations/categoryInference');
 const { loadCustomerHistoricalPatterns, loadWorkDescToBillableMap, pickJobFromHistory, pickBillableFromHistory } = require('../../ai_integrations/customerHistoricalPatterns');
 const { matchEmployee } = require('../../utils/employeeMatching');
-const { redactRowForAi, _knownNamesFromCatalogs } = require('../../utils/piiRedactor');
+const { redactRowForAi, _knownNamesFromCatalogs, PII_COLUMNS } = require('../../utils/piiRedactor');
 const { canonicalNameKey } = require('../../utils/fuzzyMatch');
 const { isNonWorkEntry } = require('../../timeTrackerValidation/nonWorkEntries');
 const transactions = require('../transactions/sharedTransactionFunctions');
@@ -893,7 +893,10 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
                accountId,
                userId,
                timesheetEntryId: entry.timesheet_entry_id,
-               db
+               db,
+               // The account's names plus this row's own, as the judge checks them.
+               knownNames: (catalogs.knownNames || _knownNamesFromCatalogs(catalogs.customers, catalogs.employees))
+                  .concat(PII_COLUMNS.map(k => entry[k]).filter(Boolean))
             });
             suggestion = inferred.suggestion;
             suggestionCost = inferred.totalCost || 0;

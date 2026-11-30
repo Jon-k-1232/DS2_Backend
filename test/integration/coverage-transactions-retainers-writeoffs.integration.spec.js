@@ -381,7 +381,7 @@ describe('integration: transactions / retainers / write-offs route coverage', fu
          const custB = await makeCustomer('txn-crossB');
          const jobB = await makeJob(custB);
          const res = await h.as('admin').post(routes.createTransaction()).send({ transaction: txnPayload(custA, jobB) });
-         expectEnvelopeRefused(res, /does not belong to this customer/, 'createTransaction cross-customer job');
+         expectEnvelopeRefused(res, /does not belong to this client/, 'createTransaction cross-customer job');
          expect(await latestTxnFor(custA.customerId)).to.equal(undefined);
       });
 
@@ -495,7 +495,7 @@ describe('integration: transactions / retainers / write-offs route coverage', fu
          const created = await latestTxnFor(custA.customerId);
 
          const res = await h.as('admin').put(routes.updateTransaction()).send({ transaction: fromStoredTxn(created, { customerJobID: jobB, selectedJobID: jobB }) });
-         expectEnvelopeRefused(res, /does not belong to this customer/, 'updateTransaction cross-customer job');
+         expectEnvelopeRefused(res, /does not belong to this client/, 'updateTransaction cross-customer job');
          expect((await txnRow(created.transaction_id)).customer_job_id).to.equal(jobA);
       });
 
@@ -930,7 +930,7 @@ describe('integration: transactions / retainers / write-offs route coverage', fu
 
       it('not-found: a nonexistent customer id is refused', async () => {
          const res = await h.as('admin').post(routes.createRetainer()).send({ retainer: retainerPayload({ customerId: 900199999 }) });
-         expectEnvelopeRefused(res, /Customer not found for this account/, 'createRetainer missing customer');
+         expectEnvelopeRefused(res, /Client not found for this account/, 'createRetainer missing customer');
       });
    });
 

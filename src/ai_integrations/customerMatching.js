@@ -1,5 +1,8 @@
 const { scoreCandidates, normalize, canonicalNameKey, sharedNameTokenCount, conflictingLegalForms, hasBusinessIndicator } = require('../utils/fuzzyMatch');
-const { invokeBedrockClaude, outputBudget } = require('./bedrock');
+// The tiebreak prompt names clients, so it only ever goes to the on-prem LLM.
+// Do not import a cloud invoker here.
+const { invokeLocalLlm } = require('./local/localLlm');
+const { taskSettings } = require('./modelConfig');
 
 const MATCH_THRESHOLD = Number(process.env.CUSTOMER_MATCH_THRESHOLD || 0.62);
 const LLM_SKIP_THRESHOLD = Number(process.env.CUSTOMER_LLM_SKIP_THRESHOLD || 0.90);
@@ -10,7 +13,6 @@ const MIN_AUTO_MARGIN = Number(process.env.CUSTOMER_MATCH_MIN_MARGIN || 0.08);
 // share one token at ~0.95 ("Wallace Illsley" vs "Donald Illsley", "Smith" vs
 // "Smith, Jane"), so a score on its own is not a safe auto-bill signal.
 const MIN_SHARED_NAME_TOKENS = Number(process.env.CUSTOMER_MATCH_MIN_SHARED_TOKENS || 2);
-const SONNET_MODEL = process.env.BEDROCK_MODEL_TIMETRACKER || 'us.anthropic.claude-sonnet-4-5-20250929-v1:0';
 
 // Returned when a name resolves to more than one plausible customer, or to a
 // candidate that doesn't clear the auto-match guard. customerId is ALWAYS null
@@ -129,10 +131,12 @@ const _buildLlmPrompt = ({ searchName, candidates }) => {
  *                  near-tied fuzzy leaders, and it shares >= 2 name tokens
  *   fuzzy_high     WRatio >= llmSkipThreshold AND beats the runner-up by
  *                  >= MIN_AUTO_MARGIN AND shares >= MIN_SHARED_NAME_TOKENS tokens
- *   llm_tiebreak   fuzzy top < llmSkipThreshold; Bedrock picked a candidate that
- *                  shares >= MIN_SHARED_NAME_TOKENS tokens with the search
+ *   llm_tiebreak   fuzzy top < llmSkipThreshold; the on-prem LLM picked a candidate
+ *                  that shares >= MIN_SHARED_NAME_TOKENS tokens with the search
  *   needs_review   anything ambiguous (duplicates, ties, single shared token,
- *                  LLM pick that fails the token rule) — customerId null => HELD
+ *                  LLM pick that fails the token rule) and any tiebreak without a
+ *                  usable pick (local_llm_unavailable, llm_no_match,
+ *                  llm_returned_unknown_id) — customerId null => HELD
  *
  * `reason` is always a fixed code. The LLM's free-text reason is intentionally
  * NOT returned: it routinely echoes customer names and the match result is
@@ -149,7 +153,7 @@ const matchCustomer = async ({
    userId = null,
    timesheetEntryId = null,
    db = null,
-   bedrockInvoker = invokeBedrockClaude,
+   localInvoker = invokeLocalLlm,
    matchThreshold = MATCH_THRESHOLD,
    llmSkipThreshold = LLM_SKIP_THRESHOLD,
    minMargin = MIN_AUTO_MARGIN,
@@ -263,65 +267,44 @@ const matchCustomer = async ({
    }
 
    const { system, user } = _buildLlmPrompt({ searchName: trimmed, candidates: fuzzyCandidates });
+   // There is deliberately no cloud fallback: without a usable answer from the
+   // on-prem model the row goes to a reviewer.
+   let result;
    try {
-      const result = await bedrockInvoker({
-         modelId: SONNET_MODEL,
+      result = await localInvoker({
+         ...taskSettings('customer_tiebreak'),
          system,
          messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
-         maxTokens: outputBudget(SONNET_MODEL, 200),
          accountId,
          userId,
          timesheetEntryId,
          feature: 'customer_match',
          db
       });
-      const json = result && result.json;
-      if (!json || json.match_id == null) {
-         return {
-            customerId: null,
-            displayName: null,
-            score: top.score,
-            tier: 'llm_no_match',
-            candidates: fuzzyCandidates,
-            reason: 'llm_returned_null'
-         };
-      }
-      if (reviewOnly.some(c => c.customer_id === json.match_id)) return review('customer_kind_conflict', fuzzyCandidates);
-      const picked = catalog.find(c => c.customer_id === json.match_id) ||
-         fuzzyCandidates.find(c => c.id === json.match_id);
-      if (!picked) {
-         return {
-            customerId: null,
-            displayName: null,
-            score: top.score,
-            tier: 'llm_invalid_id',
-            candidates: fuzzyCandidates,
-            reason: 'llm_returned_unknown_id'
-         };
-      }
-      const pickedId = picked.customer_id || picked.id;
-      const pickedLabel = picked.display_name || picked.label;
-      if (!_hasNameAgreement(trimmed, pickedLabel)) {
-         return review('llm_pick_insufficient_name_token_agreement', fuzzyCandidates);
-      }
-      return {
-         customerId: pickedId,
-         displayName: pickedLabel,
-         score: typeof json.match_confidence === 'number' ? json.match_confidence : top.score,
-         tier: 'llm_tiebreak',
-         candidates: fuzzyCandidates,
-         reason: 'llm_picked'
-      };
    } catch (err) {
-      return {
-         customerId: null,
-         displayName: null,
-         score: top.score,
-         tier: 'llm_error',
-         candidates: fuzzyCandidates,
-         reason: `bedrock_error: ${err.message}`
-      };
+      console.warn('[customer-match] Local LLM call failed:', err.name);
+      return review('local_llm_unavailable', fuzzyCandidates);
    }
+   if (!['ok', 'malformed'].includes(result?.status)) return review('local_llm_unavailable', fuzzyCandidates);
+   const json = result.status === 'ok' ? result.json : null;
+   if (!json || json.match_id == null) return review('llm_no_match', fuzzyCandidates);
+   if (reviewOnly.some(c => c.customer_id === json.match_id)) return review('customer_kind_conflict', fuzzyCandidates);
+   const picked = catalog.find(c => c.customer_id === json.match_id) ||
+      fuzzyCandidates.find(c => c.id === json.match_id);
+   if (!picked) return review('llm_returned_unknown_id', fuzzyCandidates);
+   const pickedId = picked.customer_id || picked.id;
+   const pickedLabel = picked.display_name || picked.label;
+   if (!_hasNameAgreement(trimmed, pickedLabel)) {
+      return review('llm_pick_insufficient_name_token_agreement', fuzzyCandidates);
+   }
+   return {
+      customerId: pickedId,
+      displayName: pickedLabel,
+      score: typeof json.match_confidence === 'number' ? json.match_confidence : top.score,
+      tier: 'llm_tiebreak',
+      candidates: fuzzyCandidates,
+      reason: 'llm_picked'
+   };
 };
 
 module.exports = {

@@ -94,7 +94,7 @@ async function flag(db,{accountId,actorId,body}) {
       await lockCustomerLedger(trx,accountId,first.customer_id);
       const row=await record(trx,accountId,body.kind,body.recordId);
       const canonical=body.canonicalId == null ? null : await record(trx,accountId,body.kind,body.canonicalId);
-      if(canonical && (canonical.customer_id!==row.customer_id || canonical.billing_entity_id!==row.billing_entity_id)) throw ruleError('Both records must belong to the same customer and business.',400);
+      if(canonical && (canonical.customer_id!==row.customer_id || canonical.billing_entity_id!==row.billing_entity_id)) throw ruleError('Both records must belong to the same client and business.',400);
       if(body.kind==='retainer' && (row.parent_retainer_id || canonical?.parent_retainer_id)) throw ruleError('Flag the original retainer receipt, not a balance snapshot.',400);
       await actionContext(trx,actorId,why);
       return {duplicate:await insertFlag(trx,{accountId,actorId,kind:body.kind,row,canonical,why})};
@@ -106,7 +106,7 @@ async function scan(db,{accountId,actorId,body}) {
       const q=trx('customers').where({account_id:accountId}).orderBy('customer_id');
       if(customerId) q.where({customer_id:customerId});
       const customers=await q;
-      if(customerId && !customers.length) throw ruleError('Customer not found.',404);
+      if(customerId && !customers.length) throw ruleError('Client not found.',404);
       await actionContext(trx,actorId,why);
       let created=0;
       for(const customer of customers) {
@@ -132,7 +132,7 @@ async function scan(db,{accountId,actorId,body}) {
 async function list(db,{accountId,query={}}) {
    if(query.status && !['open','all'].includes(query.status)) throw ruleError('Status must be open or all.',400);
    const customerId=query.customerId == null ? null : id(query.customerId);
-   if(customerId && !await db('customers').where({account_id:accountId,customer_id:customerId}).first()) throw ruleError('Customer not found.',404);
+   if(customerId && !await db('customers').where({account_id:accountId,customer_id:customerId}).first()) throw ruleError('Client not found.',404);
    const q=db('duplicate_flags').where({account_id:accountId}).orderBy('duplicate_id','desc');
    if(query.status!=='all') q.where({status:'open'});
    if(customerId) q.where({customer_id:customerId});

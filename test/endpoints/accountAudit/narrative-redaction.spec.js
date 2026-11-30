@@ -1,6 +1,46 @@
 'use strict';
 const assert = require('assert').strict;
-const { buildPrompt } = require('../../../src/endpoints/accountAudit/account-audit-narrative');
+const { buildPrompt, generateAuditNarrative } = require('../../../src/endpoints/accountAudit/account-audit-narrative');
+const bedrock = require('../../../src/ai_integrations/bedrock');
+
+// Real invoker, stubbed client and database. Names are invented.
+describe('account audit narrative PII check', () => {
+   let sends, rows;
+   const customer = { display_name: 'Raman, Priya', business_name: null, customer_name: 'Priya Raman', is_commercial_customer: false };
+   const db = table => table === 'ai_call_log'
+      ? { insert: row => ({ returning: async () => { rows.push(row); return [1]; } }) }
+      : { where: () => ({ first: async () => customer, select: async () => [{ display_name: 'Jordan Okafor' }] }) };
+   const run = (detail, handle = db) => generateAuditNarrative({
+      auditResult: { customer: { customer_id: 42 }, totals: {}, discrepancies: [{ detail }] }, accountId: 9, userId: 3, db: handle
+   });
+   beforeEach(() => {
+      sends = 0;
+      rows = [];
+      bedrock._setClientsForTest({ bedrockClient: { send: async () => {
+         sends++;
+         return { output: { message: { content: [{ text: '{"narrative":"Clean."}' }] } } };
+      } }, s3Client: { send: async () => {} } });
+   });
+   afterEach(() => bedrock._setClientsForTest());
+
+   it('sends a prompt without the customer or staff names', async () => {
+      assert.equal((await run('Invoice remaining differs')).narrative, 'Clean.');
+      assert.equal(sends, 1);
+   });
+
+   for (const detail of ['Priya called', 'Raman retainer', 'Priya Raman paid', 'Reviewed by Jordan Okafor']) {
+      it(`blocks "${detail}" once, without trying the fallback model`, async () => {
+         assert.equal(await run(detail), null);
+         assert.equal(sends, 0);
+         assert.deepEqual(rows.map(r => r.status), ['pii_blocked']);
+      });
+   }
+
+   it('skips the narrative when the names cannot be loaded', async () => {
+      assert.equal(await run('Invoice remaining differs', () => { throw new Error('db down'); }), null);
+      assert.equal(sends, 0);
+   });
+});
 
 // Owner rule: no client names reach any model, Bedrock included.
 describe('account audit narrative prompt redaction', () => {

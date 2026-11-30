@@ -208,16 +208,10 @@ variable "bedrock_region" {
   default     = "us-west-2"
 }
 
-variable "bedrock_model_timetracker" {
+variable "local_llm_url" {
   type        = string
-  description = "Bedrock model ID used for the precise/escalation tier of category inference and customer-name tiebreak"
-  default     = "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
-}
-
-variable "bedrock_model_timetracker_fast" {
-  type        = string
-  description = "Bedrock model ID used for the fast/cheap first-pass tier of category inference"
-  default     = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+  description = "Base URL of the office on-prem LLM gateway, reached from the VPC over the site-to-site VPN. Its bearer token is the ds2-prod-local-llm-token secret."
+  default     = "https://llm.hermes.bearabyte.com"
 }
 
 variable "llm_log_bucket" {
@@ -240,6 +234,16 @@ variable "time_tracker_ai_test_account_ids" {
   type        = string
   description = "Comma-separated list of account_ids allowed to run the AI pipeline when feature flag is 'test'"
   default     = ""
+}
+
+variable "time_tracker_judge" {
+  type        = string
+  description = "The cross-lab judge reviews every AI tracker proposal. Shadow records verdicts only. Enforce holds disagreements for human review."
+  default     = "shadow"
+  validation {
+    condition     = contains(["off", "shadow", "enforce"], var.time_tracker_judge)
+    error_message = "time_tracker_judge must be one of: off, shadow, enforce"
+  }
 }
 
 variable "auto_insert_confidence_threshold" {

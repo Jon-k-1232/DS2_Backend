@@ -222,7 +222,7 @@ billingReviewRouter.route('/pre-invoice/:accountID/:userID').get(
       const accountId = Number(req.params.accountID);
       const { customerId, start, end } = req.query;
       if (!customerId || !start || !end) {
-         return res.status(400).json({ message: 'customerId, start, end query params are all required' });
+         return res.status(400).json({ message: 'Client ID, start, end query params are all required' });
       }
       if (!calendarDate(start) || !calendarDate(end) || start > end) {
          return res.status(400).json({ message: 'start and end must be valid YYYY-MM-DD dates in chronological order.' });

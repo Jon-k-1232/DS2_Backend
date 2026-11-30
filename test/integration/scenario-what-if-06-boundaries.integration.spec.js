@@ -14,7 +14,7 @@ describe('what-if V/L: validation boundaries and user-history failures', functio
          const r = await s.reject(() => s.post(url, { [key]: input }), /object/i, null, null, 400); expect(r.status).to.equal(400);
       });
       for (const customerID of [undefined, null, '', true, false, [], [1], {}, 'bogus', 0, -1, 1.5, '9007199254740992']) it(`V07 ${name} refuses malformed customerID ${JSON.stringify(customerID)}`, async () => {
-         const r = await s.reject(() => s.post(url, { [key]: { ...base(), customerID } }), /customer.*ID|customer.*selected/i, null, null, 400); expect(r.status).to.equal(400);
+         const r = await s.reject(() => s.post(url, { [key]: { ...base(), customerID } }), /client.*ID|client.*selected/i, null, null, 400); expect(r.status).to.equal(400);
       });
    }
    for (const date of ['2000-02-29', '2024-02-29T23:59:59.999Z', '2025-12-31T23:59:59-07:00']) it(`V05 real calendar value ${date} is accepted`, async () => {

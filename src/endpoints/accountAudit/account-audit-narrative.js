@@ -1,15 +1,9 @@
 // Optional Bedrock-generated executive summary for an audit run.
 // Returns null (and logs) on any failure — the audit itself is not blocked.
-const { invokeBedrockClaude, outputBudget } = require('../../ai_integrations/bedrock');
-
-const DEFAULT_MODEL =
-   process.env.BEDROCK_MODEL_AUDIT ||
-   process.env.BEDROCK_MODEL_TIMETRACKER_FAST ||
-   'us.anthropic.claude-haiku-4-5-20251001-v1:0';
-
-const FALLBACK_MODEL =
-   process.env.BEDROCK_MODEL_TIMETRACKER ||
-   'us.anthropic.claude-sonnet-4-5-20250929-v1:0';
+const { invokeBedrockClaude } = require('../../ai_integrations/bedrock');
+const { taskSettings, settingsForModel } = require('../../ai_integrations/modelConfig');
+const { _knownNamesFromCatalogs } = require('../../utils/piiRedactor');
+const { hasBusinessIndicator } = require('../../utils/fuzzyMatch');
 
 // Trim the audit payload before sending — full ledgers can be hundreds of
 // rows. The narrative only needs totals, breakdown summaries, and the
@@ -64,7 +58,32 @@ Return STRICT JSON only, no prose outside the object. Schema:
 
 Use $ formatting with two decimals. Do not include any other keys.`;
 
+// The names the Bedrock PII guard must not find in the prompt: this customer's
+// and the account's staff. Customers have no first/last name columns, so an
+// individual's are taken from the full name.
+const loadKnownNames = async (db, accountId, customerId) => {
+   const [customer, employees] = await Promise.all([
+      db('customers').where({ account_id: accountId, customer_id: customerId })
+         .first('display_name', 'business_name', 'customer_name', 'is_commercial_customer'),
+      db('users').where({ account_id: accountId }).select('display_name')
+   ]);
+   const individual = customer?.is_commercial_customer === false &&
+      ![customer.display_name, customer.customer_name].some(hasBusinessIndicator);
+   const parts = individual ? [customer.display_name, customer.customer_name]
+      .flatMap(name => String(name || '').split(/[\s,&]+/))
+      .filter(part => !['and', 'the'].includes(part.toLowerCase()))
+      .map(part => ({ last_name: part })) : [];
+   return _knownNamesFromCatalogs([customer, ...parts], employees);
+};
+
 const generateAuditNarrative = async ({ auditResult, accountId, userId, db }) => {
+   let knownNames;
+   try {
+      knownNames = await loadKnownNames(db, accountId, auditResult.customer?.customer_id);
+   } catch (err) {
+      console.warn(`[audit-narrative] skipped, names could not be loaded for the PII check: ${err.message}`);
+      return null;
+   }
    const payload = buildPrompt(auditResult);
    const messages = [
       {
@@ -75,29 +94,28 @@ const generateAuditNarrative = async ({ auditResult, accountId, userId, db }) =>
       }
    ];
 
-   const attempt = async modelId => {
-      const out = await invokeBedrockClaude({
-         modelId,
-         system: SYSTEM,
-         messages,
-         maxTokens: outputBudget(modelId, 900),
-         temperature: 0.1,
-         accountId,
-         userId,
-         feature: 'account_audit_narrative',
-         db
-      });
-      return out;
-   };
+   const primary = taskSettings('audit_narrative');
+   const attempt = settings => invokeBedrockClaude({
+      ...settings,
+      system: SYSTEM,
+      messages,
+      accountId,
+      userId,
+      feature: 'account_audit_narrative',
+      db,
+      knownNames
+   });
 
    try {
-      const out = await attempt(DEFAULT_MODEL);
-      return shapeResponse(out, DEFAULT_MODEL);
+      const out = await attempt(primary);
+      return shapeResponse(out, primary.modelId);
    } catch (firstErr) {
-      console.warn(`[audit-narrative] primary model failed (${DEFAULT_MODEL}): ${firstErr.message}. Trying fallback.`);
+      // The fallback would get the same prompt, so a PII refusal is final.
+      if (['pii_blocked', 'pii_unchecked'].includes(firstErr.status)) return null;
+      console.warn(`[audit-narrative] primary model failed (${primary.modelId}): ${firstErr.message}. Trying fallback.`);
       try {
-         const out = await attempt(FALLBACK_MODEL);
-         return shapeResponse(out, FALLBACK_MODEL);
+         const out = await attempt(settingsForModel('audit_narrative', primary.fallbackModelId));
+         return shapeResponse(out, primary.fallbackModelId);
       } catch (secondErr) {
          console.warn(`[audit-narrative] fallback model also failed: ${secondErr.message}`);
          return null;

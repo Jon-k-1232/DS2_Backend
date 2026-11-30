@@ -2,11 +2,12 @@
 // One batch per evidence table, within the caller's pricing snapshot. No cache,
 // changed statement gates, or mutation/finalize fingerprint shortcuts.
 const {day}=require('../../payments/receipt-values');
-async function read(db,scope,markers,billingDate){
+async function read(db,scope,markers,billingDate,{gridOnly=false}={}){
  const {accountId,entityId,customerIds}=scope;
+ const customerCreditLots=await require('../../payments/receipt-ledger').creditLotsMany(db,scope,{asOf:billingDate});
+ if(gridOnly)return {customerCreditLots};
  const customerCorrections=Object.fromEntries(customerIds.map(id=>[id,[]]));
  const customerReceipts=Object.fromEntries(customerIds.map(id=>[id,[]]));
- const customerCreditLots=await require('../../payments/receipt-ledger').creditLotsMany(db,scope,{asOf:billingDate});
  for(const [table,key,label,sign] of [['credit_memos','memo_id','Credit memo',-1],['credit_memo_reversals','reversal_id','Credit memo reversal',1],['invoice_voids','void_id','Invoice void',-1],['client_refunds','refund_id','Money returned',1]]){
   const rows=await db(`${table} as c`).where({'c.account_id':accountId,'c.billing_entity_id':entityId}).whereIn('c.customer_id',customerIds)
    .whereNotExists(db('invoice_statement_members as m').select(db.raw('1')).where({'m.account_id':accountId,'m.table_name':table}).whereRaw(`m.record_id=c.${key}`));

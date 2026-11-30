@@ -269,7 +269,7 @@ analyticsRouter.route('/rateAgreement/:accountID/:userID').post(express.json(), 
           !Number.isInteger(numericYear) || numericYear < 2000 || numericYear > 2100 ||
           !Number.isFinite(numericRate) || numericRate <= 0 || numericRate > 99999999.99 ||
           Math.abs(Math.round(numericRate * 100) / 100 - numericRate) > 1e-9) {
-         throw new Error('A customer, a year, and a positive agreed rate are required.');
+         throw new Error('A client, a year, and a positive agreed rate are required.');
       }
       const agreement = await analyticsService.upsertRateAgreement(db, accountID, {
          customerId: numericCustomer,

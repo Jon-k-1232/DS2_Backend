@@ -75,7 +75,7 @@ describe('sharedTransactionFunctions.assertJobBelongsToCustomer', () => {
          caught = e;
       }
       expect(caught).to.be.an('error');
-      expect(caught.message).to.match(/does not belong to this customer/);
+      expect(caught.message).to.match(/does not belong to this client/);
    });
 
    it('throws a clear error when the job does not exist', async () => {
@@ -575,7 +575,7 @@ describe('sharedTransactionFunctions.addNewTransaction', () => {
          caught = e;
       }
       expect(caught).to.be.an('error');
-      expect(caught.message).to.match(/does not belong to this customer/);
+      expect(caught.message).to.match(/does not belong to this client/);
       expect(db._store).to.deep.equal(before);
    });
 
@@ -583,7 +583,7 @@ describe('sharedTransactionFunctions.addNewTransaction', () => {
       const db = fixture({ customers: [{ customer_id: 100, account_id: 2 }] });
       const before = snapshotStore(db);
       const err = await rejection(shared.addNewTransaction(db, baseTransactionPayload()));
-      expect(err && err.message).to.match(/Customer not found for this account/);
+      expect(err && err.message).to.match(/Client not found for this account/);
       expect(db._store).to.deep.equal(before);
    });
 
@@ -668,7 +668,7 @@ describe('sharedTransactionFunctions.addNewTransaction', () => {
 
       for (const selectedRetainerID of [20, 21]) {
          const err = await rejection(shared.addNewTransaction(db, baseTransactionPayload({ selectedRetainerID })));
-         expect(err && err.message).to.match(/belongs to a different customer/);
+         expect(err && err.message).to.match(/belongs to a different client/);
       }
       expect(db._store).to.deep.equal(before);
    });
@@ -980,7 +980,7 @@ describe('sharedTransactionFunctions.updateTransactionCore / deleteTransactionCo
       const entry = await create(db, { isTransactionBillable: false });
       const before = snapshotStore(db);
       const err = await rejection(update(db, entry, { isTransactionBillable: true, selectedRetainerID: 20 }));
-      expect(err && err.message).to.match(/belongs to a different customer/);
+      expect(err && err.message).to.match(/belongs to a different client/);
       expect(db._store).to.deep.equal(before);
    });
 
@@ -1003,9 +1003,9 @@ describe('sharedTransactionFunctions.updateTransactionCore / deleteTransactionCo
       const stored = txnRow(db, 77);
       const before = snapshotStore(db);
 
-      expect((await rejection(update(db, stored, { totalTransaction: 90, unitCost: 90 }))).message).to.match(/belongs to a different customer/);
-      expect((await rejection(update(db, stored, { isTransactionBillable: false }))).message).to.match(/belongs to a different customer/);
-      expect((await rejection(remove(db, stored))).message).to.match(/belongs to a different customer/);
+      expect((await rejection(update(db, stored, { totalTransaction: 90, unitCost: 90 }))).message).to.match(/belongs to a different client/);
+      expect((await rejection(update(db, stored, { isTransactionBillable: false }))).message).to.match(/belongs to a different client/);
+      expect((await rejection(remove(db, stored))).message).to.match(/belongs to a different client/);
       expect(db._store).to.deep.equal(before);
    });
 
@@ -1039,8 +1039,8 @@ describe('sharedTransactionFunctions.updateTransactionCore / deleteTransactionCo
       const entry = await create(db);
       expect((await rejection(update(db, { ...entry, transaction_id: 999 }))).message).to.match(/Transaction was not found/);
       expect((await rejection(remove(db, { ...entry, transaction_id: 999 }))).message).to.match(/Transaction was not found/);
-      expect((await rejection(update(db, entry, { customerID: 200 }))).message).to.match(/different customer is not supported/);
-      expect((await rejection(update(db, entry, { customerJobID: 601 }))).message).to.match(/does not belong to this customer/);
+      expect((await rejection(update(db, entry, { customerID: 200 }))).message).to.match(/different client is not supported/);
+      expect((await rejection(update(db, entry, { customerJobID: 601 }))).message).to.match(/does not belong to this client/);
       expect((await rejection(update(db, entry, { transactionType: 'bogus' }))).message).to.match(/Invalid transaction_type/);
 
       txnRow(db, entry.transaction_id).customer_invoice_id = 7000;

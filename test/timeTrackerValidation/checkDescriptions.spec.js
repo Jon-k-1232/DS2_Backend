@@ -35,7 +35,7 @@ function harness(entries, options = {}) {
 }
 
 describe('upload description feedback', () => {
-   const primaryKey = 'BEDROCK_MODEL_DESCRIPTION_CHECK';
+   const primaryKey = 'AI_MODEL_LIGHT';
    let previousPrimary;
    before(() => {
       previousPrimary = process.env[primaryKey];
@@ -78,6 +78,7 @@ describe('upload description feedback', () => {
       expect(payloads[0].workDescriptions).to.deep.equal(['Payroll for [REDACTED_NAME]']);
       expect(JSON.stringify(payloads)).not.to.include('Sample');
       expect(h.calls[0]).to.include({ db: h.db, accountId: 42 });
+      for (const call of h.calls) expect(call.knownNames).to.include.members(['Sample', 'Surname']);
       expect(h.calls.map(c => c.maxTokens)).to.deep.equal([12300, 1680]);
    });
 
@@ -102,7 +103,7 @@ describe('upload description feedback', () => {
    }
 
    it('uses the configured fallback after a thrown transport error, and retries its first malformed response', async () => {
-      const key = 'BEDROCK_MODEL_DESCRIPTION_CHECK_FALLBACK';
+      const key = 'AI_MODEL_LIGHT_FALLBACK';
       const previous = process.env[key];
       process.env[key] = 'us.anthropic.claude-sonnet-4-5-20250929-v1:0';
       try {
@@ -141,6 +142,12 @@ describe('upload description feedback', () => {
       expect(result).not.to.have.property('errors');
       expect(result.warnings).to.deep.equal(outage);
       expect(result.lineFeedback.map(f => f.row)).to.deep.equal([6]);
+   });
+
+   it('does not try the fallback after a PII refusal', async () => {
+      const h = harness([pending(6)], { invoke: () => ({ status: 'pii_blocked' }) });
+      expect((await h.run()).warnings).to.deep.equal(outage);
+      expect(h.calls).to.have.length(1);
    });
 
    for (const fail of [() => { throw new Error('redaction failed'); }, () => ({ usedComprehend: false, redacted: 'unsafe' })]) {

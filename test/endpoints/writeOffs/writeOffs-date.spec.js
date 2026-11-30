@@ -58,6 +58,12 @@ describe('write-off billing date', () => {
          expect(db._store.customer_writeoffs[0].writeoff_amount).to.equal(-5);
          expect(db._store.customer_invoices || []).to.be.empty;
       });
+      it(`${method} refuses a malformed client invoice ID before any ledger writes`, async () => {
+         const res = await submit({ selectedDate: today, customerInvoiceID: 'oops' }).expect(400);
+         expect(res.body).to.deep.equal({ status: 400, message: 'Client invoice ID must be a positive integer or an empty selection.' });
+         expect(insertCalls).to.equal(0);
+         expect(db._store.customer_writeoffs).to.have.length(1);
+      });
       for (const when of ['today', 'yesterday']) {
          it(`${method} accepts ${when}`, async () => {
             const selectedDate = when === 'today' ? today : dayjs(today).subtract(1, 'day').format('YYYY-MM-DD');

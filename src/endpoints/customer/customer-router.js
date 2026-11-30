@@ -34,9 +34,9 @@ customerRouter.get('/lookup/:accountID/:userID',requireManagerOrAdmin,async(req,
    try {
       const options=require('../../utils/lookupParams').lookupParams(req.query);
       const customerId=req.query.customerId;
-      if(customerId && (typeof customerId!=='string' || !/^[1-9]\d*$/.test(customerId) || Number(customerId)>2147483647))throw require('../payments/ledger-helpers').ruleError('Invalid customer.',400);
+      if(customerId && (typeof customerId!=='string' || !/^[1-9]\d*$/.test(customerId) || Number(customerId)>2147483647))throw require('../payments/ledger-helpers').ruleError('Invalid client.',400);
       const customers=await customerService.searchCustomers(req.app.get('db'),req.params.accountID,{...options,customerId});
-      if(customerId && !customers.length)return res.status(404).send({status:404,message:'Customer not found.'});
+      if(customerId && !customers.length)return res.status(404).send({status:404,message:'Client not found.'});
       res.send({status:200,customers});
    }catch(e){const status=e.statusCode||500;res.status(status).send({status,message:status===500?'Unable to find clients. Try again.':e.message});}
 });
@@ -45,7 +45,7 @@ customerRouter.get('/lookup/:accountID/:userID',requireManagerOrAdmin,async(req,
 customerRouter
    .route('/createCustomer/:accountID/:userID')
    .all(requireManagerOrAdmin)
-   .post(jsonParser, requireObjectBody('customer'), async (req, res) => {
+   .post(jsonParser, requireObjectBody('customer', 'Client must be a non-empty object.'),async (req, res) => {
    const db = req.app.get('db');
    // Trust account_id / created_by_user_id from the authenticated request —
    // the URL account (already guard-verified by enforceAccountId against
@@ -65,7 +65,7 @@ customerRouter
 
       // Check for duplicate customer
       const duplicateCustomerDisplay = await db('customers').where({account_id:trustedAccountId,display_name:customerTableFields.display_name,is_customer_active:true}).first();
-      if (duplicateCustomerDisplay) throw ruleError('Customer already exists with that name.', 409);
+      if (duplicateCustomerDisplay) throw ruleError('Client already exists with that name.', 409);
 
       // customers + customer_information (+ recurring_customers, when the new
       // customer is flagged recurring) are inserted atomically. Previously
@@ -77,7 +77,7 @@ customerRouter
       const createdCustomer = await db.transaction(async trx => {
          // Post new customer
          const customerData = await customerService.createCustomer(trx, customerTableFields);
-         if (!Object.keys(customerData).length) throw ruleError('Error Inserting Customer Into Customer Table.', 500);
+         if (!Object.keys(customerData).length) throw ruleError('Error Inserting Client Into Client Table.', 500);
 
          // Need the customer number to post to customer_information table, then merge customer to sanitizedData, then insert
          const { customer_id } = customerData;
@@ -88,7 +88,7 @@ customerRouter
 
          // Post new customer information
          const customerInfo = await customerService.createCustomerInformation(trx, customerInfoTableFields);
-         if (!Object.keys(customerInfo).length) throw ruleError('Error Inserting Customer Into Customer Information Table.', 500);
+         if (!Object.keys(customerInfo).length) throw ruleError('Error Inserting Client Into Client Information Table.', 500);
 
          // Check for recurring customer
          if (customerTableFields.is_recurring) {
@@ -96,7 +96,7 @@ customerRouter
             recurringCustomerTableFields.account_id = trustedAccountId;
             recurringCustomerTableFields.created_by_user_id = trustedUserId;
             const recurringCustomer = await recurringCustomerService.createRecurringCustomer(trx, recurringCustomerTableFields);
-            if (!Object.keys(recurringCustomer).length) throw ruleError('Error Inserting Customer Into Recurring Customer Table.', 500);
+            if (!Object.keys(recurringCustomer).length) throw ruleError('Error Inserting Client Into Recurring Client Table.', 500);
          }
          return customerData;
       });
@@ -108,7 +108,7 @@ customerRouter
    } catch (err) {
       console.log(err);
       res.send({
-         message: err.isLedgerRule ? err.message : 'An error occurred while creating the customer.',
+         message: err.isLedgerRule ? err.message : 'An error occurred while creating the client.',
          status: 500
       });
    }
@@ -127,9 +127,9 @@ customerRouter
    // route remains available for its actual history/tree views.
    if(req.query.section != null){
       if(!['invoices','payments','retainers'].includes(req.query.section) || !/^[1-9]\d*$/.test(customerID) || Number(customerID)>2147483647)
-         return res.status(400).send({status:400,message:'Invalid customer profile section or customer.'});
+         return res.status(400).send({status:400,message:'Invalid client profile section or client.'});
       if(!await db('customers').where({account_id:Number(accountID),customer_id:Number(customerID)}).first())
-         return res.status(404).send({status:404,message:'Customer not found.'});
+         return res.status(404).send({status:404,message:'Client not found.'});
       if(req.query.section==='payments')return res.send({status:200,customerPaymentData:{customerPayments:await paymentsService.getActivePaymentsForCustomer(db,accountID,customerID)}});
       if(req.query.section==='retainers')return res.send({status:200,customerRetainerData:{customerRetainers:await retainerService.getCustomerRetainersByID(db,accountID,customerID)}});
       const customerInvoices=await invoiceService.getCustomerInvoiceByID(db,accountID,customerID);
@@ -146,7 +146,7 @@ customerRouter
    ]);
 
    if (!customerContactData) {
-      return res.status(404).send({ message: 'Customer not found.', status: 404 });
+      return res.status(404).send({ message: 'Client not found.', status: 404 });
    }
 
    const customerData = {
@@ -206,7 +206,7 @@ customerRouter
       // an unhandled rejection and kills the process on Node 20.
       console.log(err);
       res.send({
-         message: err.message || 'An error occurred while retrieving the customer profile.',
+         message: err.message || 'An error occurred while retrieving the client profile.',
          status: 500
       });
    }
@@ -263,17 +263,17 @@ customerRouter
 
       await db.transaction(async trx => {
          await lockCustomerLedger(trx, trustedAccountId, customerID);
-         await requireAccountRow(trx, 'customers', 'customer_id', customerID, trustedAccountId, 'Customer');
+         await requireAccountRow(trx, 'customers', 'customer_id', customerID, trustedAccountId, 'Client');
          if (Number(sanitizedUpdatedCustomer.recurringCustomerID) > 0) {
-            const recurring = await requireAccountRow(trx, 'recurring_customers', 'recurring_customer_id', sanitizedUpdatedCustomer.recurringCustomerID, trustedAccountId, 'Recurring customer');
-            if (Number(recurring.customer_id) !== Number(customerID)) throw new Error('Recurring row does not belong to this customer.');
+            const recurring = await requireAccountRow(trx, 'recurring_customers', 'recurring_customer_id', sanitizedUpdatedCustomer.recurringCustomerID, trustedAccountId, 'Recurring client');
+            if (Number(recurring.customer_id) !== Number(customerID)) throw new Error('Recurring row does not belong to this client.');
          }
    
          // Post new customer information
          const updatedCustomer = await customerService.updateCustomer(trx, customerTableFields);
-         if (!updatedCustomer) throw new Error('Customer was not found.');
+         if (!updatedCustomer) throw new Error('Client was not found.');
          const updatedContact = await customerService.updateCustomerInformation(trx, customerInfoTableFields);
-         if (updatedContact !== 1) throw new Error('Customer contact was not found in this account.');
+         if (updatedContact !== 1) throw new Error('Client contact was not found in this account.');
    
          // Condition: Adding customer to recurring
          if (sanitizedUpdatedCustomer.isCustomerRecurring && !sanitizedUpdatedCustomer.recurringCustomerID) {
@@ -297,7 +297,7 @@ customerRouter
    } catch (err) {
       console.log(err);
       res.send({
-         message: err.message || 'An error occurred while updating the customer.',
+         message: err.message || 'An error occurred while updating the client.',
          status: 500
       });
    }
@@ -314,7 +314,7 @@ customerRouter
       try {
          const customerId = Number(customerID);
          if (!Number.isInteger(customerId) || customerId <= 0) {
-            return res.send({ message: 'No matching customer record found.', status: 404 });
+            return res.send({ message: 'No matching client record found.', status: 404 });
          }
          const deleted = await db.transaction(async trx => {
             const existing = await trx('customers').select('customer_id')
@@ -330,14 +330,14 @@ customerRouter
                'customer_invoices', 'customer_payments', 'customer_writeoffs',
                'customer_transactions', 'recurring_customers', 'customer_quotes']) {
                if (await trx(table).where({ account_id: Number(accountID), customer_id: customerId }).first()) {
-                  throw new Error('Cannot delete customer with associated jobs, retainers, invoices, payments, write-offs, transactions, recurring customers, or quotes. Please disable customer instead.');
+                  throw new Error('Cannot delete client with associated jobs, retainers, invoices, payments, write-offs, transactions, recurring clients, or quotes. Please disable client instead.');
                }
             }
             await trx('customer_information').where({ account_id: Number(accountID), customer_id: customerId }).del();
             await customerService.deleteCustomer(trx, customerId, accountID);
             return true;
          });
-         if (!deleted) return res.send({ message: 'No matching customer record found.', status: 404 });
+         if (!deleted) return res.send({ message: 'No matching client record found.', status: 404 });
 
          return committedResponse(res,'Successfully deleted customer.',async()=>({
             ...await require('../../utils/listPayload').firstPage(db,accountID,'customers'),changed:{deletedCustomers:[customerId]}
@@ -345,7 +345,7 @@ customerRouter
       } catch (err) {
          console.log(err);
          res.send({
-            message: err.message || 'An error occurred while deleting the Customer.',
+            message: err.message || 'An error occurred while deleting the Client.',
             status: 500
          });
       }
@@ -394,7 +394,7 @@ customerRouter
       const isPaginationError = error.message && error.message.includes('Invalid pagination');
       const statusCode = isPaginationError ? 400 : 500;
       res.status(statusCode).send({
-         message: error.message || 'An error occurred while retrieving customers.',
+         message: error.message || 'An error occurred while retrieving clients.',
          status: statusCode
       });
    }

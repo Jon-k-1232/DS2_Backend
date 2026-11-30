@@ -1,6 +1,24 @@
-const { TokenBucket } = require('../../../src/ai_integrations/bedrock/rateLimiter');
+const { TokenBucket, acquireSlot, _resetForTest } = require('../../../src/ai_integrations/bedrock/rateLimiter');
 
 describe('Bedrock rate limiter (TokenBucket)', () => {
+   it('shares a bucket per ID and gives each judge its own catalog RPM', async () => {
+      const { ROLES, rpmFor } = require('../../../src/ai_integrations/modelConfig');
+      const seen = [];
+      const original = TokenBucket.prototype.acquire;
+      try {
+         _resetForTest();
+         TokenBucket.prototype.acquire = function () { seen.push(this); };
+         for (const id of [ROLES.judge, ROLES.judge, ROLES.judgeFallback]) await acquireSlot(id);
+         expect(seen[0]).to.equal(seen[1]);
+         expect(seen[0]).not.to.equal(seen[2]);
+         expect(seen[0].ratePerSecond).to.equal(rpmFor(ROLES.judge) / 60);
+         expect(seen[2].ratePerSecond).to.equal(rpmFor(ROLES.judgeFallback) / 60);
+      } finally {
+         TokenBucket.prototype.acquire = original;
+         _resetForTest();
+      }
+   });
+
    it('lets through bursts up to capacity without delay', async () => {
       const b = new TokenBucket({ ratePerSecond: 10, burst: 5 });
       const t = Date.now();

@@ -34,8 +34,6 @@ const config = {
    S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID,
    S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY,
    BEDROCK_REGION: process.env.BEDROCK_REGION || 'us-west-2',
-   BEDROCK_MODEL_TIMETRACKER: process.env.BEDROCK_MODEL_TIMETRACKER || 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
-   BEDROCK_MODEL_TIMETRACKER_FAST: process.env.BEDROCK_MODEL_TIMETRACKER_FAST || 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
    LLM_LOG_BUCKET: process.env.LLM_LOG_BUCKET || '',
    TIME_TRACKER_AI_FEATURE_FLAG: process.env.TIME_TRACKER_AI_FEATURE_FLAG || 'off',
    TIME_TRACKER_AI_TEST_ACCOUNT_IDS: process.env.TIME_TRACKER_AI_TEST_ACCOUNT_IDS || '',

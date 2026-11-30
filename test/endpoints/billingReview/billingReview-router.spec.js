@@ -92,7 +92,7 @@ describe('billingReview-router', () => {
                for (const value of ['abc', '0', '-1', '2.5', '2147483648', ['1', '2']]) {
                   const res = await get(route, { ...required, [key]: value });
                   expect(res.status).to.equal(400);
-                  expect(res.body).to.deep.equal({ message: `Invalid ${key}.` });
+                  expect(res.body).to.deep.equal({ message: key === 'customerId' ? 'Invalid client ID.' : `Invalid ${key}.` });
                }
                expect(calls).to.be.empty;
             });

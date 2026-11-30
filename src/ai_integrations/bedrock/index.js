@@ -2,10 +2,12 @@ const metrics = require('../../utils/metrics');
 const crypto = require('crypto');
 const { BedrockRuntimeClient, InvokeModelCommand, ConverseCommand } = require('@aws-sdk/client-bedrock-runtime');
 const { S3Client } = require('@aws-sdk/client-s3');
+const { taskSettings, settingsForModel, takesTemperature, outputBudget, modelTemperature, providerFor } = require('../modelConfig');
 const { estimateCost } = require('./cost');
 const { writeS3Log, writeDbLog } = require('./audit');
 const { acquireSlot } = require('./rateLimiter');
 const { _stringFallbackRedact } = require('../../utils/comprehend');
+const { findKnownNames } = require('../../utils/piiGuard');
 
 const REGION = process.env.BEDROCK_REGION || 'us-west-2';
 const LLM_LOG_BUCKET = process.env.LLM_LOG_BUCKET || '';
@@ -38,9 +40,7 @@ const _setClientsForTest = ({ bedrockClient, s3Client } = {}) => {
    cachedS3Client = s3Client || null;
 };
 
-// The major version follows the Claude tier. The 5 in haiku-4-5 is a minor version.
-const omitsTemperature = id => /openai\.|fable|claude-(?:[a-z]+-)?5(?:[.:-]|$)/i.test(id);
-const outputBudget = (modelId, base) => omitsTemperature(modelId) ? Math.max(1500, base) : base;
+const omitsTemperature = id => !takesTemperature(id);
 
 function firstObject(text) {
    for (let start = text.indexOf('{'); start >= 0; start = text.indexOf('{', start + 1)) {
@@ -122,20 +122,63 @@ async function converseOnce({ client, modelId, system, messages, maxTokens, temp
 
 const _sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+// Every string that goes to the model. Block roles and types are protocol words.
+const _promptStrings = value => {
+   if (typeof value === 'string') return [value];
+   if (!value || typeof value !== 'object') return [];
+   return Object.entries(value).filter(([key]) => key !== 'role' && key !== 'type').flatMap(([, v]) => _promptStrings(v));
+};
+
+// Owner rule: client and staff names are never sent to a cloud LLM. Returns why
+// a call must be refused, or null when it may be sent.
+const _piiRefusal = ({ system, messages, knownNames, piiFree }) => {
+   if (!Array.isArray(knownNames)) {
+      return piiFree === true ? null : { status: 'pii_unchecked', message: 'pii_unchecked: knownNames or piiFree is required' };
+   }
+   const count = findKnownNames(_promptStrings([system, messages]).join('\n'), knownNames).length;
+   return count ? { status: 'pii_blocked', message: `pii_blocked: ${count} names` } : null;
+};
+
+// A refused call is audited as metadata only: no prompt, no names, no hash, no S3 log.
+const _refuse = async ({ modelId, accountId, userId, feature, timesheetEntryId, db }, { status, message }) => {
+   const requestId = crypto.randomUUID();
+   console.warn('[bedrock] Call refused:', feature, message);
+   if (db) {
+      try {
+         await writeDbLog(db, {
+            request_id: requestId, account_id: accountId, user_id: userId, timesheet_entry_id: timesheetEntryId,
+            provider: 'bedrock', feature, model_id: modelId, input_tokens: 0, output_tokens: 0, cost_usd: 0,
+            latency_ms: 0, status, error_message: message
+         });
+      } catch (e) {
+         console.error('[bedrock] DB audit log write failed:', e.message);
+      }
+   }
+   return {
+      json: null, text: '', status, error: message, raw: null, latencyMs: 0, inputTokens: 0, outputTokens: 0,
+      cost: 0, requestId, s3LogKey: null
+   };
+};
+
 const invoke = async (send, {
    modelId,
    system,
    messages,
-   maxTokens = 1024,
-   temperature = 0,
+   maxTokens,
+   temperature,
    accountId,
    userId = null,
    feature,
    timesheetEntryId = null,
-   db = null
+   db = null,
+   knownNames,
+   piiFree = false
 }, requireJson = false) => {
+   const refusal = _piiRefusal({ system, messages, knownNames, piiFree });
+   if (refusal) return _refuse({ modelId, accountId, userId, feature, timesheetEntryId, db }, refusal);
+
    maxTokens = outputBudget(modelId, maxTokens);
-   if (omitsTemperature(modelId)) temperature = undefined;
+   temperature = modelTemperature(modelId, temperature);
    const client = getBedrockClient();
    const requestId = crypto.randomUUID();
    const startedAt = Date.now();
@@ -253,7 +296,8 @@ const invoke = async (send, {
 const invokeBedrockModel = options => invoke(converseOnce, options);
 
 async function invokeBedrockClaude(options) {
-   const result = await invoke(omitsTemperature(options.modelId) ? converseOnce : _invokeOnce, options, true);
+   const nativeClaude = providerFor(options.modelId) === 'anthropic' && takesTemperature(options.modelId);
+   const result = await invoke(nativeClaude ? _invokeOnce : converseOnce, options, true);
    if (result.status !== 'ok' || !result.json) {
       throw Object.assign(new Error(result.error || 'no_json_object_in_response'), {
          requestId: result.requestId, latencyMs: result.latencyMs,
@@ -263,18 +307,18 @@ async function invokeBedrockClaude(options) {
    return result;
 }
 
-const smokeTest = async ({ modelId, accountId = null, db = null } = {}) => {
-   const target = modelId || process.env.BEDROCK_MODEL_TIMETRACKER_FAST || 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
+const smokeTest = async ({ modelId, accountId = null } = {}) => {
+   const settings = modelId ? settingsForModel('smoke_test', modelId) : taskSettings('smoke_test');
    // Smoke test must NOT write a DB audit row — accountId would be invalid
    // FK on the accounts table at boot time. Pass db=null unconditionally.
    return invokeBedrockClaude({
-      modelId: target,
+      ...settings,
       system: 'Reply with the JSON {"ok":true}.',
       messages: [{ role: 'user', content: [{ type: 'text', text: 'ping' }] }],
-      maxTokens: outputBudget(target, 32),
       accountId,
       feature: 'smoke_test',
-      db: null
+      db: null,
+      piiFree: true
    });
 };
 

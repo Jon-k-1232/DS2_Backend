@@ -74,7 +74,7 @@ describe('owner decision 2: optional signed credit statements', function () {
    it('validates every new raw option and customer shape before writing', async () => {
       for(const includeCreditStatement of [null,'true','false',0,1,[],{}]) await s.reject(()=>submit({includeCreditStatement}),/boolean/,null,null,400);
       for(const issueReason of [null,' ',17,[],{},'x'.repeat(2001),'bad\0reason']) await s.reject(()=>submit({issueReason}),/Reason/,null,null,400);
-      for(const invoicesToCreate of [null,{},[],[null],[[]],[{customer_id:true}],[{customer_id:2147483648}],[{customer_id:c.id},{customer_id:c.id}]]) await s.reject(()=>s.post('/invoices/createInvoice/1/1',{invoiceConfiguration:{invoicesToCreate}}),/select|customer/i,null,null,400);
+      for(const invoicesToCreate of [null,{},[],[null],[[]],[{customer_id:true}],[{customer_id:2147483648}],[{customer_id:c.id},{customer_id:c.id}]]) await s.reject(()=>s.post('/invoices/createInvoice/1/1',{invoiceConfiguration:{invoicesToCreate}}),/select|client/i,null,null,400);
       for(const configuration of [null,[],true]) await s.reject(()=>s.post('/invoices/createInvoice/1/1',{invoiceConfiguration:configuration}),/configuration/i,null,null,400);
       for(const invoiceCreationSettings of [null,[],true,{isFinalized:'false'},{allowSameDayRebill:'true'}]) await s.reject(()=>s.post('/invoices/createInvoice/1/1',{invoiceConfiguration:{invoicesToCreate:[{customer_id:c.id}],invoiceCreationSettings}}),/settings|boolean/i,null,null,400);
    });

@@ -11,6 +11,7 @@ const validateQuery = rules => (req, res, next) => {
    for (const [key, validate] of Object.entries(rules)) {
       const value = req.query[key];
       if (value !== undefined && value !== '' && (typeof value !== 'string' || !validate(value))) {
+         if (key === 'customerId') return res.status(400).json({ message: 'Invalid client ID.' });
          const message = ['page', 'limit'].includes(key) ? `Invalid pagination parameter: ${key}.` : `Invalid ${key}.`;
          return res.status(400).json({ message });
       }
@@ -18,10 +19,10 @@ const validateQuery = rules => (req, res, next) => {
    next();
 };
 
-const requireObjectBody = key => (req, res, next) => {
+const requireObjectBody = (key, message = `${key} must be a non-empty object.`) => (req, res, next) => {
    const value = req.body?.[key];
    if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.keys(value).length) {
-      return res.status(400).json({ status: 400, message: `${key} must be a non-empty object.` });
+      return res.status(400).json({ status: 400, message });
    }
    next();
 };

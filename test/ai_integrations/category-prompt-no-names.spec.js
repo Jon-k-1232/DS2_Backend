@@ -8,5 +8,6 @@ describe('categorization system prompt', () => {
    it('describes internal staff by role, not by name', () => {
       expect(prompt).to.include('internal billing or admin staff');
       expect(prompt).not.to.match(/staff \([A-Z][a-z]+,/);
+      expect(prompt).not.to.match(/(Meeting|Conference) with [A-Z]/);
    });
 });

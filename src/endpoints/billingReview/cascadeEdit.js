@@ -36,7 +36,7 @@ const FIELD_KINDS = Object.freeze({
 });
 
 const FIELD_LABELS = Object.freeze({
-   customer_id: 'Customer',
+   customer_id: 'Client',
    customer_job_id: 'Job',
    general_work_description_id: 'Work description',
    transaction_date: 'Transaction date',
@@ -67,13 +67,13 @@ const MESSAGES = Object.freeze({
    ABSORBED: 'This transaction was billed on a statement that has already been rolled into a newer one; post an adjustment on the current statement instead.',
    PAID_IN_FULL: 'This transaction was billed on a statement that is paid in full; enter the difference as a new charge or a write-off so it appears on the next statement instead.',
    INVOICE_MISSING: 'The statement this transaction was billed on could not be found, so its amount cannot be changed here. Contact an administrator.',
-   CUSTOMER_CHANGE_NEEDS_CONFIRM: "Changing the customer moves this transaction to another customer's account. Confirm the change to continue.",
+   CUSTOMER_CHANGE_NEEDS_CONFIRM: "Changing the client moves this transaction to another client's account. Confirm the change to continue.",
    RETAINER_FIELD: 'The retainer on a transaction cannot be changed in Billing Review.',
    RETAINER_FUNDED:
-      'This transaction was paid for with a retainer, so its amount, billable flag and customer can only be changed on the Transactions page (the retainer draw has to be adjusted too).',
-   JOB_MISSING_FOR_CUSTOMER_CHANGE: 'Changing the customer requires picking a job that belongs to the new customer.',
+      'This transaction was paid for with a retainer, so its amount, billable flag and client can only be changed on the Transactions page (the retainer draw has to be adjusted too).',
+   JOB_MISSING_FOR_CUSTOMER_CHANGE: 'Changing the client requires picking a job that belongs to the new client.',
    JOB_REQUIRED: 'A transaction must stay linked to a job.',
-   CUSTOMER_MISSING: "This transaction's customer was not found in this account, so it cannot be edited here. Contact an administrator.",
+   CUSTOMER_MISSING: "This transaction's client was not found in this account, so it cannot be edited here. Contact an administrator.",
    CONCURRENT_EDIT: 'This transaction was changed by someone else while it was being saved. Refresh and try again.'
 });
 
@@ -462,7 +462,7 @@ const _validateReferences = async (db, { accountId, original, requested, diff, c
 
    if (customerChanged) {
       const customer = await db('customers').where({ customer_id: requested.customer_id, account_id: accountId }).first();
-      if (!customer) throw _invalid('customer_id', `Customer #${requested.customer_id} was not found in this account.`);
+      if (!customer) throw _invalid('customer_id', `Client #${requested.customer_id} was not found in this account.`);
 
       const jobId = 'customer_job_id' in requested ? requested.customer_job_id : null;
       if (jobId == null) {
@@ -470,7 +470,7 @@ const _validateReferences = async (db, { accountId, original, requested, diff, c
       }
       const job = await db('customer_jobs').where({ customer_job_id: jobId, account_id: accountId }).first();
       if (!job || Number(job.customer_id) !== Number(effectiveCustomerId)) {
-         throw _err(ERRORS.JOB_REQUIRED_FOR_CUSTOMER_CHANGE, `Job #${jobId} does not belong to the new customer. Pick a job that belongs to the new customer.`, {
+         throw _err(ERRORS.JOB_REQUIRED_FOR_CUSTOMER_CHANGE, `Job #${jobId} does not belong to the new client. Pick a job that belongs to the new client.`, {
             field: 'customer_job_id'
          });
       }
@@ -478,7 +478,7 @@ const _validateReferences = async (db, { accountId, original, requested, diff, c
       if (requested.customer_job_id == null) throw _invalid('customer_job_id', MESSAGES.JOB_REQUIRED);
       const job = await db('customer_jobs').where({ customer_job_id: requested.customer_job_id, account_id: accountId }).first();
       if (!job || Number(job.customer_id) !== Number(effectiveCustomerId)) {
-         throw _invalid('customer_job_id', `Job #${requested.customer_job_id} does not belong to this transaction's customer.`);
+         throw _invalid('customer_job_id', `Job #${requested.customer_job_id} does not belong to this transaction's client.`);
       }
    }
 
@@ -629,7 +629,7 @@ const _lockLedgers = async (trx, accountId, customerIds, requestedCustomerId) =>
       } catch (e) {
          if (!e || !e.isLedgerRule) throw e;
          // No such customer in this account (tenancy is checked by the lock).
-         if (id === requestedCustomerId) throw _invalid('customer_id', `Customer #${id} was not found in this account.`);
+         if (id === requestedCustomerId) throw _invalid('customer_id', `Client #${id} was not found in this account.`);
          throw _err(ERRORS.NOT_FOUND, MESSAGES.CUSTOMER_MISSING);
       }
    }

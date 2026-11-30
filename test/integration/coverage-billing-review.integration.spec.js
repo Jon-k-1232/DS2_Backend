@@ -127,7 +127,7 @@ describe('integration: coverage — billing-review read routes', function () {
       it('validation: customerId, start and end are all required', async () => {
          const res = await h.as('admin').get(`${path(A, U)}?customerId=900101`);
          expect(res.status).to.equal(400);
-         expect(res.body.message).to.match(/customerId, start, end/);
+         expect(res.body.message).to.match(/Client ID, start, end/);
       });
       it('happy path: a customer/period returns the consolidated list plus an anomaly check', async () => {
          const res = await h.as('admin').get(`${path(A, U)}?customerId=900101&start=2026-09-01&end=2026-09-30`);

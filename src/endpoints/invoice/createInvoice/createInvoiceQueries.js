@@ -1,14 +1,11 @@
 const invoiceService = require('../invoice-service');
 
 /**
- * Orchestrator to fetch initial data for all clients with outstanding invoices.
- * @param {*} db
- * @param {*} customerIDs
- * @param {*} accountID
- * @returns
+ * Load statement inputs for the selected clients. gridOnly supplies the pricing
+ * inputs for AccountsWithBalance and omits the details used to render a statement.
  */
 const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, options = {}) => {
-   const { billingDate } = options;
+   const { billingDate, gridOnly = false } = options;
    try {
       const customerIDs = Object.keys(invoicesToCreateMap);
       const entity = await require('../../billingEntities/invoice-entity').selected(db, accountID);
@@ -25,19 +22,21 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, option
 
       const [lastInvoiceNumber, accountPayToInfo, customerInformation, customerTransactions, customerPayments, customerWriteOffs, customerRetainers, customerOutstandingInvoices, customerRetainerEvents] = await Promise.all([
          invoiceService.getLastInvoiceNumber(db, accountID, { year: billingYear, prefix:entity?.invoice_prefix || 'INV' }),
-         invoiceService.getAccountPayToInfo(db, accountID),
-         invoiceService.getCustomerInformation(db, accountID, customerIDs),
+         gridOnly ? undefined : invoiceService.getAccountPayToInfo(db, accountID),
+         gridOnly ? undefined : invoiceService.getCustomerInformation(db, accountID, customerIDs),
          invoiceService.getTransactionsByCustomerID(db, accountID, customerIDs, lastInvoiceDateByCustomerID, options),
          invoiceService.getPaymentsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID, options),
          invoiceService.getWriteOffsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID),
          invoiceService.getRetainersByCustomerID(db, accountID, customerIDs, lastInvoiceDateByCustomerID),
-         invoiceService.getOutstandingInvoices(db, accountID, customerIDs, lastInvoiceDateByCustomerID),
-         invoiceService.getRetainerEventsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID)
+         invoiceService.getOutstandingInvoices(db, accountID, customerIDs, lastInvoiceDateByCustomerID, options),
+         gridOnly ? undefined : invoiceService.getRetainerEventsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID)
       ]);
 
-      const {customerCreditLots,customerCorrections,customerReceipts}=entity
-         ? await require('./statementExtras').read(db,{accountId:Number(accountID),entityId:entity.billing_entity_id,customerIds:customerIDs.map(Number)},lastInvoiceMarkerByCustomerID,billingDate)
-         : {customerCreditLots:{},customerCorrections:{},customerReceipts:{}};
+      const { customerCreditLots, customerCorrections, customerReceipts } = entity
+         ? await require('./statementExtras').read(db, {
+            accountId: Number(accountID), entityId: entity.billing_entity_id, customerIds: customerIDs.map(Number)
+         }, lastInvoiceMarkerByCustomerID, billingDate, options)
+         : { customerCreditLots: {}, customerCorrections: {}, customerReceipts: {} };
       return {
          ...(options.workThroughDate && { workThroughDate: options.workThroughDate }),
          customerReceipts,
@@ -48,7 +47,7 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, option
          billingEntity:entity,
          lastInvoiceDateByCustomerID,
          lastInvoiceMarkerByCustomerID,
-         accountPayToInfo: require('../../billingEntities/invoice-entity').payTo(entity, accountPayToInfo),
+         accountPayToInfo: gridOnly ? undefined : require('../../billingEntities/invoice-entity').payTo(entity, accountPayToInfo),
          customerInformation,
          customerTransactions,
          customerPayments,

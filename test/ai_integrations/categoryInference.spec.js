@@ -1,4 +1,5 @@
-const { inferCategorization, _validateSuggestion, _buildUserPrompt, ESCALATE_THRESHOLD, HAIKU_MODEL, SONNET_MODEL } = require('../../src/ai_integrations/categoryInference');
+const { taskSettings } = require('../../src/ai_integrations/modelConfig');
+const { inferCategorization, _validateSuggestion, _buildUserPrompt } = require('../../src/ai_integrations/categoryInference');
 
 const refData = {
    general_work_descriptions: [
@@ -90,7 +91,7 @@ describe('categoryInference', () => {
    });
 
    describe('inferCategorization', () => {
-      it('returns Haiku result when confidence >= ESCALATE_THRESHOLD without escalating', async () => {
+      it('returns the first result when confidence >= ESCALATE_THRESHOLD without escalating', async () => {
          const calls = [];
          const fakeInvoker = ({ modelId }) => {
             calls.push(modelId);
@@ -113,25 +114,24 @@ describe('categoryInference', () => {
             bedrockInvoker: fakeInvoker
          });
          expect(result.escalated).to.equal(false);
-         expect(result.modelUsed).to.equal(HAIKU_MODEL);
+         expect(result.modelUsed).to.equal(taskSettings('category_first').modelId);
          expect(result.suggestion.suggested_general_work_description_id).to.equal(7);
          expect(calls).to.have.lengthOf(1);
       });
 
-      it('escalates to Sonnet when Haiku confidence is below threshold', async () => {
+      it('returns a low-confidence suggestion once when both tasks share a model', async () => {
          const calls = [];
          const fakeInvoker = ({ modelId }) => {
             calls.push(modelId);
-            const conf = modelId === HAIKU_MODEL ? 0.5 : 0.92;
             return Promise.resolve({
                json: {
                   suggested_general_work_description_id: 7,
                   suggested_job_category_id: 3,
                   suggested_job_type_id: 11,
-                  category_confidence: conf,
+                  category_confidence: 0.5,
                   ai_reason: 'r'
                },
-               cost: modelId === HAIKU_MODEL ? 0.001 : 0.005
+               cost: 0.001
             });
          };
          const result = await inferCategorization({
@@ -141,10 +141,9 @@ describe('categoryInference', () => {
             accountId: 1,
             bedrockInvoker: fakeInvoker
          });
-         expect(result.escalated).to.equal(true);
-         expect(result.modelUsed).to.equal(SONNET_MODEL);
-         expect(result.totalCost).to.equal(0.006);
-         expect(calls).to.deep.equal([HAIKU_MODEL, SONNET_MODEL]);
+         expect(result.escalated).to.equal(false);
+         expect(result.totalCost).to.equal(0.001);
+         expect(calls).to.deep.equal([taskSettings('category_first').modelId]);
       });
 
       it('returns null suggestion when both models fail to validate', async () => {
@@ -159,11 +158,11 @@ describe('categoryInference', () => {
          expect(result.suggestion).to.equal(null);
       });
 
-      it('falls through to Sonnet when Haiku throws', async () => {
+      it('retries when the first call fails', async () => {
          let calls = 0;
-         const fakeInvoker = ({ modelId }) => {
+         const fakeInvoker = () => {
             calls += 1;
-            if (modelId === HAIKU_MODEL) return Promise.reject(new Error('haiku exploded'));
+            if (calls === 1) return Promise.reject(new Error('haiku exploded'));
             return Promise.resolve({
                json: {
                   suggested_general_work_description_id: 7,

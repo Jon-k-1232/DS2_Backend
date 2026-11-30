@@ -93,7 +93,7 @@ describe('F2 related IDs and creator attribution', function () {
             : relation === 'job' ? { customer_job_id: other.job.customer_job_id } : { customer_id: c2.customer_id };
          const res = await h.as('admin')[action === 'create' ? 'post' : 'put'](`/quotes/${action}Quote`)
             .send({ quote: quoteBody({ customer_quote_id: stored.customer_quote_id, ...overrides }) });
-         expectEnvelopeRefused(res, /account|not found|belong|customer/i);
+         expectEnvelopeRefused(res, /account|not found|belong|client/i);
       });
    }
    it('refuses a foreign customer before recurring creation', async () => {
@@ -148,7 +148,7 @@ describe('F2 related IDs and creator attribution', function () {
          bill_on_date: 1, recurring_bill_amount: 25, start_date: '2026-01-01', is_recurring_customer_active: true, created_by_user_id: 90013 });
       const before = await h.db('customers').where({ account_id: 9001, customer_id: c.customer_id }).first();
       const res = await h.as('admin').put('/customer/updateCustomer/9001/21').send({ customer: customerBody({ recurringCustomerID: row.recurring_customer_id, customerName: `${tag}-tampered` }) });
-      expectEnvelopeRefused(res, /belong.*customer/i);
+      expectEnvelopeRefused(res, /belong.*client/i);
       expect(await h.db('customers').where({ account_id: 9001, customer_id: c.customer_id }).first()).to.deep.equal(before);
       expect(await h.db('recurring_customers').where({ account_id: 9001, recurring_customer_id: row.recurring_customer_id }).first()).to.deep.equal(row);
    });

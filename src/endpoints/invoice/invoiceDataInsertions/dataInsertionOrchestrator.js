@@ -45,12 +45,12 @@ const prepareInsertion = async (invoicesWithDetail, accountBillingInformation, p
 
    // ---- 1. validate the batch -------------------------------------------------
    const customerIDs = invoicesWithDetail.map(invoice => Number(invoice.customer_id));
-   if (customerIDs.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error('Invalid customer id in the billing batch.');
-   if (new Set(customerIDs).size !== customerIDs.length) throw new Error('A customer appears more than once in the billing batch; select each customer once.');
+   if (customerIDs.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error('Invalid client ID in the billing batch.');
+   if (new Set(customerIDs).size !== customerIDs.length) throw new Error('A client appears more than once in the billing batch; select each client once.');
    invoicesWithDetail.forEach(invoice => {
       const total = Number(invoice.invoiceTotal);
       if (!Number.isFinite(total)) throw new Error(`Invoice total for customer ${invoice.customer_id} is not a number.`);
-      if (total < 0 && invoice.includeCreditStatement !== true) throw new Error(`Customer ${invoice.customer_id} has a credit balance; explicitly select this credit statement before finalizing.`);
+      if (total < 0 && invoice.includeCreditStatement !== true) throw new Error(`Client ${invoice.customer_id} has a credit balance; explicitly select this credit statement before finalizing.`);
    });
 
    const stampPlan = invoicesWithDetail.map(buildStampPlan);
@@ -108,7 +108,7 @@ const prepareInsertion = async (invoicesWithDetail, accountBillingInformation, p
          const now = await invoiceService.getLedgerFingerprint(trx, accountID, customerIDs, options.period || { workThroughDate: billingDate });
          const changed = customerIDs.filter(id => (options.ledgerFingerprint[id] || '') !== (now[id] || ''));
          if (changed.length) {
-            throw new Error(`The ledger for customer(s) ${changed.join(', ')} changed while the statements were being generated (a payment, write-off, invoice row or transaction was added, edited or deleted). Nothing was finalized — re-run Create Invoice.`);
+            throw new Error(`The ledger for client(s) ${changed.join(', ')} changed while the statements were being generated (a payment, write-off, invoice row or transaction was added, edited or deleted). Nothing was finalized — re-run Create Invoice.`);
          }
       }
 
@@ -129,7 +129,7 @@ const prepareInsertion = async (invoicesWithDetail, accountBillingInformation, p
          const parent = parentByCustomer[plan.customer_id];
          const detail = invoicesWithDetail.find(i => Number(i.customer_id) === Number(plan.customer_id));
          await require('../../../utils/ledgerAction').actionContext(trx, userID, detail.issueReason || 'Finalize selected statement (sent and locked).');
-         if (!parent) throw new Error(`Parent statement missing for customer ${plan.customer_id}.`);
+         if (!parent) throw new Error(`Parent statement missing for client ${plan.customer_id}.`);
 
          // Absorb exactly the chains whose remaining became this beginning_balance.
          const absorbed = await invoiceService.zeroOutAbsorbedInvoices(trx, accountID, plan.customer_id, parent, plan.absorbedRootIDs);

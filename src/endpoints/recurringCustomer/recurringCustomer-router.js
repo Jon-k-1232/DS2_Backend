@@ -24,7 +24,7 @@ const { restoreDataTypesRecurringCustomerTableOnCreate, restoreDataTypesRecurrin
 const { createGrid } = require('../../utils/gridFunctions');
 
 // Create a new recurring customer
-recurringCustomerRouter.route('/createRecurringCustomer/:accountID/:userID').post(jsonParser, requireObjectBody('recurringCustomer'), asyncHandler(async (req, res) => {
+recurringCustomerRouter.route('/createRecurringCustomer/:accountID/:userID').post(jsonParser, requireObjectBody('recurringCustomer', 'Recurring client must be a non-empty object.'),asyncHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
    const sanitizedNewRecurringCustomer = sanitizeFields(req.body.recurringCustomer);
@@ -41,7 +41,7 @@ recurringCustomerRouter.route('/createRecurringCustomer/:accountID/:userID').pos
       // Preserve the documented 422 ownership/selection error. The ledger
       // lock's statusCode-only error otherwise reaches the global handler as
       // HTTP 500. The lock still rechecks existence before any mutation.
-      await requireAccountRow(trx, 'customers', 'customer_id', customerID, accountID, 'Customer');
+      await requireAccountRow(trx, 'customers', 'customer_id', customerID, accountID, 'Client');
       await lockCustomerLedger(trx, accountID, customerID);
       // update customer table
       await customerService.updateCustomerRecurringField(trx, customerID, accountID);
@@ -64,7 +64,7 @@ recurringCustomerRouter.route('/createRecurringCustomer/:accountID/:userID').pos
          status: 200
       };
    });
-}), serverErrorResponse('Unable to create the recurring customer.'));
+}), serverErrorResponse('Unable to create the recurring client.'));
 
 // Get all active recurring customers
 recurringCustomerRouter.route('/getActiveRecurringCustomers/:accountID/:userID').get(async (req, res) => {
@@ -106,14 +106,14 @@ recurringCustomerRouter.route('/updateRecurringCustomer').put(jsonParser, async 
    // that silently matches zero rows.
    const [existingRecurringCustomer] = await recurringCustomerService.getRecurringCustomerByID(db, accountID, sanitizedUpdatedRecurringCustomer.recurringCustomerID);
    if (!existingRecurringCustomer) {
-      return res.status(404).send({ message: 'Recurring customer not found.', status: 404 });
+      return res.status(404).send({ message: 'Recurring client not found.', status: 404 });
    }
 
    // Create new object with sanitized fields
    const recurringCustomerTableFields = restoreDataTypesRecurringCustomerTableOnUpdate(sanitizedUpdatedRecurringCustomer, existingRecurringCustomer.customer_id);
    recurringCustomerTableFields.account_id = accountID;
 
-   await requireAccountRow(db, 'customers', 'customer_id', existingRecurringCustomer.customer_id, accountID, 'Customer');
+   await requireAccountRow(db, 'customers', 'customer_id', existingRecurringCustomer.customer_id, accountID, 'Client');
 
    // Update recurring customer
    await recurringCustomerService.updateRecurringCustomer(db, recurringCustomerTableFields);
@@ -145,7 +145,7 @@ recurringCustomerRouter.route('/deleteRecurringCustomer/:accountID/:recurringCus
 
    const [existingRecurringCustomer] = await recurringCustomerService.getRecurringCustomerByID(db, accountID, recurringCustomerId);
    if (!existingRecurringCustomer) {
-      return res.status(404).send({ message: 'Recurring customer not found.', status: 404 });
+      return res.status(404).send({ message: 'Recurring client not found.', status: 404 });
    }
 
    // Soft-delete, scoped to the (guard-verified) URL account. Also stamp

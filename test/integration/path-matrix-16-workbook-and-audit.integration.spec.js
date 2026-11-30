@@ -1,5 +1,5 @@
 'use strict';
-const { PathScenario, expect, ok } = require('./_path-matrix');
+const { PathScenario, expect, ok, bedrockReply } = require('./_path-matrix');
 const builder = require('../../src/endpoints/timeTracking/template-builder');
 const JSZip = require('jszip');
 const ExcelJS = require('exceljs');
@@ -48,8 +48,8 @@ describe('Path matrix: workbook fallbacks and immutable PDF integrity', function
       const before = await s.allState(), file = require.resolve('../../src/ai_integrations/bedrock'), cached = require.cache[file], bucket = process.env.LLM_LOG_BUCKET;
       process.env.LLM_LOG_BUCKET = 'ds2-clean'; delete require.cache[file];
       const bedrock = require(file); let failed = 0;
-      bedrock._setClientsForTest({ bedrockClient: { send: async () => ({ body: Buffer.from(JSON.stringify({ content: [{ type: 'text', text: '{"ok":true}' }] })) }) }, s3Client: { send: async () => { failed++; throw Error('path-matrix S3 audit store'); } } });
-      try { expect((await bedrock.invokeBedrockClaude({ modelId: 'local-stub', messages: [], feature: 'path-matrix', accountId: 1 })).json).deep.eq({ ok: true }); }
+      bedrock._setClientsForTest({ bedrockClient: { send: async () => bedrockReply('{"ok":true}') }, s3Client: { send: async () => { failed++; throw Error('path-matrix S3 audit store'); } } });
+      try { expect((await bedrock.invokeBedrockClaude({ modelId: 'local-stub', messages: [], feature: 'path-matrix', accountId: 1, piiFree: true })).json).deep.eq({ ok: true }); }
       finally { require.cache[file] = cached; if (bucket === undefined) delete process.env.LLM_LOG_BUCKET; else process.env.LLM_LOG_BUCKET = bucket; }
       expect(failed).eq(1); expect(await s.allState()).deep.eq(before);
    });

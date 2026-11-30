@@ -82,7 +82,7 @@ describe('owner decision 4: visible duplicate review and guarded removal',functi
   }
   await s.reject(()=>s.post('/duplicates/1/1',flagBody({recordId:70001})),null,null,null,404);
   const other=await s.customer('Other customer');const j=await s.job(other);const work=await s.work(other,j,100);
-  await s.reject(()=>s.post('/duplicates/1/1',flagBody({recordId:original.transaction_id,canonicalId:work.transaction_id})),/same customer/,null,null,400);
+  await s.reject(()=>s.post('/duplicates/1/1',flagBody({recordId:original.transaction_id,canonicalId:work.transaction_id})),/same client/,null,null,400);
  });
  it('refuses stale source reviews and missing sources without deleting changed money',async()=>{
   const work=await s.work(c,job,12,{detailedJobDescription:'Stale review fixture'});

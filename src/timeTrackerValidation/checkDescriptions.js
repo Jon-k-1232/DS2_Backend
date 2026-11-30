@@ -1,4 +1,5 @@
-const { invokeBedrockModel, outputBudget } = require('../ai_integrations/bedrock');
+const { invokeBedrockModel } = require('../ai_integrations/bedrock');
+const { taskSettings, settingsForModel } = require('../ai_integrations/modelConfig');
 const { detectAndRedact } = require('../utils/comprehend');
 const { _knownNamesFromCatalogs } = require('../utils/piiRedactor');
 const { getActiveWorkDescriptions } = require('../endpoints/workDescriptions/workDescriptions-service');
@@ -34,31 +35,24 @@ function decode(text, rows) {
    return verdicts;
 }
 
-function model(setting, defaultId) {
-   const id = process.env[setting]?.trim();
-   return id && !/gpt[-_. ]?oss/i.test(id) ? id : defaultId;
-}
-
-async function judge(rows, labels, db, accountId, invoke) {
-   const primary = model('BEDROCK_MODEL_DESCRIPTION_CHECK', 'us.anthropic.claude-haiku-5-5');
-   const fallback = model('BEDROCK_MODEL_DESCRIPTION_CHECK_FALLBACK', 'us.anthropic.claude-sonnet-5-5');
-   const options = { db, accountId, feature: 'upload_description_check', system,
+async function judge(rows, labels, db, accountId, invoke, knownNames) {
+   const { modelId, fallbackModelId } = taskSettings('description_check');
+   const options = { db, accountId, feature: 'upload_description_check', system, knownNames,
       messages: [{ role: 'user', content: JSON.stringify({ workDescriptions: labels, rows }) }] };
    let useFallback = false;
    let retriedMalformed = false;
    for (;;) {
       let response;
-      const modelId = useFallback ? fallback : primary;
-      // Reserve room for each verdict in addition to the model's fixed overhead.
-      const maxTokens = outputBudget(modelId, 256) + 180 * rows.length;
-      try { response = await invoke({ ...options, modelId, maxTokens }); }
+      const settings = settingsForModel('description_check', useFallback ? fallbackModelId : modelId, rows.length);
+      try { response = await invoke({ ...options, ...settings }); }
       catch { /* Thrown and returned service errors use the same fallback. */ }
       if (response?.status === 'ok') {
          try { return decode(response.text, rows); } catch {
             if (retriedMalformed) break;
             retriedMalformed = true;
          }
-      } else if (useFallback) break;
+      // A PII refusal is final: the fallback would get the same prompt.
+      } else if (useFallback || ['pii_blocked', 'pii_unchecked'].includes(response?.status)) break;
       useFallback = true;
    }
    throw new Error('Description model unavailable');
@@ -111,7 +105,7 @@ async function checkDescriptions({ entries, db, accountId, mode = process.env.UP
          for (let i = 0; i < pending.length; i += 60) {
             const chunk = pending.slice(i, i + 60);
             const rows = chunk.map(e => ({ row: e.source_row, notes: safe.get(e.notes) }));
-            const verdicts = await judge(rows, workDescriptions, db, accountId, invoke);
+            const verdicts = await judge(rows, workDescriptions, db, accountId, invoke, knownNames);
             const bad = verdicts.filter(v => !v.adequate);
             const feedback = await redactTexts(bad.flatMap(v => [v.reason, v.suggestion]), knownNames, redact);
             const byRow = new Map(chunk.map(e => [e.source_row, e]));

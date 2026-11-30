@@ -15,9 +15,18 @@ describe('bedrock cost', () => {
       expect(estimateCost('claude-unknown-9000', 100, 100)).to.equal(null);
    });
 
+   it('computes Claude 5.5 costs at list price', () => {
+      expect(estimateCost('us.anthropic.claude-haiku-5-5', 1e6, 1e6)).to.equal(0.6);
+      expect(estimateCost('us.anthropic.claude-sonnet-5-5', 1e6, 1e6)).to.equal(12);
+      expect(estimateCost('us.anthropic.claude-opus-5-5', 1e6, 1e6)).to.equal(24);
+   });
+
+   it('computes Fable 5.2 cost at list price', () => {
+      expect(estimateCost('us.anthropic.claude-fable-5-2', 1e6, 1e6)).to.equal(48);
+   });
+
    it('keeps costs unknown for supported models without prices', () => {
-      for (const id of ['us.anthropic.claude-haiku-5-5', 'us.anthropic.claude-sonnet-5-5',
-         'us.anthropic.claude-opus-5-5', 'us.openai.gpt-6.2-astra', 'us.openai.gpt-6.2-sol']) {
+      for (const id of ['us.openai.gpt-6.2-astra', 'us.openai.gpt-6.2-sol']) {
          expect(isKnownModel(id)).to.equal(true);
          expect(estimateCost(id, 100, 100)).to.equal(null);
       }

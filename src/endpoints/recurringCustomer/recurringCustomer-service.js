@@ -11,7 +11,7 @@ const saveRecurring = (db, fields, create = false) => withTransaction(db, async 
   const accountId = fields.account_id;
   const identity = { account_id: accountId, recurring_customer_id: fields.recurring_customer_id };
   const existing = create ? null : await trx('recurring_customers').where(identity).first();
-  if (!create && !existing) throw new Error('Recurring customer not found.');
+  if (!create && !existing) throw new Error('Recurring client not found.');
   const customerId = create ? fields.customer_id : existing.customer_id;
   await lockCustomerLedger(trx, accountId, customerId);
   const calendar = require('./recurring-calendar');
@@ -38,7 +38,7 @@ const saveRecurring = (db, fields, create = false) => withTransaction(db, async 
     [result] = await trx('recurring_customers').insert(fields).returning('*');
   } else {
     result = await trx('recurring_customers').where({ ...identity, customer_id: customerId }).update({ ...fields, customer_id: customerId });
-    if (result !== 1) throw new Error('Recurring customer changed; refresh before saving.');
+    if (result !== 1) throw new Error('Recurring client changed; refresh before saving.');
   }
   await reconcileCustomerRecurringFlag(trx, accountId, customerId);
   return result;

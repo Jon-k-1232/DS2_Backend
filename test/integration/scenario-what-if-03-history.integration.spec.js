@@ -18,7 +18,7 @@ describe('what-if X/L/A: wrong targets, retained history and sessions', function
       ['foreign customer', () => ({ customerID: 70001 })], ['foreign job', () => ({ selectedJobID: 70001 })],
       ['missing invoice', () => ({ selectedInvoiceID: 999999 })], ['missing retainer', () => ({ selectedRetainerID: 999999 })]
    ]) it(`X01 receipt refuses ${name} and preserves both customers`, async () => {
-      await s.reject(() => s.post('/payments/createPayment/1/1', { payment: s.payment(a, 10, { selectedInvoiceID: invoice.customer_invoice_id, ...changes() }) }), /customer|invoice|retainer|job/i, a, { n: 80, b: 80 });
+      await s.reject(() => s.post('/payments/createPayment/1/1', { payment: s.payment(a, 10, { selectedInvoiceID: invoice.customer_invoice_id, ...changes() }) }), /client|invoice|retainer|job/i, a, { n: 80, b: 80 });
       await s.check(b, { n: 100, b: 0, r: -100 });
    });
    for (const id of [70001, 999999]) it(`X01 absent/foreign ${id} cannot mutate any ledger`, async () => {
@@ -37,7 +37,7 @@ describe('what-if X/L/A: wrong targets, retained history and sessions', function
       await s.check(a, { n: 80, b: 80 });
    });
    for (const [label, change] of [['amount', () => ({ unitCost: 110, totalTransaction: 110 })], ['job', () => ({ customerJobID: bj.customer_job_id })], ['customer', () => ({ customerID: b.id })]]) it(`L02 billed transaction ${label} edit refuses`, async () => {
-      await s.reject(() => s.editWork(work, change()), /billed|invoice|customer|job/i, a, { n: 80, b: 80 });
+      await s.reject(() => s.editWork(work, change()), /billed|invoice|client|job/i, a, { n: 80, b: 80 });
    });
    it('L02 next statement locks its payment and writeoff against editing and deletion', async () => {
       await s.finalize([a], { allowSameDayRebill: true });

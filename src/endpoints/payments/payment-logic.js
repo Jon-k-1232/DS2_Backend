@@ -340,7 +340,7 @@ const assertPaymentJobOwner = async (trx, accountId, customerId, jobId) => {
    const job = await trx('customer_jobs')
       .where({ account_id: Number(accountId), customer_id: Number(customerId), customer_job_id: Number(jobId) })
       .first();
-   if (!job) throw ruleError('The selected job does not belong to this customer. Re-select the job.');
+   if (!job) throw ruleError('The selected job does not belong to this client. Re-select the job.');
 };
 
 /**
@@ -438,7 +438,7 @@ const createPaymentCore = (db, { paymentFields, holdAsPrepayment = false, captur
                retainerDraw: null
             };
          }
-         throw ruleError('No invoice ID provided for this payment. If the customer has no open invoice, record the funds as a retainer/prepayment instead.', 400);
+         throw ruleError('No invoice ID provided for this payment. If the client has no open invoice, record the funds as a retainer/prepayment instead.', 400);
       }
 
       // The row the user picked — existence and ownership checks only; the
@@ -459,7 +459,7 @@ const createPaymentCore = (db, { paymentFields, holdAsPrepayment = false, captur
       // and record both numbers on the payment.
       const targets = await getCurrentChainTargets(trx, account_id, customer_id);
       if (!targets.length) {
-         throw ruleError('This customer has no invoices to apply a payment to. Record the funds as a retainer/prepayment instead.');
+         throw ruleError('This client has no invoices to apply a payment to. Record the funds as a retainer/prepayment instead.');
       }
 
       const { target, remapped } = pickCurrentChainTarget(
@@ -930,7 +930,7 @@ const updatePaymentCore = (db, { accountId, paymentFields }) =>
          throw ruleError('Moving a payment to a different invoice is not supported. Delete the payment and re-enter it against the correct invoice.');
       }
       if (customerChanged) {
-         throw ruleError('Moving a payment to a different customer is not supported. Delete the payment and re-enter it for the correct customer.');
+         throw ruleError('Moving a payment to a different client is not supported. Delete the payment and re-enter it for the correct client.');
       }
       if (paymentFields.retainer_id && Number(paymentFields.retainer_id) !== Number(paymentRecord.retainer_id)) {
          throw ruleError('Changing the retainer that funded a payment is not supported. Delete the payment and re-enter it.');
@@ -1059,7 +1059,7 @@ const reversePayment = async (db, { accountId, userId, paymentId, reason, except
       const amount = round2(Math.abs(Number(original.payment_amount)));
 
       const targets = await getCurrentChainTargets(trx, accountId, original.customer_id);
-      if (!targets.length) throw ruleError('This customer has no invoices; the reversal has nowhere to restore the balance.');
+      if (!targets.length) throw ruleError('This client has no invoices; the reversal has nowhere to restore the balance.');
       const target = targets.reduce((best, t) => (t.remaining > best.remaining ? t : best), targets[0]);
 
       // Decided before any write: a drawn-on prepayment refuses the reversal.

@@ -55,7 +55,7 @@ const loadUnbilledWriteOff = async (trx, accountId, writeoffId) => {
 const assertJobBelongsToCustomer = async (trx, accountId, customerId, jobId) => {
    if (!jobId) return;
    const job = await trx('customer_jobs').select('customer_job_id').where({ account_id: Number(accountId), customer_id: Number(customerId), customer_job_id: Number(jobId) }).first();
-   if (!job) throw ruleError('The selected job does not belong to this customer. Re-select the job.');
+   if (!job) throw ruleError('The selected job does not belong to this client. Re-select the job.');
 };
 
 /** Only the latest snapshot on a chain may change — later snapshots build on it. */
@@ -100,7 +100,7 @@ const createWriteOffCore = (db, { accountId, writeOffFields }) =>
          }
 
          const targets = await getCurrentChainTargets(trx, accountId, fields.customer_id);
-         if (!targets.length) throw ruleError('This customer has no invoices to write off against.');
+         if (!targets.length) throw ruleError('This client has no invoices to write off against.');
 
          const { target, remapped } = pickCurrentChainTarget(
             targets,
@@ -148,7 +148,7 @@ const updateWriteOffCore = (db, { accountId, writeOffFields }) =>
       const { stored, linkedRow } = await loadUnbilledWriteOff(trx, accountId, writeOffFields.writeoff_id);
 
       if (Number.isInteger(writeOffFields.customer_id) && writeOffFields.customer_id > 0 && writeOffFields.customer_id !== Number(stored.customer_id)) {
-         throw ruleError('Moving a write-off to a different customer is not supported. Delete the write-off and re-enter it for the correct customer.');
+         throw ruleError('Moving a write-off to a different client is not supported. Delete the write-off and re-enter it for the correct client.');
       }
       if (writeOffFields.customer_invoice_id && stored.customer_invoice_id && Number(writeOffFields.customer_invoice_id) !== Number(stored.customer_invoice_id)) {
          throw ruleError('Moving a write-off to a different invoice is not supported. Delete the write-off and re-enter it against the correct invoice.');

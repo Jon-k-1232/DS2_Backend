@@ -14,10 +14,10 @@ const requireAccountRow = async (db, table, idColumn, id, accountId, label) => {
 };
 
 const requireCustomerJob = async (db, fields) => {
-   await requireAccountRow(db, 'customers', 'customer_id', fields.customer_id, fields.account_id, 'Customer');
+   await requireAccountRow(db, 'customers', 'customer_id', fields.customer_id, fields.account_id, 'Client');
    const job = await requireAccountRow(db, 'customer_jobs', 'customer_job_id', fields.customer_job_id, fields.account_id, 'Job');
    if (Number(job.customer_id) !== Number(fields.customer_id)) {
-      const error = new Error('Job does not belong to this customer.');
+      const error = new Error('Job does not belong to this client.');
       error.status = error.statusCode = 422;
       throw error;
    }

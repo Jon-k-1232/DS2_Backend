@@ -618,7 +618,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
 
          await rejects(findMatchingRetainer(db, exhausted.retainer_id, A, -10, cust.customerId), 'no remaining balance');
          const other = await makeCustomer('picker-other');
-         await rejects(findMatchingRetainer(db, live.retainer_id, A, -10, other.customerId), 'belongs to a different customer');
+         await rejects(findMatchingRetainer(db, live.retainer_id, A, -10, other.customerId), 'belongs to a different client');
       });
 
       it('updating the starting amount shifts the whole chain and keeps the draw history', async () => {
@@ -661,7 +661,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
          expect(chain[1].is_retainer_active).to.equal(true);
 
          const other = await makeCustomer('retainer-move');
-         await rejects(edit({ customerID: other.customerId, unitCost: -150 }), 'Moving a retainer to a different customer is not supported.');
+         await rejects(edit({ customerID: other.customerId, unitCost: -150 }), 'Moving a retainer to a different client is not supported.');
       });
 
       it('delete refuses while any chain row is drawn on or referenced, and removes an unused root', async () => {
@@ -793,7 +793,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
 
          const id = created.writeOff.writeoff_id;
          await rejects(editWriteOff({ writeoffID: id, customerID: cust.customerId, customerInvoiceID: current.customer_invoice_id, unitCost: 80 }), 'Moving a write-off to a different invoice is not supported.');
-         await rejects(editWriteOff({ writeoffID: id, customerID: stranger.customerId, unitCost: 80 }), 'Moving a write-off to a different customer is not supported.');
+         await rejects(editWriteOff({ writeoffID: id, customerID: stranger.customerId, unitCost: 80 }), 'Moving a write-off to a different client is not supported.');
 
          await editWriteOff({ writeoffID: id, customerID: cust.customerId, customerInvoiceID: snap.customer_invoice_id, unitCost: 80, note: 'bigger courtesy' });
          expect(num((await invoiceRow(snap.customer_invoice_id)).remaining_balance_on_invoice)).to.equal(220);
@@ -823,7 +823,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
          const ownJob = await makeJob(cust);
          const otherJob = await makeJob(other);
 
-         await rejects(writeOff(cust, { selectedJobID: otherJob, unitCost: 15 }), 'does not belong to this customer');
+         await rejects(writeOff(cust, { selectedJobID: otherJob, unitCost: 15 }), 'does not belong to this client');
          const { writeOff: row } = await writeOff(cust, { selectedJobID: ownJob, unitCost: 15 });
          expect(row.customer_invoice_id).to.equal(null);
          expect(num(row.writeoff_amount)).to.equal(-15);
@@ -1597,7 +1597,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
          const custB = await makeCustomer('a43-invoice-owner');
          const parentB = await makeParent(custB, { date: daysAgo(3), total: 100 });
 
-         await rejects(pay(custB, parentB.customer_invoice_id, 40, { selectedJobID: jobA }), 'does not belong to this customer');
+         await rejects(pay(custB, parentB.customer_invoice_id, 40, { selectedJobID: jobA }), 'does not belong to this client');
 
          expect(await db('customer_payments').where({ account_id: A, customer_id: custB.customerId })).to.have.lengthOf(0);
          const parentNow = await invoiceRow(parentB.customer_invoice_id);
@@ -1614,7 +1614,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
 
          await rejects(
             editPayment(payment.payment_id, { customerID: custB.customerId, selectedInvoiceID: payment.customer_invoice_id, unitCost: 40, selectedJobID: jobA }),
-            'does not belong to this customer'
+            'does not belong to this client'
          );
 
          expect(await paymentRow(payment.payment_id)).to.deep.equal(before);
@@ -1626,7 +1626,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
          const custB = await makeCustomer('a43-invoice-owner-wo');
          const parentB = await makeParent(custB, { date: daysAgo(3), total: 100 });
 
-         await rejects(writeOff(custB, { customerInvoiceID: parentB.customer_invoice_id, selectedJobID: jobA, unitCost: 25 }), 'does not belong to this customer');
+         await rejects(writeOff(custB, { customerInvoiceID: parentB.customer_invoice_id, selectedJobID: jobA, unitCost: 25 }), 'does not belong to this client');
 
          expect(await db('customer_writeoffs').where({ account_id: A, customer_id: custB.customerId })).to.have.lengthOf(0);
          const parentNow = await invoiceRow(parentB.customer_invoice_id);

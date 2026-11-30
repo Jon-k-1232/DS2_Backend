@@ -59,4 +59,12 @@ function url(route, params={}) {
       .replace(/:([A-Za-z]+)/g,(_,name)=>String(params[name] ?? (name==='userID'||name==='queryUserID'?1:2147483646)))
       .replace('*','retired');
 }
-module.exports={PathScenario,expect,ok,routes,url};
+// Stubbed Bedrock reply for both request paths: Converse reads output/usage, InvokeModel reads body.
+function bedrockReply(text) {
+   return {
+      body: Buffer.from(JSON.stringify({ content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 } })),
+      output: { message: { content: [{ text }] } },
+      usage: { inputTokens: 1, outputTokens: 1 }
+   };
+}
+module.exports={PathScenario,expect,ok,routes,url,bedrockReply};

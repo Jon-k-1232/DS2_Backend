@@ -93,11 +93,11 @@ data "aws_iam_policy_document" "ds2_user_bedrock_comprehend" {
       # Foundation-model ARNs are AWS-owned (no account ID); allow all regions so the
       # fan-out target regions are reachable. Without this, Bedrock returns AccessDenied
       # for the regional foundation-model ARN even though the inference-profile ARN allows.
-      "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-*",
-      "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-5-*",
-      # Cross-region inference-profile ARNs (account-scoped).
-      "arn:aws:bedrock:${var.bedrock_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.anthropic.claude-haiku-*",
-      "arn:aws:bedrock:${var.bedrock_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.anthropic.claude-sonnet-4-5-*",
+      "arn:aws:bedrock:*::foundation-model/anthropic.claude-*",
+      "arn:aws:bedrock:*::foundation-model/openai.gpt-6*",
+      # Inference profiles are scoped to this account and region.
+      "arn:aws:bedrock:${var.bedrock_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.anthropic.claude-*",
+      "arn:aws:bedrock:${var.bedrock_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.openai.gpt-6*"
     ]
   }
 

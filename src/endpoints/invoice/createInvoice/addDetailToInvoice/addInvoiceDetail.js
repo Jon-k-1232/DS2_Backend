@@ -122,7 +122,7 @@ const addInvoiceDetails = async (calculatedInvoices, invoiceQueryData, invoicesT
 
       const customerContactInformation = customerInformation[customer_id];
       if (!customerContactInformation) {
-         throw new Error(`Customer ${customer_id} has no active mailing address on file; add one before invoicing.`);
+         throw new Error(`Client ${customer_id} has no active mailing address on file; add one before invoicing.`);
       }
       const invoiceNumber = incrementAnInvoiceOrQuote(startingInvoiceNumber, i, billingYear);
       const dueDate = statementDate.add(16, 'day').format('MM/DD/YYYY');

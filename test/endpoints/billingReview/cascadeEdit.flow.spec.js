@@ -411,7 +411,7 @@ describe('cascadeEdit applyTransactionEdit (flow)', () => {
          const db = makeDb();
          const err = await caught(edit(db, fullRowPayload({ customer_id: 999 }), { confirmCustomerChange: true }));
          expect(err.code).to.equal(ERRORS.JOB_REQUIRED_FOR_CUSTOMER_CHANGE);
-         expect(err.message).to.match(/does not belong to the new customer/);
+         expect(err.message).to.match(/does not belong to the new client/);
       });
 
       it("refuses a customer in another account", async () => {

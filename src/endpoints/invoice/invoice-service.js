@@ -31,6 +31,11 @@ const applyLastBillGate = (query, createdAtColumn, marker) => {
 const hasLastBillGate = marker =>
    Boolean(marker) && !(typeof marker === 'object' && !(marker instanceof Date) && !marker.created_at && !marker.invoice_date);
 
+// An older parent's balance rolled into the next bill, even if its children were
+// written later. Keep every parent on the last bill date and those without a gate.
+const rolledIntoLastBill = (parent, lastBillDate) =>
+   lastBillDate && new Date(parent.invoice_date) < new Date(lastBillDate);
+
 /**
  * Match every literal draw marker in the batch's notes. Compare as text so a
  * padded or oversized number in a free-form note cannot alias an ID or throw.
@@ -316,7 +321,12 @@ const invoiceService = {
          .leftJoin('recurring_charge_occurrences as occurrence', 'occurrence.transaction_id', 'customer_transactions.transaction_id')
          .where(q => q.whereNull('occurrence.occurrence_id').orWhereNot('occurrence.state', 'skipped'))
          .where(q => q.where(function(){this.whereNotNull('customer_jobs.customer_job_id').whereNotNull('customer_job_types.job_type_id');}).orWhereNotNull('occurrence.occurrence_id'))
-         .select('customer_jobs.*', 'customer_job_types.*', 'customer_transactions.*', 'occurrence.occurrence_id as recurring_occurrence_id')
+         .select(options.gridOnly ? [
+            'customer_job_types.job_description', 'customer_transactions.customer_id', 'customer_transactions.customer_job_id',
+            'customer_transactions.detailed_work_description', 'customer_transactions.is_transaction_billable',
+            'customer_transactions.total_transaction', 'customer_transactions.retainer_id'
+         ] : ['customer_jobs.*', 'customer_job_types.*', 'customer_transactions.*'])
+         .select('occurrence.occurrence_id as recurring_occurrence_id')
          .where('customer_transactions.account_id', accountID)
          .whereIn('customer_transactions.customer_id', customerIDs)
          .whereNull('customer_transactions.customer_invoice_id')
@@ -456,7 +466,7 @@ const invoiceService = {
     * Include parent invoices along with all their children where at least one of the children still has a remaining balance.
     * Include parent invoices along with all their children where a payment has been made after the last invoice date, regardless of the remaining balance.
     */
-   async getOutstandingInvoices(db, accountID, customerIDs, lastBillDateLookup) {
+   async getOutstandingInvoices(db, accountID, customerIDs, lastBillDateLookup, { gridOnly = false } = {}) {
       const outstandingInvoices = {};
 
       // Fetch all parent invoices
@@ -472,7 +482,10 @@ const invoiceService = {
       // one query per parent — N+1 across each billed customer's full history
       // on every Create Invoice run. Ordering carries the row id as a tie-break
       // so equal timestamps can never make an older snapshot look newest.
-      const parentIDs = parentInvoices.map(parent => parent.customer_invoice_id);
+      const parentsForChildren = gridOnly
+         ? parentInvoices.filter(parent => !rolledIntoLastBill(parent, lastBillDateLookup[parent.customer_id]))
+         : parentInvoices;
+      const parentIDs = parentsForChildren.map(parent => parent.customer_invoice_id);
       const allChildren = parentIDs.length
          ? await db.select('*').from('customer_invoices').whereIn('parent_invoice_id', parentIDs).orderBy([{ column: 'created_at', order: 'desc' }, { column: 'customer_invoice_id', order: 'desc' }])
          : [];
@@ -488,19 +501,7 @@ const invoiceService = {
 
          if (!outstandingInvoices[parentInvoice.customer_id]) outstandingInvoices[parentInvoice.customer_id] = [];
 
-         // ROLLING-BALANCE DATE GATE.  When a new monthly invoice is created its
-         // beginning_balance absorbs the prior outstanding amount, but the older
-         // parent's remaining_balance_on_invoice is never zeroed.  If we keep
-         // counting that older parent (or its child snapshots) as outstanding we
-         // double-count the same dollars.  lastBillDate is the date of the most
-         // recent parent invoice for this customer — any parent older than that
-         // has already been rolled forward and must be skipped here, regardless
-         // of whether it has child snapshots from later partial-payment events.
-         if (lastBillDate) {
-            const billDate = new Date(lastBillDate);
-            const invoiceDate = new Date(parentInvoice.invoice_date);
-            if (invoiceDate < billDate) return;
-         }
+         if (rolledIntoLastBill(parentInvoice, lastBillDate)) return;
 
          // Include parent invoices that do not have children and have a remaining balance
          if (Number(parentInvoice.remaining_balance_on_invoice) !== 0 && !children.length) {

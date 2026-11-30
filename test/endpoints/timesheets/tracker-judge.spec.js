@@ -89,9 +89,11 @@ describe('tracker judge posting boundary', () => {
          if (String(chunk).startsWith('{"_aws"')) { events.push(JSON.parse(chunk)); return true; }
          return write.call(this, chunk, ...args);
       };
-      const body = Buffer.from(JSON.stringify({ content: [{ type: 'text', text:
-         '{"suggested_general_work_description_id":6,"category_confidence":1}' }] }));
-      bedrock._setClientsForTest({ bedrockClient: { send: async () => ({ body }) }, s3Client: { send: async () => {} } });
+      const text = '{"suggested_general_work_description_id":6,"category_confidence":1}';
+      const body = Buffer.from(JSON.stringify({ content: [{ type: 'text', text }] }));
+      // Answers both request paths: Converse reads output, InvokeModel reads body.
+      const reply = { body, output: { message: { content: [{ text }] } } };
+      bedrock._setClientsForTest({ bedrockClient: { send: async () => reply }, s3Client: { send: async () => {} } });
       try {
          for (const [mode, decision, metric] of [['shadow','auto_insert','ai.autoPosted'],['enforce','hold','ai.held']]) {
             events.length = 0;

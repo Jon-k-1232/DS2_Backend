@@ -102,7 +102,7 @@ const assertJobBelongsToCustomer = async (db, customerJobID, customerID, account
    const [job] = await jobService.getSingleJob(db, customerJobID, accountID);
    if (!job) throw new Error('Selected job was not found.');
    if (Number(job.customer_id) !== Number(customerID)) {
-      throw new Error('Selected job does not belong to this customer.');
+      throw new Error('Selected job does not belong to this client.');
    }
    return job;
 };
@@ -126,7 +126,7 @@ const loadOwnedRetainerChain = async (trx, { accountId, customerId, retainerId }
    const chain = rootId ? await retainerService.getRetainerChain(trx, Number(accountId), rootId) : [];
    if (!chain.length) throw ruleError('Retainer was not found.', 404);
    if (chain.some(row => Number(row.customer_id) !== Number(customerId) || Number(row.account_id) !== Number(accountId))) {
-      throw ruleError('The selected retainer/prepayment belongs to a different customer than this transaction.');
+      throw ruleError('The selected retainer/prepayment belongs to a different client than this transaction.');
    }
    return { rootId: Number(rootId), chain, latest: chain[chain.length - 1] };
 };
@@ -778,7 +778,7 @@ const updateTransactionCore = async (db, { accountId, transaction, actorId, mark
          accountId: accountID,
          transactionId: transaction.transactionID,
          customerId: transaction.customerID,
-         customerMismatchMessage: 'Moving a transaction to a different customer is not supported. Delete it and re-enter it for the correct customer.'
+         customerMismatchMessage: 'Moving a transaction to a different client is not supported. Delete it and re-enter it for the correct client.'
       });
 
       // If the STORED transaction is attached to an invoice, do not allow update.

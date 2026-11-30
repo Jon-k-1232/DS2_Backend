@@ -184,8 +184,8 @@ const readJobs=async(req,res)=>{
          options.currentCycle=req.query.currentCycle==='true';
       }
       if(customerId){
-         if(!/^[1-9]\d*$/.test(customerId) || Number(customerId)>2147483647)throw ruleError('Invalid customer.',400);
-         if(!await req.app.get('db')('customers').where({account_id:Number(req.params.accountID),customer_id:Number(customerId)}).first())throw ruleError('Customer not found.',404);
+         if(!/^[1-9]\d*$/.test(customerId) || Number(customerId)>2147483647)throw ruleError('Invalid client.',400);
+         if(!await req.app.get('db')('customers').where({account_id:Number(req.params.accountID),customer_id:Number(customerId)}).first())throw ruleError('Client not found.',404);
       }
       for(const key of ['jobTypeId','categoryId'])if(req.query[key]!=null){if(typeof req.query[key]!=='string'|| !/^[1-9]\d*$/.test(req.query[key]) || Number(req.query[key])>2147483647)throw ruleError('Invalid '+key+'.',400);options[key]=Number(req.query[key]);}
       const {jobs,totalCount}=await jobService.getJobsPage(req.app.get('db'),req.params.accountID,{...options,customerId,latest:true});
@@ -228,14 +228,14 @@ jobRouter.route('/updateJob/:accountID/:userID').put(jsonParser, async (req, res
 
             const linkedTransactions = await transactionsService.getTransactionsByJobID(trx, accountID, familyIds);
             for (const t of linkedTransactions) await require('../invoice/sentInvoiceLocks').assertUnlocked(trx, accountID, 'customer_transactions', t.transaction_id);
-            if (linkedTransactions.length) throw ruleError('Cannot reassign this job to a different customer: transactions are linked to it or one of its prior versions.', 409);
+            if (linkedTransactions.length) throw ruleError('Cannot reassign this job to a different client: transactions are linked to it or one of its prior versions.', 409);
 
             const writeOffResults = await Promise.all(familyIds.map(familyId => writeOffsService.getWriteOffsByJobID(trx, accountID, familyId)));
-            if (writeOffResults.some(rows => rows.length)) throw ruleError('Cannot reassign this job to a different customer: write offs are linked to it or one of its prior versions.', 409);
+            if (writeOffResults.some(rows => rows.length)) throw ruleError('Cannot reassign this job to a different client: write offs are linked to it or one of its prior versions.', 409);
 
             // No payments-service method filters by job id; query directly (same as deleteJob below).
             const linkedPayments = await trx.select('payment_id').from('customer_payments').where('account_id', accountID).whereIn('customer_job_id', familyIds);
-            if (linkedPayments.length) throw ruleError('Cannot reassign this job to a different customer: payments are linked to it or one of its prior versions.', 409);
+            if (linkedPayments.length) throw ruleError('Cannot reassign this job to a different client: payments are linked to it or one of its prior versions.', 409);
 
             // Nothing is linked — checked under the SAME lock this write now
             // holds, so no writer for either customer can interleave between

@@ -71,7 +71,7 @@ describe('DS2 AI CloudWatch metrics', () => {
    it('reports priced zeroes, latency, terminal errors and malformed JSON without changing invocation results', async () => {
       const audit = [];
       const db = () => ({ insert: row => ({ returning: async () => { audit.push(row); return [1]; } }) });
-      const options = { db, accountId: 7, system: 'private test input', messages: [], feature: 'category_haiku',
+      const options = { db, accountId: 7, system: 'private test input', messages: [], feature: 'category_haiku', knownNames: [],
          modelId: 'us.anthropic.claude-haiku-4-5-20251001-v1:0' };
       const body = text => Buffer.from(JSON.stringify({ content: [{ type: 'text', text }] }));
       const replies = [body('{"ok":true}'), body('invalid')];

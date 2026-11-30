@@ -485,7 +485,7 @@ describe('Jobs / master-data HTTP route coverage (job, jobCategories, jobTypes, 
          // its prior versions (see deleteJob's identical family-wide guard) -
          // repointing would silently strand this already-recorded transaction
          // under the OLD customer while the job itself moved to the new one.
-         expectEnvelopeRefused(res, /cannot reassign this job to a different customer/i, 'updateJob blocked cross-customer reassignment');
+         expectEnvelopeRefused(res, /cannot reassign this job to a different client/i, 'updateJob blocked cross-customer reassignment');
 
          const updatedJob = await h.db('customer_jobs').where('customer_job_id', job.customer_job_id).first();
          expect(Number(updatedJob.customer_id), 'job must stay on its original customer').to.equal(FIXTURE_CUSTOMER_A);
@@ -625,7 +625,7 @@ describe('Jobs / master-data HTTP route coverage (job, jobCategories, jobTypes, 
             // job-ownership check must have seen the NEW customer and refused,
             // so no transaction was left pointing at a job under a different customer.
             expect(Number(jobRow.customer_id)).to.equal(FIXTURE_CUSTOMER_B);
-            expect(txnRes.body.message).to.match(/does not belong to this customer/i);
+            expect(txnRes.body.message).to.match(/does not belong to this client/i);
          }
       });
 

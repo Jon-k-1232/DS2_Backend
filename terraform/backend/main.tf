@@ -157,6 +157,11 @@ data "aws_secretsmanager_secret" "app_jwt" {
   name = "backend/dev/APP_JWT_SECRET"
 }
 
+# Bearer token for the on-prem LLM gateway. The secret must exist before plan.
+data "aws_secretsmanager_secret" "local_llm_token" {
+  name = "ds2-prod-local-llm-token"
+}
+
 locals {
   ecs_db_secret_arn = var.use_app_db_login ? aws_secretsmanager_secret.app_db_credentials.arn : data.aws_secretsmanager_secret.db_credentials.arn
 
@@ -165,8 +170,9 @@ locals {
     DATABASE_USER     = "${local.ecs_db_secret_arn}:username::"
     DATABASE_PASSWORD = "${local.ecs_db_secret_arn}:password::"
     JWT_SECRET        = data.aws_secretsmanager_secret.app_jwt.arn
+    LOCAL_LLM_TOKEN   = data.aws_secretsmanager_secret.local_llm_token.arn
   }
-  
+
   # Non-sensitive environment variables
   ecs_environment = {
     NODE_ENV                = var.node_env
@@ -196,11 +202,11 @@ locals {
     # feature flag is "off" out of the box; flip per-environment in
     # *.auto.tfvars when ready to roll out.
     BEDROCK_REGION                    = var.bedrock_region
-    BEDROCK_MODEL_TIMETRACKER         = var.bedrock_model_timetracker
-    BEDROCK_MODEL_TIMETRACKER_FAST    = var.bedrock_model_timetracker_fast
+    LOCAL_LLM_URL                     = var.local_llm_url
     LLM_LOG_BUCKET                    = var.llm_log_bucket
     TIME_TRACKER_AI_FEATURE_FLAG      = var.time_tracker_ai_feature_flag
     TIME_TRACKER_AI_TEST_ACCOUNT_IDS  = var.time_tracker_ai_test_account_ids
+    TIME_TRACKER_JUDGE                = var.time_tracker_judge
     AUTO_INSERT_CONFIDENCE_THRESHOLD  = var.auto_insert_confidence_threshold
     # Force UTC on the runtime so JS Date serialization to Postgres date
     # columns is stable regardless of host timezone.
@@ -359,7 +365,8 @@ resource "aws_iam_role_policy" "ecs_execution_secrets" {
         Resource = [
           data.aws_secretsmanager_secret.db_credentials.arn,
           aws_secretsmanager_secret.app_db_credentials.arn,
-          data.aws_secretsmanager_secret.app_jwt.arn
+          data.aws_secretsmanager_secret.app_jwt.arn,
+          data.aws_secretsmanager_secret.local_llm_token.arn
         ]
       }
     ]
@@ -460,11 +467,11 @@ resource "aws_iam_role_policy" "ecs_task_bedrock" {
           # account ID) must use a wildcard region; regional scoping returns
           # AccessDenied when Bedrock targets a non-home region. This matches
           # the IAM-user grant in terraform/s3/prod/iam.tf.
-          "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-*",
-          "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-5-*",
-          # Inference-profile ARNs are account-scoped — region stays bedrock_region.
-          "arn:aws:bedrock:${var.bedrock_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.anthropic.claude-haiku-*",
-          "arn:aws:bedrock:${var.bedrock_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.anthropic.claude-sonnet-4-5-*"
+          "arn:aws:bedrock:*::foundation-model/anthropic.claude-*",
+          "arn:aws:bedrock:*::foundation-model/openai.gpt-6*",
+          # Inference profiles are scoped to this account and region.
+          "arn:aws:bedrock:${var.bedrock_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.anthropic.claude-*",
+          "arn:aws:bedrock:${var.bedrock_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.openai.gpt-6*"
         ]
       }
     ]

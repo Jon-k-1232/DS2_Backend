@@ -45,14 +45,14 @@ function validateLedgerInput(data, kind, { update = false } = {}) {
 
    if (!update || data.customerID !== undefined) {
       const id = data.customerID;
-      if (!scalarNumber(id) || !Number.isSafeInteger(Number(id)) || Number(id) < 1 || Number(id) > 2147483647) invalid('customerID must be a positive integer ID.');
+      if (!scalarNumber(id) || !Number.isSafeInteger(Number(id)) || Number(id) < 1 || Number(id) > 2147483647) invalid('Client ID must be a positive integer.');
    }
 
    const optionalIDs = kind === 'payment' ? ['selectedJobID', 'selectedInvoiceID', 'selectedRetainerID'] : kind === 'writeoff' ? ['selectedJobID', 'customerInvoiceID'] : [];
    for (const field of optionalIDs) {
       const value = data[field];
       if (emptySelection(value)) continue;
-      if (!scalarNumber(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1 || Number(value) > 2147483647) invalid(`${field} must be a positive integer ID or an empty selection.`);
+      if (!scalarNumber(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1 || Number(value) > 2147483647) invalid(field === 'customerInvoiceID' ? 'Client invoice ID must be a positive integer or an empty selection.' : `${field} must be a positive integer ID or an empty selection.`);
    }
 
    if (kind === 'writeoff' && (!update || data.selectedDate !== undefined)) validateWriteOffDate(data.selectedDate);

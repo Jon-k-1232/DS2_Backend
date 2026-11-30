@@ -23,11 +23,13 @@ describe('integration: billing-correctness regression', function () {
       bedrockMod._setClientsForTest({
          bedrockClient: {
             send: async () => {
+               const text = JSON.stringify({ suggested_general_work_description_id: 90031, suggested_job_category_id: 90001, suggested_job_type_id: 900201, suggested_category_label: 'Tax Return Preparation', category_confidence: 0.95, ai_reason: 'stub' });
                const body = JSON.stringify({
-                  content: [{ type: 'text', text: JSON.stringify({ suggested_general_work_description_id: 90031, suggested_job_category_id: 90001, suggested_job_type_id: 900201, suggested_category_label: 'Tax Return Preparation', category_confidence: 0.95, ai_reason: 'stub' }) }],
+                  content: [{ type: 'text', text }],
                   usage: { input_tokens: 500, output_tokens: 50 }
                });
-               return { body: Buffer.from(body) };
+               // Answers both request paths: Converse reads output/usage, InvokeModel reads body.
+               return { body: Buffer.from(body), output: { message: { content: [{ text }] } }, usage: { inputTokens: 500, outputTokens: 50 } };
             }
          },
          s3Client: null

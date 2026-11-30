@@ -15,7 +15,7 @@ const fmtMoney = n => `$${Number(n || 0).toLocaleString('en-US', { minimumFracti
 const buildStatementData = async (db, accountId, customerId, { start, end }) => db.transaction(async readTrx => {
    await readTrx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
    const customer = await auditService.getCustomer(readTrx, accountId, customerId);
-   if (!customer) throw new Error('No matching customer record found.');
+   if (!customer) throw new Error('No matching client record found.');
 
    const [invoices, payments, writeoffs, transactions, retainers, retainerEvents] = await Promise.all([
       auditService.getInvoices(readTrx, accountId, customerId),

@@ -76,14 +76,14 @@ describe('scenario lifecycle X: input, permission, ownership and state refusals 
       ['negative duration', { transactionType: 'Time', minutes: -1 }, /rounded up to \d+-minute increments/i],
       ['nonnumeric duration', { transactionType: 'Time', minutes: 'no' }, /rounded up to \d+-minute increments/i],
       ['invalid type', { transactionType: 'Payment' }, /transaction_type/i],
-      ['missing customer', { customerID: 999999 }, /customer/i],
-      ['foreign customer', { customerID: 70001 }, /customer/i],
+      ['missing customer', { customerID: 999999 }, /client/i],
+      ['foreign customer', { customerID: 70001 }, /client/i],
       ['missing job', { customerJobID: 999999 }, /job/i],
       ['other customer job', { customerJobID: 1 }, /job/i],
       ['foreign job', { customerJobID: 70001 }, /job/i],
       ['foreign employee', { loggedForUserID: 70001 }, /user|employee/i],
       ['missing description', { selectedGeneralWorkDescriptionID: 999999 }, /description/i],
-      ['foreign retainer', { selectedRetainerID: 1 }, /different customer/i],
+      ['foreign retainer', { selectedRetainerID: 1 }, /different client/i],
       ['missing retainer', { selectedRetainerID: 999999 }, /retainer/i]
    ]) it(`X work ${label}`, async () => {
       await s.reject(() => s.post('/transactions/createTransaction/1/1', { transaction: s.transaction(other, oj, 100, overrides) }), pattern, other, workBalance);
@@ -97,8 +97,8 @@ describe('scenario lifecycle X: input, permission, ownership and state refusals 
       ['zero', { unitCost: 0 }, /amount/i], ['subcent', { unitCost: 0.001 }, /amount/i], ['nan', { unitCost: 'NaN' }, /amount/i],
       ['date', { transactionDate: 'not-a-date' }, /date/i], ['missing invoice', { selectedInvoiceID: null }, /invoice/i],
       ['unknown invoice', { selectedInvoiceID: 999999 }, /invoice/i], ['foreign job', { selectedJobID: 70001 }, /job/i],
-      ['other customer', { customerID: 1 }, /different customer/i], ['foreign customer', { customerID: 70001 }, /customer/i],
-      ['wrong retainer owner', { selectedRetainerID: 1 }, /different customer/i], ['unknown retainer', { selectedRetainerID: 999999 }, /retainer/i],
+      ['other customer', { customerID: 1 }, /different customer/i], ['foreign customer', { customerID: 70001 }, /client/i],
+      ['wrong retainer owner', { selectedRetainerID: 1 }, /different client/i], ['unknown retainer', { selectedRetainerID: 999999 }, /retainer/i],
       ['funding without invoice', { selectedInvoiceID: null, selectedRetainerID: 1, holdAsPrepayment: true }, /invoice/i],
       ['overpayment', { unitCost: 201 }, /exceed/i]
    ]) it(`X receipt ${label}`, async () => {
@@ -107,7 +107,7 @@ describe('scenario lifecycle X: input, permission, ownership and state refusals 
    for (const [label, overrides, pattern] of [
       ['zero', { unitCost: 0 }, /amount/i], ['subcent', { unitCost: 0.001 }, /amount/i], ['nan', { unitCost: 'NaN' }, /amount/i],
       ['date', { selectedDate: 'not-a-date' }, /date/i], ['reason', { writeoffReason: '' }, /reason/i],
-      ['foreign customer', { customerID: 70001 }, /customer/i], ['wrong customer invoice', { customerID: 1 }, /different customer/i],
+      ['foreign customer', { customerID: 70001 }, /client/i], ['wrong customer invoice', { customerID: 1 }, /different customer/i],
       ['unknown invoice', { customerInvoiceID: 999999 }, /invoice/i], ['other customer job', { selectedJobID: 1 }, /job/i],
       ['over-credit', { unitCost: 201 }, /exceed/i]
    ]) it(`X writeoff ${label}`, async () => {
@@ -115,7 +115,7 @@ describe('scenario lifecycle X: input, permission, ownership and state refusals 
    });
    for (const overrides of [{ unitCost: 0 }, { unitCost: 0.001 }, { unitCost: 'NaN' }, { typeOfHold: '' }, { customerID: 70001 }, { customerID: 999999 }]) {
       it(`X retainer create refuses ${JSON.stringify(overrides)}`, async () => {
-         await s.reject(() => s.post('/retainers/createRetainer/1/1', { retainer: { customerID: other.id, unitCost: 40, typeOfHold: 'Retainer', ...overrides } }), /amount|hold|customer/i, other, workBalance);
+         await s.reject(() => s.post('/retainers/createRetainer/1/1', { retainer: { customerID: other.id, unitCost: 40, typeOfHold: 'Retainer', ...overrides } }), /amount|hold|client/i, other, workBalance);
       });
    }
    it('X retainer update refuses a subcent amount that rounds to zero', async () => {

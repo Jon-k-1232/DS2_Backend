@@ -82,10 +82,11 @@ data "aws_iam_policy_document" "ds2_user_bedrock_comprehend" {
     resources = [
       # Cross-region inference profiles (us.*) fan out to us-east-1, us-east-2, us-west-2.
       # Foundation-model ARNs are AWS-owned (no account ID); allow all regions.
-      "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-*",
-      "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-5-*",
-      "arn:aws:bedrock:${var.bedrock_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.anthropic.claude-haiku-*",
-      "arn:aws:bedrock:${var.bedrock_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.anthropic.claude-sonnet-4-5-*",
+      "arn:aws:bedrock:*::foundation-model/anthropic.claude-*",
+      "arn:aws:bedrock:*::foundation-model/openai.gpt-6*",
+      # Inference profiles are scoped to this account and region.
+      "arn:aws:bedrock:${var.bedrock_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.anthropic.claude-*",
+      "arn:aws:bedrock:${var.bedrock_region}:${data.aws_caller_identity.current.account_id}:inference-profile/us.openai.gpt-6*"
     ]
   }
 

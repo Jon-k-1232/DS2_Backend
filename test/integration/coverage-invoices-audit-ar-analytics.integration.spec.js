@@ -377,8 +377,8 @@ describe('integration: coverage — invoices, account audit, accounts receivable
             .as('admin')
             .post(`/invoices/createInvoice/${A}/${U}`)
             .send({ invoiceConfiguration: { invoicesToCreate: [], invoiceCreationSettings: { isFinalized: true } } });
-         const body = expectEnvelopeRefused(res, /Select at least one customer/, 'createInvoice (empty selection)');
-         expect(body.message).to.include('Select at least one customer');
+         const body = expectEnvelopeRefused(res, /Select at least one client/, 'createInvoice (empty selection)');
+         expect(body.message).to.include('Select at least one client');
       });
       it('isRoughDraft + isCsvOnly build a downloadable zip but persist no invoice or transaction rows', async () => {
          const before = await db('customer_invoices').where({ account_id: A, customer_id: custA.customerId }).count({ count: '*' }).first();
@@ -1281,7 +1281,7 @@ describe('integration: coverage — invoices, account audit, accounts receivable
       it('unknown customer id returns a clean error envelope, not a crash', async () => {
          const res = await h.as('admin').get(`/customer/statement/${A}/${U}/999999999`);
          expect(res.status).to.equal(500);
-         expect(res.body.message).to.include('No matching customer record found');
+         expect(res.body.message).to.include('No matching client record found');
       });
       it("returns application/pdf bytes for custA's statement", async () => {
          const res = await h.as('admin').get(`/customer/statement/${A}/${U}/${custA.customerId}`);

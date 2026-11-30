@@ -31,7 +31,7 @@ const findMatchingRetainer = async (db, retainerID, accountID, payment_amount, c
       throw ruleError('No matching retainer found for this payment.');
    }
    if (customerID != null && Number(latest.customer_id) !== Number(customerID)) {
-      throw ruleError('The selected retainer belongs to a different customer than this payment.');
+      throw ruleError('The selected retainer belongs to a different client than this payment.');
    }
 
    // Retainer balances are stored NEGATIVE (credits held for the customer).
@@ -89,7 +89,7 @@ const updateRetainerCore = (db, { accountId, retainerFields }) =>
       const [row] = await retainerService.getSingleRetainer(trx, accountId, retainerID);
 
       if (Number.isInteger(retainerFields.customer_id) && retainerFields.customer_id > 0 && retainerFields.customer_id !== Number(row.customer_id)) {
-         throw ruleError('Moving a retainer to a different customer is not supported. Delete it and re-enter it for the correct customer.');
+         throw ruleError('Moving a retainer to a different client is not supported. Delete it and re-enter it for the correct client.');
       }
 
       const rootID = row.parent_retainer_id || row.retainer_id;

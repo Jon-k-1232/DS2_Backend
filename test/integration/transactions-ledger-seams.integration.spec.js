@@ -645,7 +645,7 @@ describe('integration: transaction ledger seams (atomic + locked CRUD, retainer 
          const before = await ledgerState([cust, other]);
 
          const res = await http.create(newForm(cust, job, { selectedRetainerID: otherRoot.retainer_id }));
-         expectEnvelopeRefused(res, /belongs to a different customer than this transaction/, 'cross-customer create');
+         expectEnvelopeRefused(res, /belongs to a different client than this transaction/, 'cross-customer create');
 
          expect(await ledgerState([cust, other])).to.deep.equal(before);
       });
@@ -659,7 +659,7 @@ describe('integration: transaction ledger seams (atomic + locked CRUD, retainer 
          const before = await ledgerState([cust, other]);
 
          const res = await http.update(formFor(entry, { isTransactionBillable: true, selectedRetainerID: otherRoot.retainer_id }));
-         expectEnvelopeRefused(res, /belongs to a different customer than this transaction/, 'cross-customer fund on update');
+         expectEnvelopeRefused(res, /belongs to a different client than this transaction/, 'cross-customer fund on update');
          expect(await ledgerState([cust, other])).to.deep.equal(before);
       });
 
@@ -706,9 +706,9 @@ describe('integration: transaction ledger seams (atomic + locked CRUD, retainer 
 
          const before = await ledgerState([cust, other]);
 
-         expectEnvelopeRefused(await http.update(formFor(entry, { unitCost: 40, totalTransaction: 40 })), /belongs to a different customer/, 'amount edit');
-         expectEnvelopeRefused(await http.update(formFor(entry, { isTransactionBillable: false })), /belongs to a different customer/, 'non-billable');
-         expectEnvelopeRefused(await http.remove(formFor(entry)), /belongs to a different customer/, 'delete');
+         expectEnvelopeRefused(await http.update(formFor(entry, { unitCost: 40, totalTransaction: 40 })), /belongs to a different client/, 'amount edit');
+         expectEnvelopeRefused(await http.update(formFor(entry, { isTransactionBillable: false })), /belongs to a different client/, 'non-billable');
+         expectEnvelopeRefused(await http.remove(formFor(entry)), /belongs to a different client/, 'delete');
          expect(await ledgerState([cust, other])).to.deep.equal(before);
       });
    });

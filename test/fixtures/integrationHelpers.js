@@ -96,8 +96,10 @@ const installStubbedAws = ({ categoryConfidence = 0.92, vagueConfidence = 0.5 } 
    bedrock._setClientsForTest({
       bedrockClient: {
          send: async command => {
-            const body = JSON.parse(command.input.body);
-            const system = String(body.system || '');
+            // 5.5 ids arrive as Converse input; older ids as an InvokeModel body.
+            const converse = command.input.body === undefined;
+            const body = converse ? command.input : JSON.parse(command.input.body);
+            const system = [].concat(body.system || '').map(s => s.text ?? s).join('\n');
             const text = (body.messages || []).map(m => (m.content || []).map(c => c.text || '').join('\n')).join('\n');
             prompts.push({ system, text });
             let json;
@@ -119,8 +121,12 @@ const installStubbedAws = ({ categoryConfidence = 0.92, vagueConfidence = 0.5 } 
                   ai_reason: VAGUE_NOTES.has(notes) ? 'stub: notes too sparse' : 'stub: confident'
                };
             }
+            const reply = JSON.stringify(json);
+            if (converse) {
+               return { output: { message: { content: [{ text: reply }] } }, usage: { inputTokens: 800, outputTokens: 80 } };
+            }
             return {
-               body: Buffer.from(JSON.stringify({ content: [{ type: 'text', text: JSON.stringify(json) }], usage: { input_tokens: 800, output_tokens: 80 } }))
+               body: Buffer.from(JSON.stringify({ content: [{ type: 'text', text: reply }], usage: { input_tokens: 800, output_tokens: 80 } }))
             };
          }
       },

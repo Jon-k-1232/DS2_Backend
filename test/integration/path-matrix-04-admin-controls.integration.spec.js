@@ -55,13 +55,13 @@ describe('Path matrix: account, authentication and defensive save controls',func
  for(const token of ['malformed',null])it(`requireAuth | ${token?'malformed token':'expired token'} refuses without writes`,async()=>{
   await s.refused(()=>s.request.get('/initialData/initialBlob/1/1').set('Authorization','Bearer '+(token||s.token('sa',{expiresIn:-1}))),401,401,token?/^Unauthorized request$/:/^Expired token$/);
  });
- for(const [svc,method,message] of [[customer,'createCustomer','Error Inserting Customer Into Customer Table.'],[customer,'createCustomerInformation','Error Inserting Customer Into Customer Information Table.'],[recurring,'createRecurringCustomer','Error Inserting Customer Into Recurring Customer Table.']])it(`POST /customer/createCustomer | ${method} empty return rolls back all writes`,async()=>{
+ for(const [svc,method,message] of [[customer,'createCustomer','Error Inserting Client Into Client Table.'],[customer,'createCustomerInformation','Error Inserting Client Into Client Information Table.'],[recurring,'createRecurringCustomer','Error Inserting Client Into Recurring Client Table.']])it(`POST /customer/createCustomer | ${method} empty return rolls back all writes`,async()=>{
   const payload=s.customerBody('PM failed customer '+method,{isCustomerRecurring:true,recurringAmount:10,billingCycle:1,subscriptionFrequency:'Monthly'});
   await s.stub(svc,method,async()=>({}),()=>s.refused(()=>s.post('/customer/createCustomer/1/1',{customer:payload}),200,500,new RegExp(message.replaceAll('.','\\.'))));
  });
  it('PUT /customer/updateCustomer | lost update target rolls back with no contact/evidence writes',async()=>{
   const c=await s.customer('PM suppressed customer update');
-  await s.stub(customer,'updateCustomer',async()=>undefined,()=>s.refused(()=>s.put('/customer/updateCustomer/1/1',{customer:c.payload}),200,500,/Customer was not found/));
+  await s.stub(customer,'updateCustomer',async()=>undefined,()=>s.refused(()=>s.put('/customer/updateCustomer/1/1',{customer:c.payload}),200,500,/Client was not found/));
  });
  it('PUT /jobTypes/updateJobType | target disappears after preflight: 404 without writes',async()=>{
   await s.stub(jobTypes,'updateJobType',async()=>0,()=>s.refused(()=>s.put('/jobTypes/updateJobType/1/1',{jobType:{jobTypeID:1,customerJobCategory:1,jobDescription:'unchanged',bookRate:10,estimatedStraightTime:6,isActive:true}}),404,404,/Job type not found/));

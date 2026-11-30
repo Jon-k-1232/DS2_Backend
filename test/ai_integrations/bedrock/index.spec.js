@@ -20,7 +20,8 @@ describe('bedrock invokeBedrockClaude', () => {
          system: 'sys',
          messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
          accountId: 1,
-         feature: 'category_haiku'
+         feature: 'category_haiku',
+         knownNames: []
       });
       expect(result.json).to.deep.equal({ category_confidence: 0.9, ai_reason: 'clear' });
       expect(result.inputTokens).to.equal(1000);
@@ -46,7 +47,8 @@ describe('bedrock invokeBedrockClaude', () => {
          system: 'sys',
          messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
          accountId: 1,
-         feature: 'smoke_test'
+         feature: 'smoke_test',
+         piiFree: true
       });
       expect(calls).to.equal(2);
       expect(result.json).to.deep.equal({ ok: true });
@@ -64,7 +66,8 @@ describe('bedrock invokeBedrockClaude', () => {
             system: 'sys',
             messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
             accountId: 1,
-            feature: 'smoke_test'
+            feature: 'smoke_test',
+            piiFree: true
          });
       } catch (e) {
          caught = e;
@@ -84,7 +87,8 @@ describe('bedrock invokeBedrockClaude', () => {
             system: 'sys',
             messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
             accountId: 1,
-            feature: 'category_haiku'
+            feature: 'category_haiku',
+            knownNames: []
          });
       } catch (e) {
          caught = e;
@@ -103,28 +107,43 @@ describe('Bedrock Converse', () => {
          return { stopReason: 'end_turn', output: { message: { content: [{ text: '{"ok":true}' }] } } };
       } }, s3Client: { send: async () => {} } });
       const result = await invokeBedrockModel({ modelId: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
-         messages: [], maxTokens: 400, temperature: 0.1 });
+         messages: [], maxTokens: 400, temperature: 0.1, knownNames: [] });
       expect(config).to.deep.equal({ maxTokens: 400, temperature: 0.1 });
       expect(result).to.include({ status: 'ok', text: '{"ok":true}' });
       expect(result.json).to.deep.equal({ ok: true });
    });
 
-   it('rejects even parseable JSON at max_tokens and audits its usage and unknown cost', async () => {
+   it('omits temperature and applies the reasoning output budget for a Fable id', async () => {
+      let config;
+      _setClientsForTest({ bedrockClient: { send: async command => {
+         config = command.input.inferenceConfig;
+         return { stopReason: 'end_turn', output: { message: { content: [{ text: '{"ok":true}' }] } } };
+      } }, s3Client: { send: async () => {} } });
+      const options = { modelId: 'us.anthropic.claude-fable-5-2', messages: [], maxTokens: 400, temperature: 0.1, knownNames: [] };
+      for (const invoke of [invokeBedrockModel, invokeBedrockClaude]) {
+         config = undefined;
+         const result = await invoke(options);
+         expect(config).to.deep.equal({ maxTokens: 1500 });
+         expect(result.json).to.deep.equal({ ok: true });
+      }
+   });
+
+   it('rejects even parseable JSON at max_tokens and audits its usage and cost', async () => {
       const audit = [];
       const db = () => ({ insert: row => ({ returning: async () => { audit.push(row); return [1]; } }) });
       const response = { stopReason: 'max_tokens', usage: { inputTokens: 12, outputTokens: 1500 },
          output: { message: { content: [{ text: '{"ok":true}' }] } } };
       _setClientsForTest({ bedrockClient: { send: async () => response }, s3Client: { send: async () => {} } });
-      const options = { modelId: 'us.anthropic.claude-haiku-5-5', messages: [], db, accountId: 1 };
+      const options = { modelId: 'us.anthropic.claude-haiku-5-5', messages: [], db, accountId: 1, knownNames: [] };
       const result = await invokeBedrockModel(options);
-      expect(result).to.include({ status: 'truncated', json: null, text: '', cost: null });
+      expect(result).to.include({ status: 'truncated', json: null, text: '', cost: 0.000751 });
       const error = await invokeBedrockClaude(options).catch(err => err);
       expect(error).to.be.an('error');
       expect(error.status).to.equal('truncated');
       expect(error.message).to.include('max_tokens');
       expect(audit).to.have.length(2);
       for (const row of audit) expect(row).to.include({
-         status: 'truncated', input_tokens: 12, output_tokens: 1500, cost_usd: null
+         status: 'truncated', input_tokens: 12, output_tokens: 1500, cost_usd: 0.000751
       });
    });
 
@@ -139,8 +158,8 @@ describe('Bedrock Converse', () => {
       }, s3Client: { send: async () => {} } });
       const audit = [];
       const db = () => ({ insert: row => ({ returning: async () => { audit.push(row); return [1]; } }) });
-      const options = { modelId: 'us.anthropic.claude-haiku-5-5', messages: [], db, accountId: 1 };
-      const message = 'Bedrock response truncated (model_context_window_exceeded)';
+      const options = { modelId: 'us.anthropic.claude-haiku-5-5', messages: [], db, accountId: 1, knownNames: [] };
+      const message ='Bedrock response truncated (model_context_window_exceeded)';
       const result = await invokeBedrockModel(options);
       expect(result).to.include({ status: 'truncated', json: null, text: '', error: message });
       for (const modelId of [options.modelId, 'us.anthropic.claude-haiku-4-5-20251001-v1:0']) {

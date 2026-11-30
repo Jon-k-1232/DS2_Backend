@@ -91,8 +91,8 @@ describe('scenario lifecycle J: finalization races and dependency guards (08-int
       ok(await s.del(`/jobs/deleteJob/${job.customer_job_id}/1/1`)); await s.check(anchor, billed); await s.check(target, { n: 0, b: 0 });
    });
    it('J missing customer and suppressed profile update refuse without changing rows', async () => {
-      await s.reject(() => s.post('/jobs/createJob/1/1', { job: s.jobBody({ id: 0 }, 4) }), /No customer selected/, anchor, billed);
-      await suppress('customers', () => s.reject(() => s.put('/customer/updateCustomer/1/1', { customer: { ...anchor.payload, customerStreet: 'Never saved' } }), /Customer was not found/));
+      await s.reject(() => s.post('/jobs/createJob/1/1', { job: s.jobBody({ id: 0 }, 4) }), /No client selected/, anchor, billed);
+      await suppress('customers', () => s.reject(() => s.put('/customer/updateCustomer/1/1', { customer: { ...anchor.payload, customerStreet: 'Never saved' } }), /Client was not found/));
       await s.check(anchor, billed);
    });
    it('J a legacy parent with only a payment child refuses deletion until that payment is removed', async () => {
@@ -114,7 +114,7 @@ describe('scenario lifecycle J: finalization races and dependency guards (08-int
       inv = await legacy(c, 'MOVED', 0);
       try {
          const [response] = await queue(c, [() => deleteInvoice(inv)], blocker => blocker('customer_invoices').where({ customer_invoice_id: inv.customer_invoice_id }).update({ customer_id: target.id }));
-         refused(response, /changed customer/);
+         refused(response, /changed client/);
       } finally { await s.db('customer_invoices').where({ customer_invoice_id: inv.customer_invoice_id }).update({ customer_id: c.id }); }
       await s.check(c, { n: 0, b: 0 }); await s.check(target, { n: 0, b: 0 }); ok(await deleteInvoice(inv)); await s.check(c, { n: 0, b: 0 });
    });

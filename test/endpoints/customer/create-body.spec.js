@@ -26,16 +26,16 @@ describe('customer creation request bodies', () => {
    });
    afterEach(() => Object.assign(auth, original));
 
-   for (const [wrapper, path] of [
-      ['customer', '/customer/createCustomer/1/7'],
-      ['recurringCustomer', '/recurringCustomer/createRecurringCustomer/1/7']
+   for (const [wrapper, path, message] of [
+      ['customer', '/customer/createCustomer/1/7', 'Client must be a non-empty object.'],
+      ['recurringCustomer', '/recurringCustomer/createRecurringCustomer/1/7', 'Recurring client must be a non-empty object.']
    ]) {
       const post = () => supertest(app).post(path).set('Authorization', 'Bearer fixture');
       it(`requires a ${wrapper} object before accessing the database`, async () => {
          for (const body of [undefined, {}, [], { [wrapper]: null }, { [wrapper]: [] },
             { [wrapper]: 'oops' }, { [wrapper]: false }, { [wrapper]: {} }]) {
             const res = await post().send(body).expect(400);
-            expect(res.body).to.deep.equal({ status: 400, message: `${wrapper} must be a non-empty object.` });
+            expect(res.body).to.deep.equal({ status: 400, message });
          }
          expect(dbCalls).to.equal(0);
       });
@@ -44,7 +44,7 @@ describe('customer creation request bodies', () => {
          const res = await post().send({ [wrapper]: { customerName: 'Example', customerID: 42 } });
          expect(dbCalls).to.equal(1);
          expect(res.body.status).to.equal(500);
-         expect(res.body.message).to.match(/customer/i);
+         expect(res.body.message).to.match(/client/i);
          expect(res.text).not.to.include('private_table');
       });
    }

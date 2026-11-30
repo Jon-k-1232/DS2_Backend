@@ -797,7 +797,7 @@ describe('clean-room regression: three statement cycles on ds2_clean', function 
       expect(await jobFamilyTotal(ePayrollJobId), 'target job gains it').to.equal(50);
 
       // Cross-customer job: refused, nothing moved.
-      expectRefused(await put(`/transactions/updateTransaction/${A}/${SA.id}`, { transaction: editPayload(await txnRow(txn.e2), { customerJobID: CUST.A.jobs.form1040 }) }), 'move to another customer job', 'does not belong to this customer');
+      expectRefused(await put(`/transactions/updateTransaction/${A}/${SA.id}`, { transaction: editPayload(await txnRow(txn.e2), { customerJobID: CUST.A.jobs.form1040 }) }), 'move to another customer job', 'does not belong to this client');
       expect((await txnRow(txn.e2)).customer_job_id).to.equal(ePayrollJobId);
 
       // Add then delete a charge.
