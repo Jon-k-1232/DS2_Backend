@@ -797,6 +797,28 @@ resource "aws_cloudwatch_metric_alarm" "ecs_memory_high" {
   ok_actions    = [aws_sns_topic.alerts.arn]
 }
 
+# The production database (db.t4g.small, 2 GB) normally keeps more than 400 MB free;
+# it dipped to about 140 MB only during heavy scripts (Trello #71, 2026-11-30).
+resource "aws_cloudwatch_metric_alarm" "rds_freeable_memory_low" {
+  alarm_name          = "${local.name_prefix}-rds-freeable-memory-low"
+  alarm_description   = "Production database free memory below 200 MB for 15 minutes. Check for long-running scripts or reports; resize to db.t4g.medium if it happens in normal use (Trello #71)."
+  comparison_operator = "LessThanThreshold"
+  evaluation_periods  = 3
+  metric_name         = "FreeableMemory"
+  namespace           = "AWS/RDS"
+  period              = 300
+  statistic           = "Average"
+  threshold           = 209715200
+  treat_missing_data  = "notBreaching"
+
+  dimensions = {
+    DBInstanceIdentifier = data.aws_db_instance.existing.db_instance_identifier
+  }
+
+  alarm_actions = [aws_sns_topic.alerts.arn]
+  ok_actions    = [aws_sns_topic.alerts.arn]
+}
+
 # ALB unhealthy alarm removed - no ALB in use
 
 # ==============================================================================
