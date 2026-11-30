@@ -15,9 +15,27 @@ For an emergency swap, set the role’s environment variable to the Bedrock mode
 
 Fable requires Bedrock data-retention mode `aws_review` in the backend’s Bedrock region (default `us-west-2`). When both category tiers resolve to the same ID, a low-confidence, invalid, malformed or truncated answer ends the attempt. A transient call failure can still trigger a retry.
 
-Choose judge models from a different provider than the primary model. A shared or unknown provider limits the judge to shadow mode. GPT-OSS models are refused. Unknown IDs use a minimum output budget of 1,500 tokens, omit temperature and record a null token price.
+Choose judge models from a different provider than the primary model. A shared or unknown provider limits the judge to shadow mode. Retired models are refused (see [Newest models only](#newest-models-only)). Unknown IDs use a minimum output budget of 1,500 tokens, omit temperature and record a null token price.
 
 The payment-image Lambda runs in a separate Python repository and has its own model settings.
+
+## Newest models only
+
+Owner rule: DS2 uses only the newest model versions. `assertCurrentModel` in `modelConfig.js` refuses these IDs, with or without a region prefix:
+
+| Refused | Examples |
+| --- | --- |
+| Claude before generation 5 | Haiku 4.5, Sonnet 4.5, any Claude 3.x |
+| OpenAI GPT before generation 6 | `openai.gpt-4o`, `openai.gpt-5` |
+| GPT-OSS | `openai.gpt-oss-120b` |
+
+The error reads `Model <id> is retired: DS2 uses only the newest model versions`. Task settings, every catalog lookup and the Bedrock client apply the guard, so a refused call sends nothing and writes no `ai_call_log` row.
+
+An `AI_MODEL_<ROLE>` variable naming a retired model is ignored with a warning, and the role uses its pinned model. The exception is a GPT-OSS judge override, which removes that judge from the review chain.
+
+To swap to a newer version, change that role’s one line in `ROLES` and deploy. A new ID also needs its catalog entry in `MODELS`; the unit test fails without it. Remove the superseded entry and update the list of current IDs in the [unit test](../../test/ai_integrations/modelConfig.spec.js). The guard compares generations only, so an older release within a current generation is not refused automatically. When a generation is retired, extend the guard’s patterns.
+
+Old `ai_call_log` rows keep the `cost_usd` stored at call time. Nothing recalculates it, so retired models have no catalog price.
 
 ## Judge
 
@@ -38,7 +56,7 @@ The request path is:
 3. Caddy on the office mini at `llm.hermes.bearabyte.com`, which checks the bearer token
 4. Nemotron 3 Super on the Studio
 
-The client posts to `${LOCAL_LLM_URL}/v1/chat/completions` with `Authorization: Bearer ${LOCAL_LLM_TOKEN}`, a 30-second timeout and no redirects. In production the token comes from the Secrets Manager secret `ds2-prod-local-llm-token`. The secret must exist before Terraform can plan the backend stack.
+The client posts to `${LOCAL_LLM_URL}/v1/chat/completions` with `Authorization: Bearer ${LOCAL_LLM_TOKEN}`, a 30-second timeout and no redirects. `X-Timeout-Ms` carries that request's timeout so the gateway can split it between Nemotron and its Gemma fallback. An `X-Upstream` response header of `nemotron` or `gemma` is returned as `upstream` and logged with the request ID; `ai_call_log.model_id` stays the requested model. In production the token comes from the Secrets Manager secret `ds2-prod-local-llm-token`. The secret must exist before Terraform can plan the backend stack.
 
 **Failures go to human review, and names never go to Bedrock.** A missing URL or token, an error, a timeout, a busy gateway (HTTP 429 or 503), a truncated or unreadable answer, no match or an unknown ID holds the row as `ambiguous_customer_match` with its fuzzy candidates. The match reason is `local_llm_unavailable`, `llm_no_match` or `llm_returned_unknown_id`.
 

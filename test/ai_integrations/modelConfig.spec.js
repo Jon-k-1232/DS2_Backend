@@ -1,4 +1,6 @@
-const { ROLES, MODELS, TASKS, taskSettings, priceFor, takesTemperature, rpmFor } = require('../../src/ai_integrations/modelConfig');
+const { execFileSync } = require('node:child_process');
+const { ROLES, MODELS, TASKS, assertCurrentModel, taskSettings, settingsForModel, priceFor, takesTemperature,
+   rpmFor, providerFor, outputBudget, modelTemperature } = require('../../src/ai_integrations/modelConfig');
 const judge = require('../../src/ai_integrations/judge');
 
 describe('Bedrock model configuration', () => {
@@ -72,6 +74,110 @@ describe('Bedrock model configuration', () => {
       const id = 'us.openai.gpt-oss-120b';
       expect(taskSettings('smoke_test', { AI_MODEL_LIGHT: id }).modelId).to.equal(ROLES.light);
       expect(judge.settings({ AI_MODEL_JUDGE: id, AI_MODEL_JUDGE_FALLBACK: id }).models).to.deep.equal([]);
-      expect(() => takesTemperature(id)).to.throw(/gpt-oss/);
+      expect(() => takesTemperature(id)).to.throw(/gpt-oss.*is retired/);
+   });
+});
+
+describe('Newest models only', () => {
+   // Stated independently of the guard, so a weakened guard cannot pass itself.
+   const current = ['local.nemotron-super', 'us.anthropic.claude-fable-5-2', 'us.anthropic.claude-haiku-5-5',
+      'us.anthropic.claude-sonnet-5-5', 'us.anthropic.claude-opus-5-5', 'us.openai.gpt-6.2-astra',
+      'us.openai.gpt-6.2-sol'];
+   const retired = [
+      'us.anthropic.claude-haiku-3-5-20241022-v1:0', 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+      'anthropic.claude-haiku-4-5-20251001-v1:0', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0',
+      'anthropic.claude-sonnet-4-5-20250929-v1:0', 'global.anthropic.claude-opus-4-1',
+      'anthropic.claude-3-5-sonnet-20241022-v2:0', 'anthropic.claude-3-haiku-20240307-v1:0',
+      'anthropic.claude-v2:1', 'anthropic.claude-instant-v1', 'openai.gpt-4o', 'us.openai.gpt-5.5',
+      'openai.gpt-oss-120b'
+   ];
+   const message = id => `Model ${id} is retired: DS2 uses only the newest model versions`;
+   const judges = ['judge', 'judgeFallback'];
+   const withWarnings = run => {
+      const warn = console.warn, warnings = [];
+      try {
+         console.warn = (...args) => warnings.push(args.join(' '));
+         run();
+      } finally { console.warn = warn; }
+      return warnings;
+   };
+
+   it('pins every role and catalogs only current models', () => {
+      expect(Object.keys(MODELS)).to.have.members(current);
+      for (const id of [...Object.values(ROLES), ...Object.keys(MODELS)]) {
+         expect(MODELS).to.have.property(id);
+         expect(assertCurrentModel(id)).to.equal(id);
+         expect(MODELS[id]).not.to.have.property('retired');
+      }
+   });
+
+   it('leaves no retired ID usable', () => {
+      for (const id of retired) {
+         expect(MODELS).not.to.have.property(id);
+         for (const use of [assertCurrentModel, priceFor, takesTemperature, rpmFor, providerFor, outputBudget,
+            modelTemperature, modelId => settingsForModel('smoke_test', modelId)]) {
+            expect(() => use(id), id).to.throw(message(id));
+         }
+      }
+   });
+
+   it('allows later generations', () => {
+      for (const id of ['us.anthropic.claude-opus-10', 'anthropic.claude-sonnet-6', 'us.openai.gpt-7',
+         'openai.gpt-10']) {
+         expect(assertCurrentModel(id)).to.equal(id);
+      }
+   });
+
+   it('refuses a retired ID pinned in ROLES, including a fallback', () => {
+      for (const role of ['light', 'lightFallback']) {
+         const original = ROLES[role];
+         try {
+            ROLES[role] = retired[0];
+            expect(() => taskSettings('description_check', {})).to.throw(message(retired[0]));
+         } finally { ROLES[role] = original; }
+      }
+   });
+
+   it('ignores a retired override with one warning and uses the pinned model', () => {
+      const id = 'us.anthropic.claude-opus-4-8';
+      const warnings = withWarnings(() => {
+         for (let i = 0; i < 2; i++) {
+            expect(taskSettings('smoke_test', { AI_MODEL_LIGHT: id }).modelId).to.equal(ROLES.light);
+         }
+      });
+      expect(warnings.filter(line => line.includes(id))).to.have.lengthOf(1);
+   });
+
+   it('warns once per retired override set before startup', () => {
+      const overrides = {
+         AI_MODEL_LIGHT: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+         AI_MODEL_JUDGE: 'us.openai.gpt-oss-120b'
+      };
+      // A fresh process, so the override is present when the module first loads.
+      const script = `
+         const warnings = [];
+         console.warn = (...args) => warnings.push(args.join(' '));
+         const { TASKS, taskSettings } = require(${JSON.stringify(require.resolve('../../src/ai_integrations/modelConfig'))});
+         const models = [];
+         for (let i = 0; i < 2; i++) {
+            for (const task of Object.keys(TASKS)) taskSettings(task);
+            models.push(taskSettings('smoke_test').modelId, taskSettings('judge').modelId);
+         }
+         process.stdout.write(JSON.stringify({ warnings, models }));
+      `;
+      const { warnings, models } = JSON.parse(execFileSync(process.execPath, ['-e', script],
+         { env: overrides, encoding: 'utf8' }));
+      // The removed judge leaves the judge task on its fallback.
+      expect(models).to.deep.equal([ROLES.light, ROLES.judgeFallback, ROLES.light, ROLES.judgeFallback]);
+      expect(warnings).to.have.members([
+         `[bedrock] Ignoring AI_MODEL_LIGHT=${overrides.AI_MODEL_LIGHT}: the model is retired. Using ${ROLES.light}.`,
+         `[bedrock] Ignoring AI_MODEL_JUDGE=${overrides.AI_MODEL_JUDGE}: the model is retired. ` +
+            'This judge is removed from the review chain.'
+      ]);
+   });
+
+   it('uses the pinned judges for retired Claude or GPT judge overrides', () => {
+      const env = { AI_MODEL_JUDGE: 'openai.gpt-5', AI_MODEL_JUDGE_FALLBACK: 'anthropic.claude-sonnet-4-6' };
+      withWarnings(() => expect(judge.settings(env).models).to.deep.equal(judges.map(role => ROLES[role])));
    });
 });

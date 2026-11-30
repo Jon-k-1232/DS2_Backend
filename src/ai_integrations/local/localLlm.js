@@ -9,7 +9,10 @@ const { acquireSlot } = require('../bedrock/rateLimiter');
 const { outputBudget, modelTemperature } = require('../modelConfig');
 
 const TIMEOUT_MS = 30000;
+const MAX_TIMER_MS = 2 ** 31 - 1;
 const BUSY_STATUSES = [429, 503];
+// Only known names are recorded, so the header can never carry text into logs.
+const UPSTREAMS = ['nemotron', 'gemma'];
 
 // Reasoning can arrive inline, sometimes without the opening tag.
 const _answerText = content => String(content || '').replace(/^[\s\S]*<\/think>/i, '').replace(/<think>[\s\S]*$/i, '').trim();
@@ -21,28 +24,38 @@ const _toMessages = (system, messages) => [
    }))
 ];
 
+// Node's timer rules: a delay below 1, above the 32-bit maximum or not a number
+// becomes 1 ms. Fractions are dropped so the timer and the header agree.
+const _timerDelay = ms => (ms >= 1 && ms <= MAX_TIMER_MS ? Math.trunc(ms) : 1);
+
 // Error text is fixed wording plus codes: a response body or parser message could
 // echo names.
 async function _post({ url, token, body, timeoutMs }) {
+   const delayMs = _timerDelay(timeoutMs);
    const controller = new AbortController();
-   const timer = setTimeout(() => controller.abort(), timeoutMs);
+   const timer = setTimeout(() => controller.abort(), delayMs);
+   let upstream = null;
    try {
       const response = await fetch(`${url.replace(/\/+$/, '')}/v1/chat/completions`, {
          method: 'POST',
-         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+         // The gateway splits this budget between its primary and fallback models.
+         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+            'X-Timeout-Ms': String(delayMs) },
          body: JSON.stringify(body),
          // Names and the token must not follow a redirect to another host.
          redirect: 'error',
          signal: controller.signal
       });
+      const named = response.headers?.get('x-upstream');
+      if (UPSTREAMS.includes(named)) upstream = named;
       if (!response.ok) {
-         return { status: BUSY_STATUSES.includes(response.status) ? 'busy' : 'error', error: `Local LLM HTTP ${response.status}` };
+         return { status: BUSY_STATUSES.includes(response.status) ? 'busy' : 'error', error: `Local LLM HTTP ${response.status}`, upstream };
       }
-      return { status: 'ok', data: await response.json() };
+      return { status: 'ok', data: await response.json(), upstream };
    } catch (err) {
-      if (controller.signal.aborted) return { status: 'timeout', error: 'Local LLM request timed out' };
+      if (controller.signal.aborted) return { status: 'timeout', error: 'Local LLM request timed out', upstream };
       const code = err.cause?.code;
-      return { status: 'error', error: code ? `Local LLM request failed (${code})` : 'Local LLM request failed' };
+      return { status: 'error', error: code ? `Local LLM request failed (${code})` : 'Local LLM request failed', upstream };
    } finally {
       clearTimeout(timer);
    }
@@ -87,7 +100,8 @@ const invokeLocalLlm = async ({
       latencyMs = Date.now() - startedAt;
    }
 
-   let { status, error = null } = outcome;
+   let { status, error = null, upstream = null } = outcome;
+   if (upstream) console.log(`[local-llm] request ${requestId} served by upstream ${upstream}`);
    const usage = outcome.data?.usage || {};
    const inputTokens = Number(usage.prompt_tokens) || 0;
    const outputTokens = Number(usage.completion_tokens) || 0;
@@ -131,7 +145,7 @@ const invokeLocalLlm = async ({
    }
 
    return { json, text, status, error, raw: null, latencyMs, latency: latencyMs, usage, inputTokens, outputTokens,
-      cost: 0, requestId, s3LogKey: null };
+      cost: 0, requestId, s3LogKey: null, upstream };
 };
 
 module.exports = { invokeLocalLlm, TIMEOUT_MS };

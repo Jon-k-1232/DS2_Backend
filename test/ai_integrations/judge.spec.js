@@ -5,8 +5,7 @@ const agree = { verdict: 'agree', fields: Object.fromEntries(judge.fields.map(k 
 
 describe('Bedrock judge', () => {
    for (const [id, omit] of [
-      ['us.anthropic.claude-haiku-3-5-20241022-v1:0', false], ['us.anthropic.claude-sonnet-4-5-20250929-v1:0', false],
-      ['us.anthropic.claude-haiku-4-5-20251001-v1:0', false], ['us.anthropic.claude-haiku-5-5', true],
+      ['local.nemotron-super', false], ['us.anthropic.claude-haiku-5-5', true],
       ['us.anthropic.claude-opus-5-5', true], ['anthropic.claude-fable-5', true], ['openai.gpt-6.2-sol', true]
    ]) it('handles temperature for ' + id, () => expect(bedrock.omitsTemperature(id)).to.equal(omit));
 

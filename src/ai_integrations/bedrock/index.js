@@ -2,7 +2,8 @@ const metrics = require('../../utils/metrics');
 const crypto = require('crypto');
 const { BedrockRuntimeClient, InvokeModelCommand, ConverseCommand } = require('@aws-sdk/client-bedrock-runtime');
 const { S3Client } = require('@aws-sdk/client-s3');
-const { taskSettings, settingsForModel, takesTemperature, outputBudget, modelTemperature, providerFor } = require('../modelConfig');
+const { assertCurrentModel, taskSettings, settingsForModel, takesTemperature, outputBudget, modelTemperature,
+   providerFor } = require('../modelConfig');
 const { estimateCost } = require('./cost');
 const { writeS3Log, writeDbLog } = require('./audit');
 const { acquireSlot } = require('./rateLimiter');
@@ -174,6 +175,7 @@ const invoke = async (send, {
    knownNames,
    piiFree = false
 }, requireJson = false) => {
+   assertCurrentModel(modelId);
    const refusal = _piiRefusal({ system, messages, knownNames, piiFree });
    if (refusal) return _refuse({ modelId, accountId, userId, feature, timesheetEntryId, db }, refusal);
 

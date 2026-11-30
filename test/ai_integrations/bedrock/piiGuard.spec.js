@@ -1,18 +1,20 @@
 const { invokeBedrockClaude, invokeBedrockModel, smokeTest, _setClientsForTest } =
    require('../../../src/ai_integrations/bedrock');
+const { NATIVE_ID, addNativeModel, removeNativeModel } = require('../../fixtures/nativeClaudeModel');
 
-// Converse (5.5 and GPT ids) and InvokeModel (older Claude ids). Names are invented.
+// Converse (5.5 and GPT ids) and InvokeModel (a test-only model). Names are invented.
 const CONVERSE = 'us.anthropic.claude-haiku-5-5';
-const LEGACY = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
 const paths = [
    ['invokeBedrockModel on Converse', invokeBedrockModel, CONVERSE, false],
    ['invokeBedrockClaude on Converse', invokeBedrockClaude, CONVERSE, true],
-   ['invokeBedrockClaude on InvokeModel', invokeBedrockClaude, LEGACY, true]
+   ['invokeBedrockClaude on InvokeModel', invokeBedrockClaude, NATIVE_ID, true]
 ];
 
 describe('Bedrock PII guard', () => {
    let sends, uploads, rows;
    const db = table => ({ insert: row => ({ returning: async () => { rows.push({ table, ...row }); return [1]; } }) });
+   before(addNativeModel);
+   after(removeNativeModel);
    beforeEach(() => {
       sends = 0;
       uploads = 0;

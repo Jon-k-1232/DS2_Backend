@@ -13,9 +13,6 @@ const ROLES = {
 const reasoning = { takesTemperature: false, minOutputTokens: 1500 };
 const claude = { provider: 'anthropic', ...reasoning };
 const openai = { provider: 'openai', ...reasoning, price: null, rpm: 60 };
-const legacyClaude = { provider: 'anthropic', takesTemperature: true, minOutputTokens: 1 };
-const legacyHaiku = { ...legacyClaude, price: { input: 0.80, output: 4 }, rpm: 600 };
-const legacySonnet = { ...legacyClaude, price: { input: 3, output: 15 }, rpm: 120 };
 
 // USD per million tokens. Claude 5.x uses list prices for our short prompts.
 // Haiku 5.5's higher rate above 100K input tokens is outside this workload.
@@ -29,12 +26,7 @@ const MODELS = {
    'us.anthropic.claude-sonnet-5-5': { ...claude, price: { input: 2, output: 10 }, rpm: 120 },
    'us.anthropic.claude-opus-5-5': { ...claude, price: { input: 4, output: 20 }, rpm: 60 },
    'us.openai.gpt-6.2-astra': openai,
-   'us.openai.gpt-6.2-sol': openai,
-   'us.anthropic.claude-haiku-3-5-20241022-v1:0': legacyHaiku,
-   'us.anthropic.claude-haiku-4-5-20251001-v1:0': legacyHaiku,
-   'anthropic.claude-haiku-4-5-20251001-v1:0': legacyHaiku,
-   'us.anthropic.claude-sonnet-4-5-20250929-v1:0': legacySonnet,
-   'anthropic.claude-sonnet-4-5-20250929-v1:0': legacySonnet
+   'us.openai.gpt-6.2-sol': openai
 };
 
 const TASKS = {
@@ -54,11 +46,26 @@ const roleEnv = {
    light: 'AI_MODEL_LIGHT',
    lightFallback: 'AI_MODEL_LIGHT_FALLBACK'
 };
-const forbidden = id => /gpt[-_. ]?oss/i.test(id);
+// Owner rule: newest models only. These match anywhere in an ID, so region
+// prefixes and ARNs are covered.
+const retiredPatterns = [
+   // Claude before generation 5, in both the current and the older naming order.
+   /anthropic\.claude-(?:(?:haiku|sonnet|opus)-)?[1-4](?!\d)/i,
+   /anthropic\.claude-(?:v\d|instant)/i,
+   // OpenAI GPT before generation 6.
+   /openai\.gpt-[1-5](?!\d)/i
+];
+const isGptOss = id => /gpt[-_. ]?oss/i.test(id);
+const isRetired = id => isGptOss(id) || retiredPatterns.some(pattern => pattern.test(id));
+function assertCurrentModel(id) {
+   if (isRetired(id)) throw new Error(`Model ${id} is retired: DS2 uses only the newest model versions`);
+   return id;
+}
 const unknown = { ...reasoning, provider: null, price: null, rpm: 60 };
 const warned = new Set();
+const warnedRetired = new Set();
 function modelInfo(id) {
-   if (forbidden(id)) throw new Error('Bedrock gpt-oss models are disabled');
+   assertCurrentModel(id);
    if (Object.hasOwn(MODELS, id)) return MODELS[id];
    if (!warned.has(id)) {
       warned.add(id);
@@ -69,19 +76,26 @@ function modelInfo(id) {
 
 function roleModel(role, env) {
    const override = roleEnv[role] && env[roleEnv[role]]?.trim();
-   // A disallowed judge is removed from the review chain. The description
-   // check historically ignores such an override and uses its pinned model.
-   if (forbidden(override)) {
-      return role === 'judge' || role === 'judgeFallback' ? undefined : ROLES[role];
+   if (!override || !isRetired(override)) return override || ROLES[role];
+   // A gpt-oss judge is removed from the review chain. Every other retired
+   // override falls back to the pinned model.
+   const removed = isGptOss(override) && (role === 'judge' || role === 'judgeFallback');
+   const key = `${roleEnv[role]}=${override}`;
+   if (!warnedRetired.has(key)) {
+      warnedRetired.add(key);
+      console.warn(`[bedrock] Ignoring ${key}: the model is retired.`,
+         removed ? 'This judge is removed from the review chain.' : `Using ${ROLES[role]}.`);
    }
-   return override || ROLES[role];
+   return removed ? undefined : ROLES[role];
 }
 
 // Report emergency settings once per process, including roles used only on fallback.
+// A retired override gets only the roleModel warning, which names the outcome.
 for (const [role, key] of Object.entries(roleEnv)) {
-   if (process.env[key]?.trim()) {
-      console.warn('[bedrock]', key, 'set. Effective model:', roleModel(role, process.env));
-   }
+   const override = process.env[key]?.trim();
+   if (!override) continue;
+   const effective = roleModel(role, process.env);
+   if (!isRetired(override)) console.warn('[bedrock]', key, 'set. Effective model:', effective);
 }
 
 const priceFor = id => modelInfo(id).price;
@@ -105,11 +119,13 @@ function taskSettings(task, env = process.env) {
    const { role, fallbackRole } = TASKS[task];
    const modelId = roleModel(role, env);
    const fallbackModelId = fallbackRole && roleModel(fallbackRole, env);
+   // Catches a retired ID pinned in ROLES, including a fallback not yet in use.
+   for (const id of [modelId, fallbackModelId]) if (id) assertCurrentModel(id);
    if (!modelId && !fallbackModelId) {
       return { modelId, fallbackModelId, maxTokens: TASKS[task].maxTokens, temperature: undefined };
    }
    return { ...settingsForModel(task, modelId || fallbackModelId), fallbackModelId };
 }
 
-module.exports = { ROLES, MODELS, TASKS, taskSettings, settingsForModel, priceFor, takesTemperature,
-   rpmFor, providerFor, outputBudget, modelTemperature };
+module.exports = { ROLES, MODELS, TASKS, assertCurrentModel, taskSettings, settingsForModel, priceFor,
+   takesTemperature, rpmFor, providerFor, outputBudget, modelTemperature };

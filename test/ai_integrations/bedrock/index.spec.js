@@ -1,13 +1,12 @@
 const { invokeBedrockClaude, invokeBedrockModel, outputBudget, _setClientsForTest, _parseAnthropicJson } =
    require('../../../src/ai_integrations/bedrock');
+const { NATIVE_ID, addNativeModel, removeNativeModel } = require('../../fixtures/nativeClaudeModel');
 
-const _bedrockResponse = ({ text = '{"ok":true}', inputTokens = 100, outputTokens = 50 } = {}) => {
-   const body = JSON.stringify({
-      content: [{ type: 'text', text }],
-      usage: { input_tokens: inputTokens, output_tokens: outputTokens }
-   });
-   return { body: Buffer.from(body) };
-};
+const _bedrockResponse = ({ text = '{"ok":true}', inputTokens = 100, outputTokens = 50 } = {}) => ({
+   stopReason: 'end_turn',
+   output: { message: { content: [{ text }] } },
+   usage: { inputTokens, outputTokens }
+});
 
 describe('bedrock invokeBedrockClaude', () => {
    afterEach(() => _setClientsForTest({ bedrockClient: null, s3Client: null }));
@@ -16,7 +15,7 @@ describe('bedrock invokeBedrockClaude', () => {
       const fakeClient = { send: () => Promise.resolve(_bedrockResponse({ text: '{"category_confidence":0.9,"ai_reason":"clear"}', inputTokens: 1000, outputTokens: 100 })) };
       _setClientsForTest({ bedrockClient: fakeClient, s3Client: null });
       const result = await invokeBedrockClaude({
-         modelId: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+         modelId: 'us.anthropic.claude-haiku-5-5',
          system: 'sys',
          messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
          accountId: 1,
@@ -43,7 +42,7 @@ describe('bedrock invokeBedrockClaude', () => {
       };
       _setClientsForTest({ bedrockClient: fakeClient, s3Client: null });
       const result = await invokeBedrockClaude({
-         modelId: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+         modelId: 'us.anthropic.claude-haiku-5-5',
          system: 'sys',
          messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
          accountId: 1,
@@ -62,7 +61,7 @@ describe('bedrock invokeBedrockClaude', () => {
       let caught = null;
       try {
          await invokeBedrockClaude({
-            modelId: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+            modelId: 'us.anthropic.claude-haiku-5-5',
             system: 'sys',
             messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
             accountId: 1,
@@ -83,7 +82,7 @@ describe('bedrock invokeBedrockClaude', () => {
       let caught = null;
       try {
          await invokeBedrockClaude({
-            modelId: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+            modelId: 'us.anthropic.claude-haiku-5-5',
             system: 'sys',
             messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
             accountId: 1,
@@ -98,15 +97,31 @@ describe('bedrock invokeBedrockClaude', () => {
 });
 
 describe('Bedrock Converse', () => {
+   before(addNativeModel);
+   after(removeNativeModel);
    afterEach(() => _setClientsForTest());
 
-   it('returns a text-only answer and preserves the 4.5 request settings', async () => {
+   it('refuses a retired model on both entry points before sending or auditing', async () => {
+      let sends = 0, rows = 0;
+      const db = () => ({ insert: () => ({ returning: async () => { rows++; return [1]; } }) });
+      _setClientsForTest({ bedrockClient: { send: async () => { sends++; } }, s3Client: { send: async () => {} } });
+      for (const modelId of ['us.anthropic.claude-haiku-4-5-20251001-v1:0', 'us.openai.gpt-5']) {
+         for (const invoke of [invokeBedrockModel, invokeBedrockClaude]) {
+            const error = await invoke({ modelId, messages: [], db, accountId: 1, piiFree: true }).catch(err => err);
+            expect(error).to.be.an('error');
+            expect(error.message).to.equal(`Model ${modelId} is retired: DS2 uses only the newest model versions`);
+         }
+      }
+      expect([sends, rows]).to.deep.equal([0, 0]);
+   });
+
+   it('returns a text-only answer and passes temperature to a model that takes it', async () => {
       let config;
       _setClientsForTest({ bedrockClient: { send: async command => {
          config = command.input.inferenceConfig;
          return { stopReason: 'end_turn', output: { message: { content: [{ text: '{"ok":true}' }] } } };
       } }, s3Client: { send: async () => {} } });
-      const result = await invokeBedrockModel({ modelId: 'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+      const result = await invokeBedrockModel({ modelId: NATIVE_ID,
          messages: [], maxTokens: 400, temperature: 0.1, knownNames: [] });
       expect(config).to.deep.equal({ maxTokens: 400, temperature: 0.1 });
       expect(result).to.include({ status: 'ok', text: '{"ok":true}' });
@@ -162,7 +177,7 @@ describe('Bedrock Converse', () => {
       const message ='Bedrock response truncated (model_context_window_exceeded)';
       const result = await invokeBedrockModel(options);
       expect(result).to.include({ status: 'truncated', json: null, text: '', error: message });
-      for (const modelId of [options.modelId, 'us.anthropic.claude-haiku-4-5-20251001-v1:0']) {
+      for (const modelId of [options.modelId, NATIVE_ID]) {
          const error = await invokeBedrockClaude({ ...options, modelId }).catch(err => err);
          expect(error).to.be.an('error');
          expect(error.status).to.equal('truncated');
@@ -174,11 +189,8 @@ describe('Bedrock Converse', () => {
 });
 
 describe('Bedrock output budget', () => {
-   it('preserves each legacy budget and applies the reasoning floor to Claude 5.5 and GPT-6.2', () => {
+   it('applies the reasoning floor to Claude 5.5 and GPT-6.2', () => {
       for (const base of [32, 200, 256, 400, 900, 1024, 1500, 11056]) {
-         for (const id of ['us.anthropic.claude-haiku-4-5-20251001-v1:0', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0']) {
-            expect(outputBudget(id, base)).to.equal(base);
-         }
          for (const id of ['us.anthropic.claude-haiku-5-5', 'us.anthropic.claude-sonnet-5-5',
             'us.anthropic.claude-opus-5-5', 'us.openai.gpt-6.2-astra', 'us.openai.gpt-6.2-sol']) {
             expect(outputBudget(id, base)).to.equal(Math.max(1500, base));

@@ -72,11 +72,11 @@ describe('DS2 AI CloudWatch metrics', () => {
       const audit = [];
       const db = () => ({ insert: row => ({ returning: async () => { audit.push(row); return [1]; } }) });
       const options = { db, accountId: 7, system: 'private test input', messages: [], feature: 'category_haiku', knownNames: [],
-         modelId: 'us.anthropic.claude-haiku-4-5-20251001-v1:0' };
-      const body = text => Buffer.from(JSON.stringify({ content: [{ type: 'text', text }] }));
-      const replies = [body('{"ok":true}'), body('invalid')];
+         modelId: 'us.anthropic.claude-haiku-5-5' };
+      const reply = text => ({ output: { message: { content: [{ text }] } } });
+      const replies = [reply('{"ok":true}'), reply('invalid')];
       bedrock._setClientsForTest({ bedrockClient: { send: async () => {
-         if (replies.length) return { body: replies.shift() };
+         if (replies.length) return replies.shift();
          throw new Error('fixture failure');
       } }, s3Client: { send: async () => {} } });
       expect((await bedrock.invokeBedrockClaude(options)).json).to.deep.equal({ ok: true });

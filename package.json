@@ -19,6 +19,7 @@
    "keywords": [],
    "author": "Jon Kimmel",
    "license": "ISC",
+   "engines": { "node": ">=24 <25" },
    "dependencies": {
       "@aws-sdk/client-bedrock-runtime": "^3.1040.0",
       "@aws-sdk/client-comprehend": "^3.1040.0",

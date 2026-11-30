@@ -1,4 +1,5 @@
 const { checkDescriptions } = require('../../src/timeTrackerValidation/checkDescriptions');
+const { NATIVE_ID, addNativeModel, removeNativeModel } = require('../fixtures/nativeClaudeModel');
 
 const entry = (source_row, notes) => ({ source_row, notes, date: '04/28/2026', category: 'Tax Return Preparation',
    first_name: 'Sample', last_name: 'Surname' });
@@ -105,7 +106,8 @@ describe('upload description feedback', () => {
    it('uses the configured fallback after a thrown transport error, and retries its first malformed response', async () => {
       const key = 'AI_MODEL_LIGHT_FALLBACK';
       const previous = process.env[key];
-      process.env[key] = 'us.anthropic.claude-sonnet-4-5-20250929-v1:0';
+      process.env[key] = NATIVE_ID;
+      addNativeModel();
       try {
          let n = 0;
          const h = harness([pending(6)], { invoke: () => {
@@ -117,6 +119,7 @@ describe('upload description feedback', () => {
          expect(h.calls.slice(1).map(c => c.modelId)).to.deep.equal([process.env[key], process.env[key]]);
          expect(h.calls.map(c => c.maxTokens)).to.deep.equal([1680, 436, 436]);
       } finally {
+         removeNativeModel();
          if (previous === undefined) delete process.env[key];
          else process.env[key] = previous;
       }

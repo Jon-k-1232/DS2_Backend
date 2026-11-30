@@ -1,7 +1,6 @@
 const bedrock = require('../../src/ai_integrations/bedrock');
+const { NATIVE_ID, addNativeModel, removeNativeModel } = require('../fixtures/nativeClaudeModel');
 
-const HAIKU_45 = 'us.anthropic.claude-haiku-4-5-20251001-v1:0';
-const SONNET_45 = 'us.anthropic.claude-sonnet-4-5-20250929-v1:0';
 const HAIKU_55 = 'us.anthropic.claude-haiku-5-5';
 const SONNET_55 = 'us.anthropic.claude-sonnet-5-5';
 
@@ -10,12 +9,14 @@ const { matchCustomer } = require('../../src/ai_integrations/customerMatching');
 
 describe('Bedrock call-site output budgets', () => {
    const previous = process.env.AI_MODEL_PRIMARY;
+   before(addNativeModel);
+   after(removeNativeModel);
    afterEach(() => {
       if (previous === undefined) delete process.env.AI_MODEL_PRIMARY;
       else process.env.AI_MODEL_PRIMARY = previous;
    });
 
-   for (const [model, expected] of [[HAIKU_45, 400], [HAIKU_55, 1500]]) {
+   for (const [model, expected] of [[NATIVE_ID, 400], [HAIKU_55, 1500]]) {
       it(`categoryInference sends maxTokens ${expected} for ${model}`, async () => {
          process.env.AI_MODEL_PRIMARY = model;
          const calls = [];
@@ -58,11 +59,11 @@ describe('Bedrock call-site output budgets', () => {
          if (cached) require.cache[path] = cached;
       });
 
-      it('restores the audit temperature and budget for a legacy fallback', async () => {
+      it('restores the audit temperature and budget for a fallback that takes them', async () => {
          const previousLight = process.env.AI_MODEL_LIGHT;
          try {
             process.env.AI_MODEL_PRIMARY = HAIKU_55;
-            process.env.AI_MODEL_LIGHT = HAIKU_45;
+            process.env.AI_MODEL_LIGHT = NATIVE_ID;
             const calls = [];
             bedrock.invokeBedrockClaude = async ({ modelId, maxTokens, temperature }) => {
                calls.push({ modelId, maxTokens, temperature });
@@ -71,10 +72,10 @@ describe('Bedrock call-site output budgets', () => {
             };
             delete require.cache[path];
             const result = await require(path).generateAuditNarrative({ auditResult: {}, accountId: 1, db });
-            expect(result.model).to.equal(HAIKU_45);
+            expect(result.model).to.equal(NATIVE_ID);
             expect(calls).to.deep.equal([
                { modelId: HAIKU_55, maxTokens: 1500, temperature: undefined },
-               { modelId: HAIKU_45, maxTokens: 900, temperature: 0.1 }
+               { modelId: NATIVE_ID, maxTokens: 900, temperature: 0.1 }
             ]);
          } finally {
             if (previousLight === undefined) delete process.env.AI_MODEL_LIGHT;
@@ -82,7 +83,7 @@ describe('Bedrock call-site output budgets', () => {
          }
       });
 
-      for (const [model, expected] of [[HAIKU_45, 900], [SONNET_45, 900], [HAIKU_55, 1500]]) {
+      for (const [model, expected] of [[NATIVE_ID, 900], [HAIKU_55, 1500]]) {
          it(`sends maxTokens ${expected} for ${model} and keeps an unknown cost null`, async () => {
             const calls = [];
             // The module binds the invoker at load time, so stub before loading.

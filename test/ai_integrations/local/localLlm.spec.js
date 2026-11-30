@@ -90,6 +90,50 @@ describe('on-prem LLM', () => {
          expect(TIMEOUT_MS).to.equal(30000);
       });
 
+      for (const [name, extra, expected] of [
+         ['the default timeout', {}, String(TIMEOUT_MS)],
+         ['a caller timeout', { timeoutMs: 4500 }, '4500'],
+         ['a fractional timeout as an integer', { timeoutMs: 4500.7 }, '4500'],
+         ['a sub-millisecond timeout', { timeoutMs: 0.5 }, '1'],
+         ['a zero timeout', { timeoutMs: 0 }, '1'],
+         ['the largest timer delay', { timeoutMs: 2147483647 }, '2147483647'],
+         ['an overflowing timeout', { timeoutMs: 2147483648 }, '1']
+      ]) {
+         it('sends X-Timeout-Ms for ' + name, async () => {
+            const originalSetTimeout = global.setTimeout;
+            const delays = [];
+            global.setTimeout = (fn, ms, ...args) => {
+               delays.push(ms);
+               return originalSetTimeout(fn, ms, ...args);
+            };
+            try {
+               await call(extra);
+            } finally {
+               global.setTimeout = originalSetTimeout;
+            }
+            expect(requests[0].headers['X-Timeout-Ms']).to.equal(expected);
+            expect(delays).to.include(Number(expected));
+         });
+      }
+
+      for (const upstream of ['nemotron', 'gemma']) {
+         it(`records the ${upstream} upstream as metadata`, async () => {
+            serve(() => ({ ...reply(), headers: new Headers({ 'X-Upstream': upstream }) }));
+            const result = await call();
+            expect(result.upstream).to.equal(upstream);
+            expect(logged).to.deep.equal([`[local-llm] request ${result.requestId} served by upstream ${upstream}`]);
+            expectNoText();
+         });
+      }
+
+      for (const [name, headers] of [['missing', {}], ['unrecognized', { 'X-Upstream': 'Priya Raman' }]]) {
+         it(`records no upstream when the header is ${name}`, async () => {
+            serve(() => ({ ...reply(), headers: new Headers(headers) }));
+            expect((await call()).upstream).to.equal(null);
+            expectNoText();
+         });
+      }
+
       it('writes a metadata-only audit row and never stores or logs prompt or response text', async () => {
          await call();
          expect(rows).to.have.length(1);

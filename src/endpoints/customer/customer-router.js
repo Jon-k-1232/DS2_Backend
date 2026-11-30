@@ -203,7 +203,7 @@ customerRouter
    } catch (err) {
       // Express 4 never forwards awaited rejections — without this, a single
       // failed query (e.g. a non-numeric customerID reaching knex) escapes as
-      // an unhandled rejection and kills the process on Node 20.
+      // an unhandled rejection and kills the process on Node 24.21.0.
       console.log(err);
       res.send({
          message: err.message || 'An error occurred while retrieving the client profile.',

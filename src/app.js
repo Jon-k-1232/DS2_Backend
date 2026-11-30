@@ -2,7 +2,7 @@ require('dotenv').config();
 // Must be required before any router is required/mounted: it patches Express's
 // route/router methods so a rejected promise inside an async handler is
 // forwarded to next(err) automatically. Without this, an async handler that
-// forgets try/catch throws an unhandled rejection on Node 20 and crashes the
+// forgets try/catch throws an unhandled rejection on Node 24.21.0 and crashes the
 // process instead of hitting the error-handling middleware below.
 require('express-async-errors');
 const auditContext = require('./utils/auditContext');
