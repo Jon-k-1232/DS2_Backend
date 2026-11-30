@@ -72,25 +72,76 @@ const TABLES = {
  entities:['billing_entities','billing_entity_id']
 };
 const MUTABLE = new Set(['work','trackers','invoices','payments','writeoffs','retainers','occurrences']);
-// Evidence sidecars contain provenance and snapshots that aren't report inputs.
-// Select their required fields before JSON encoding; preserve date/numeric JSON
-// types and the historical rewind of every mutable source table.
+// Project before row_to_json to preserve PostgreSQL's date/numeric JSON types.
+// Keep the key for rewind/entity resolution and created_at for the knowledge
+// cutoff wherever it exists. Issued evidence still overlays the current work.
 const PROJECTIONS={
+ work:'transaction_id,customer_id,customer_job_id,customer_invoice_id,logged_for_user_id,general_work_description_id,transaction_date,transaction_type,quantity,unit_cost,total_transaction,is_transaction_billable,is_excess_to_subscription,billing_entity_id,source_timesheet_entry_id,actual_duration_minutes,duration_source,cost_rate_snapshot,cost_rate_source,cost_snapshot_at,standard_value_snapshot,created_at',
+ trackers:'timesheet_entry_id,suggested_customer_id,matched_user_id,employee_name,date,entity,category,duration,is_processed,is_deleted,billing_entity_id,cost_rate_snapshot,cost_rate_source,cost_snapshot_at,standard_value_snapshot,created_at',
+ invoices:'customer_invoice_id,parent_invoice_id,customer_id,billing_entity_id,invoice_number,invoice_date,invoice_file_location,total_charges,total_write_offs,created_at',
+ issues:'invoice_id,billing_entity_id,issued_at,payload',
+ payments:'payment_id,customer_id,billing_entity_id,customer_invoice_id,retainer_id,payment_date,payment_amount,form_of_payment,note,created_at',
+ writeoffs:'writeoff_id,customer_id,billing_entity_id,customer_invoice_id,writeoff_date,writeoff_amount,created_at',
+ retainers:'retainer_id,parent_retainer_id,customer_id,billing_entity_id,starting_amount,form_of_payment,created_at',
+ retainerEvents:'event_id,customer_id,billing_entity_id,root_retainer_id,kind,amount,balance_delta,event_date,created_at',
+ transfers:'transfer_id,billing_entity_id,source_retainer_id,destination_retainer_id,amount,created_at',
+ obligations:'obligation_id,billing_entity_id,original_invoice_id,created_at',
+ applications:'application_id,customer_id,billing_entity_id,obligation_id,receipt_id,credit_id,amount,direction,reversal_of,source_kind,source_key,compatibility_payment_id,effective_date,created_at',
+ receipts:'receipt_id,customer_id,billing_entity_id,amount,receipt_date,source_kind,created_at',
+ creditLots:'credit_id,customer_id,billing_entity_id,amount,kind,source_key,effective_date,created_at',
+ creditEvents:'event_id,billing_entity_id,credit_id,amount,direction,effective_date,created_at',
+ receiptEvents:'event_id,customer_id,billing_entity_id,receipt_id,kind,effective_date,created_at',
+ memos:'memo_id,customer_id,billing_entity_id,original_invoice_id,amount,effective_date,created_at',
+ memoReversals:'reversal_id,customer_id,billing_entity_id,memo_id,amount,effective_date,created_at',
+ voids:'void_id,customer_id,billing_entity_id,original_invoice_id,amount,effective_date,created_at',
+ rebills:'link_id,billing_entity_id,original_invoice_id,replacement_invoice_id,lines,created_at',
+ refunds:'refund_id,customer_id,billing_entity_id,amount,effective_date,created_at',
+ occurrences:'occurrence_id,customer_id,billing_entity_id,transaction_id,state,period_start,period_end,created_at',
  estimates:'table_name,record_id,staff_id,source_timesheet_entry_id,cost_rate_snapshot,cost_rate_source,actual_duration_minutes,duration_source,billing_rate_snapshot,standard_value_snapshot,cost_snapshot_at',
  legacyScopes:'table_name,record_id,billing_entity_id,reporting_entity_id,reporting_basis,created_at',
  attributions:'table_name,record_id,billing_entity_id,created_at',
- jobs:'customer_job_id,account_id,customer_id,parent_job_id,job_type_id,billing_entity_id,agreed_job_amount,is_job_complete,created_at'
+ jobs:'customer_job_id,account_id,customer_id,parent_job_id,job_type_id,billing_entity_id,agreed_job_amount,is_job_complete,created_at',
+ customers:'customer_id,display_name,is_commercial_customer,is_customer_active,created_at',
+ users:'user_id,display_name,is_user_active,created_at',
+ descriptions:'general_work_description_id,general_work_description,created_at',
+ jobTypes:'job_type_id,job_description,created_at',
+ entities:'billing_entity_id,name,active,created_at'
 };
+const READ_ONLY = {isolationLevel:'repeatable read',readOnly:true};
+async function readTablesOnSnapshot(db, main, readTable) {
+ const {rows:[{snapshot}]} = await main.raw('SELECT pg_export_snapshot() AS snapshot');
+ // PostgreSQL SET TRANSACTION SNAPSHOT requires a string literal, not a bind.
+ if (!/^[0-9a-f]+-[0-9a-f]+-[0-9]+$/i.test(snapshot)) throw new Error('Invalid PostgreSQL snapshot ID');
+ const pool = db.client.pool;
+ const helpers = Math.min(3, Math.max(0, pool.max - pool.numUsed() - pool.numPendingAcquires()));
+ // Start the expensive reads first. Each connection takes the next table as
+ // it finishes, including the exporter when the pool has no spare capacity.
+ const tables = new Set(['work','trackers','estimates','legacyScopes','attributions','jobs',...Object.keys(TABLES)]).values();
+ async function drain(trx) {
+  for (const name of tables) await readTable(trx, name);
+ }
+ const readers = [drain(main)];
+ for (let i = 0; i < helpers; i++) {
+  readers.push(db.transaction(async trx => {
+   await trx.raw(`SET TRANSACTION SNAPSHOT '${snapshot}'`);
+   await drain(trx);
+  }, READ_ONLY));
+ }
+ // Knex closes each callback transaction. Even on failure, keep the exporter
+ // open until every helper has imported, finished its queries and released.
+ const results = await Promise.allSettled(readers);
+ const failure = results.find(r => r.status === 'rejected');
+ if (failure) throw failure.reason;
+}
 async function load(db, accountId, input = {}) {
  const o = options(input);
  if(o.entityId)await context.requireEntity(db,accountId,o.entityId,{active:false});
  return context.unscoped(async () => {
-  const read = async trx => {
-  if (!db.isTransaction) await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const d={options:o,accountId:Number(accountId)};
-  // Sequential on this one transaction connection, one consistent snapshot.
-  for(const [name,[table,key]] of Object.entries(TABLES)) {
-   let rows=(await trx.raw(`SELECT row_to_json(r) AS row FROM (SELECT ${PROJECTIONS[name] || '*'} FROM ?? WHERE account_id=?) r`,[`public.${table}`,Number(accountId)])).rows.map(r=>r.row);
+  const knowledge=Date.parse(o.recordedThrough);
+  const readTable = async (trx, name) => {
+   const [table,key]=TABLES[name];
+   let rows=(await trx.raw(`SELECT row_to_json(r) AS row FROM (SELECT ${PROJECTIONS[name]} FROM ?? WHERE account_id=?) r`,[`public.${table}`,d.accountId])).rows.map(r=>r.row);
    if(input.recordedThrough && MUTABLE.has(name)) {
     // Rewind changed/deleted records to their first known value after the
     // requested knowledge boundary. A future insertion contributes nothing.
@@ -99,27 +150,33 @@ async function load(db, accountId, input = {}) {
     for(const e of changes){if(e.before_value)state.set(e.entity_id,e.before_value);else state.delete(e.entity_id);}
     rows=[...state.values()];
    }
-   const knowledge=Date.parse(o.recordedThrough);
    d[name]=rows.filter(r => !r.created_at || instant(r.created_at)<=knowledge);
-  }
-  // Before-images contain historical tracker fields. Price only unsnapshotted
-  // held estimates, using those fields with the trigger's current business rules.
-  const legacyTrackerIds = new Set(d.estimates.filter(e => e.table_name === 'timesheet_entries').map(e => Number(e.record_id)));
-  const held = d.trackers.filter(t => legacyTrackerIds.has(t.timesheet_entry_id) &&
-   t.standard_value_snapshot == null && !t.is_processed && !t.is_deleted);
-  if (held.length) {
-   const { rows } = await trx.raw(`SELECT t.id, public.ds2_tracker_billing_increment(?,t.id,t.assigned,t.entity) AS increment_minutes
-    FROM unnest(?::integer[],?::integer[],?::text[]) AS t(id,assigned,entity)`,
-    [accountId, held.map(t => t.timesheet_entry_id), held.map(t => t.billing_entity_id), held.map(t => t.entity)]);
-   const increments = map(rows, 'id');
-   for (const tracker of held) {
-    tracker.pricing_increment_minutes = increments.get(String(tracker.timesheet_entry_id)).increment_minutes;
-   }
-  }
-  d.policy=(await trx.raw('SELECT to_jsonb(p) AS policy FROM public.invoice_lock_policy p')).rows[0]?.policy || {};
-  return prepare(d);
   };
-  return db.isTransaction ? read(db) : db.transaction(read);
+  const read = async trx => {
+   if (db.isTransaction) {
+    for (const name of Object.keys(TABLES)) await readTable(trx, name);
+   } else {
+    await readTablesOnSnapshot(db, trx, readTable);
+   }
+   // Before-images contain historical tracker fields. Price only unsnapshotted
+   // held estimates, using those fields with the trigger's current business rules.
+   const legacyTrackerIds = new Set(d.estimates.filter(e => e.table_name === 'timesheet_entries').map(e => Number(e.record_id)));
+   const held = d.trackers.filter(t => legacyTrackerIds.has(t.timesheet_entry_id) &&
+    t.standard_value_snapshot == null && !t.is_processed && !t.is_deleted);
+   if (held.length) {
+    const { rows } = await trx.raw(`SELECT t.id, public.ds2_tracker_billing_increment(?,t.id,t.assigned,t.entity) AS increment_minutes
+     FROM unnest(?::integer[],?::integer[],?::text[]) AS t(id,assigned,entity)`,
+     [accountId, held.map(t => t.timesheet_entry_id), held.map(t => t.billing_entity_id), held.map(t => t.entity)]);
+    const increments = map(rows, 'id');
+    for (const tracker of held) {
+     tracker.pricing_increment_minutes = increments.get(String(tracker.timesheet_entry_id)).increment_minutes;
+    }
+   }
+   d.policy=(await trx.raw('SELECT to_jsonb(p) AS policy FROM public.invoice_lock_policy p')).rows[0]?.policy || {};
+  };
+  if (db.isTransaction) await read(db);
+  else await db.transaction(read, READ_ONLY);
+  return prepare(d);
  });
 }
 function allocate(amount, weights) {
