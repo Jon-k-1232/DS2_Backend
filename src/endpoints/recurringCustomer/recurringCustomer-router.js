@@ -2,7 +2,6 @@ const { committedResponse } = require('../../utils/committedResponse');
 const { lockCustomerLedger } = require('../payments/ledger-helpers');
 const { requireAccountRow } = require('../../utils/relatedAccount');
 const express = require('express');
-const dayjs = require('dayjs');
 const jsonParser = express.json();
 const asyncHandler = require('../../utils/asyncHandler');
 const { serverErrorResponse } = require('../../utils/clientError');
@@ -139,7 +138,7 @@ recurringCustomerRouter.route('/updateRecurringCustomer').put(jsonParser, async 
 });
 
 // Delete a recurring customer
-recurringCustomerRouter.route('/deleteRecurringCustomer/:accountID/:recurringCustomerId').delete(jsonParser, async (req, res) => {
+recurringCustomerRouter.route('/deleteRecurringCustomer/:accountID/:recurringCustomerId').delete(jsonParser, asyncHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID, recurringCustomerId } = req.params;
 
@@ -148,16 +147,12 @@ recurringCustomerRouter.route('/deleteRecurringCustomer/:accountID/:recurringCus
       return res.status(404).send({ message: 'Recurring client not found.', status: 404 });
    }
 
-   // Soft-delete, scoped to the (guard-verified) URL account. Also stamp
-   // end_date, mirroring customer-router.js's updateCustomer deactivation
-   // path (turning recurring off there sets end_date: dayjs().format()) -
-   // this dedicated delete route previously only flipped the active flag and
-   // left end_date untouched.
+   // Ends the plan (deactivated, end date set by the canonical plan path), scoped
+   // to the (guard-verified) URL account. A plan with generated charges is ended,
+   // never removed, and the client form's "recurring" uncheck does the same.
    await recurringCustomerService.deleteRecurringCustomer(db, {
       recurring_customer_id: Number(recurringCustomerId),
-      account_id: Number(accountID),
-      is_recurring_customer_active: false,
-      end_date: dayjs().format()
+      account_id: Number(accountID)
    });
 
    // Get all recurring customers
@@ -178,6 +173,6 @@ recurringCustomerRouter.route('/deleteRecurringCustomer/:accountID/:recurringCus
          status: 200
       };
    });
-});
+}));
 
 module.exports = recurringCustomerRouter;

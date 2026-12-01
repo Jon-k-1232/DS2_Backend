@@ -79,8 +79,15 @@ const recurringCustomerService = {
     return saveRecurring(db, fields);
   },
 
-  deleteRecurringCustomer(db, fields) {
-    return saveRecurring(db, fields);
+  // "Delete" ends the plan; it never removes it or its generated charges. Goes through the canonical plan
+  // path (recurring-billing endPlan), not saveRecurring, whose generated-plan guard is for edits.
+  deleteRecurringCustomer(db, { account_id: accountId, recurring_customer_id: planId }) {
+    return withTransaction(db, async trx => {
+      const existing = await trx('recurring_customers').where({ account_id: accountId, recurring_customer_id: planId }).first();
+      if (!existing) throw new Error('Recurring client not found.'); // the route already answered 404 for a plan that never existed
+      await lockCustomerLedger(trx, accountId, existing.customer_id);
+      return require('./recurring-billing').endPlan(trx, { accountId, planId });
+    });
   }
 };
 

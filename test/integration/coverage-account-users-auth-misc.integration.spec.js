@@ -1745,7 +1745,7 @@ describe('integration: coverage — account / user / auth / notifications / heal
             customer: { ...deactivateBody(), customerID: 999999999, customerInfoID: 999999999 }
          });
          expect(res.status).to.equal(200);
-         expect(res.body.status).to.equal(500);
+         expect(res.body.status).to.equal(404);
          expect(res.body.message).to.equal('Client not found for this account.');
          expect(res.body).not.to.have.property('customersList');
          expect(res.body).not.to.have.property('recurringCustomersList');

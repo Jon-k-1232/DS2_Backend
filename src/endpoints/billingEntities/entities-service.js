@@ -71,6 +71,32 @@ function heldCreditMessage(rows) {
       issued?'refund issued statement credit or correct the invoice that created it':null].filter(Boolean).join(', and ');
    return `This business still holds ${money(held+issued)} of client credit: ${listed}. Before deactivating, ${steps}. An inactive business cannot transfer or receive this credit.`;
 }
+// Work that has not reached a sent statement yet. Finalize refuses an inactive business and the
+// database guards refuse edits to its rows, so deactivating would strand it. Counts only, no client names.
+async function openWork(trx,accountId,entityId) {
+   // Recurring fees are counted once, as prepared recurring charges, not also as unbilled charges.
+   const {rows:[found]}=await trx.raw(`SELECT
+      (SELECT count(*) FROM public.customer_transactions t WHERE t.account_id=? AND t.customer_invoice_id IS NULL AND t.is_transaction_billable
+         AND public.ds2_effective_entity(t.account_id,'customer_transactions',t.transaction_id,t.billing_entity_id)=?
+         AND NOT EXISTS(SELECT 1 FROM public.recurring_charge_occurrences o WHERE o.transaction_id=t.transaction_id)) AS charges,
+      (SELECT count(*) FROM public.recurring_charge_occurrences o WHERE o.account_id=? AND o.billing_entity_id=? AND o.state='generated') AS occurrences,
+      (SELECT count(*) FROM public.statement_drafts d WHERE d.account_id=? AND d.billing_entity_id=? AND d.status IN('prepared','approved')) AS drafts,
+      (SELECT count(*) FROM public.recurring_customers p WHERE p.account_id=? AND p.is_recurring_customer_active
+         AND public.ds2_effective_entity(p.account_id,'recurring_customers',p.recurring_customer_id,p.billing_entity_id)=?) AS plans`,
+      [accountId,entityId,accountId,entityId,accountId,entityId,accountId,entityId]);
+   const n=key=>Number(found?.[key] || 0);
+   return {charges:n('charges'),occurrences:n('occurrences'),drafts:n('drafts'),plans:n('plans')};
+}
+const plural=(n,one,many)=>`${n} ${n===1?one:many}`;
+function openWorkMessage(work) {
+   const found=[
+      [work.charges,'unbilled billable charge','unbilled billable charges','bill the work or move it to another business'],
+      [work.occurrences,'prepared recurring charge not yet billed','prepared recurring charges not yet billed','bill or skip the prepared recurring charges'],
+      [work.drafts,'statement draft waiting for approval','statement drafts waiting for approval','send or discard the statement drafts'],
+      [work.plans,'active recurring plan','active recurring plans','end the recurring plans']
+   ].filter(([n])=>n>0);
+   return `This business still has ${found.map(([n,one,many])=>plural(n,one,many)).join(', ')}. Before deactivating, ${found.map(f=>f[3]).join(', and ')}. An inactive business cannot bill this work.`;
+}
 async function update(db,{accountId,actorId,entityId,body}) {
    const input=validate(body),why=reason(body.reason),expected=id(body.expectedVersion);
    return db.transaction(async trx=>{
@@ -82,6 +108,10 @@ async function update(db,{accountId,actorId,entityId,body}) {
          if(credit.length)throw ruleError(heldCreditMessage(credit),409,'ENTITY_HOLDS_CLIENT_CREDIT');
       }
       if(input.active===false && await hasOpenBalance(trx,accountId,row.billing_entity_id))throw ruleError('This business has open balances or held funds. Settle or transfer them before deactivating.',409);
+      if(input.active===false){
+         const work=await openWork(trx,accountId,row.billing_entity_id);
+         if(Object.values(work).some(n=>n>0))throw ruleError(openWorkMessage(work),409,'ENTITY_HAS_OPEN_WORK');
+      }
       if(input.active===false && row.is_default || input.is_default===false && row.is_default)throw ruleError('Choose another active default business first.',409);
       if(input.invoice_prefix && input.invoice_prefix!==row.invoice_prefix && await trx('public.billing_entity_invoice_sequences').where({account_id:accountId,billing_entity_id:row.billing_entity_id}).first())throw ruleError('An invoice prefix cannot change after numbering has started.',409);
       if(input.is_default){if(input.active===false || !row.active && input.active!==true)throw ruleError('The default business must be active.',409);await trx('public.billing_entities').where({account_id:accountId,is_default:true}).whereNot({billing_entity_id:row.billing_entity_id}).update({is_default:false,version:trx.raw('version+1'),updated_at:trx.fn.now()});}

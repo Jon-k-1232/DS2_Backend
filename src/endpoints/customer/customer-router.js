@@ -24,7 +24,6 @@ const {
    restoreDataTypesCustomersOnUpdate,
    restoreDataTypesCustomersInformationOnUpdate
 } = require('./customerObjects');
-const dayjs = require('dayjs');
 const { getPaginationParams, getPaginationMetadata } = require('../../utils/pagination');
 const { buildStatementData, renderStatementPdf } = require('./customer-statement');
 
@@ -280,8 +279,8 @@ customerRouter
             await recurringCustomerService.createRecurringCustomer(trx, createRecurringCustomerTableFields);
             // Condition: Customer is recurring but will need deactivated
          } else if (!sanitizedUpdatedCustomer.isCustomerRecurring && sanitizedUpdatedCustomer.recurringCustomerID > 0) {
-            const addedEndDate = { ...updateRecurringCustomerTableFields, end_date: dayjs().format(), is_recurring_customer_active: false };
-            await recurringCustomerService.deleteRecurringCustomer(trx, addedEndDate);
+            // Ends the plan through the canonical plan path; generated charges stay and the client save is not rolled back.
+            await recurringCustomerService.deleteRecurringCustomer(trx, { account_id: trustedAccountId, recurring_customer_id: Number(sanitizedUpdatedCustomer.recurringCustomerID) });
             // Condition: Customer is recurring and needs info updated
          } else if (sanitizedUpdatedCustomer.isCustomerRecurring && sanitizedUpdatedCustomer.recurringCustomerID > 0) {
             await recurringCustomerService.updateRecurringCustomer(trx, updateRecurringCustomerTableFields);
@@ -296,9 +295,12 @@ customerRouter
       }));
    } catch (err) {
       console.log(err);
+      // The frontend reads errors from an HTTP 200 envelope, so the HTTP status stays 200.
+      // A refusal (not found, conflict, invalid) puts its own 4xx in the body status; only an unexpected failure is a 500.
+      const refusal = [err.statusCode, err.status].find(code => code >= 400 && code < 500) || (err.code === 'P0409' ? 409 : null);
       res.send({
          message: err.message || 'An error occurred while updating the client.',
-         status: 500
+         status: refusal || 500
       });
    }
 });

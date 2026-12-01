@@ -6,6 +6,7 @@ const { id, text, reason } = require('../../utils/ledgerAction');
 const { ruleError, lockCustomerLedger } = require('../payments/ledger-helpers');
 const { lockAccount, sha } = require('../billingEntities/entities-service');
 const v = require('../payments/receipt-values');
+const { billingDateToday } = require('../invoice/billingDate');
 const calendar = require('./recurring-calendar');
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const canonical = x => Array.isArray(x) ? x.map(canonical) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map(k => [k, canonical(x[k])])) : x;
@@ -61,13 +62,33 @@ async function savePlan(db, args) {
     if (history && (Number(prior.billing_entity_id) !== fields.billing_entity_id || v.day(prior.start_date) !== fields.start_date || String(prior.subscription_frequency).toLowerCase() !== fields.subscription_frequency || prior.bill_on_date !== fields.bill_on_date))
       throw ruleError('This plan has generated periods. End it and create a new plan to change its business or calendar.', 409);
     if (prior && args.body.customerId != null && id(args.body.customerId) !== prior.customer_id) throw ruleError('A plan cannot move to another client.', 409);
-    const [saved] = prior ? await trx('public.recurring_customers').where({ recurring_customer_id: prior.recurring_customer_id }).update({ ...fields,
-      version: prior.version + 1, review_status: 'ready', ...(!history ? { anchor_start_date: fields.start_date, first_automated_period: calendar.firstPeriod(fields, prior.cutover_date ? v.day(prior.cutover_date) : fields.start_date) } : {}) }).returning('*') :
-      await trx('public.recurring_customers').insert({ ...fields, created_by_user_id: args.actorId, anchor_start_date: fields.start_date,
-        first_automated_period: fields.start_date.slice(0, 8) + '01' }).returning('*');
+    const saved = prior ? await updatePlan(trx, prior, { ...fields,
+      ...(!history ? { anchor_start_date: fields.start_date, first_automated_period: calendar.firstPeriod(fields, prior.cutover_date ? v.day(prior.cutover_date) : fields.start_date) } : {}) }) :
+      (await trx('public.recurring_customers').insert({ ...fields, created_by_user_id: args.actorId, anchor_start_date: fields.start_date,
+        first_automated_period: fields.start_date.slice(0, 8) + '01' }).returning('*'))[0];
     await require('./recurringCustomer-service').reconcileCustomerRecurringFlag(trx, args.accountId, saved.customer_id);
     return { plan: saved, message: prior ? 'Plan saved. Existing charges keep their amounts; review them separately.' : 'Recurring plan created.' };
   });
+}
+// The one write every plan edit goes through: a new version, marked reviewed.
+async function updatePlan(trx, prior, changes) {
+  const [saved] = await trx('public.recurring_customers').where({ recurring_customer_id: prior.recurring_customer_id })
+    .update({ ...changes, version: prior.version + 1, review_status: 'ready' }).returning('*');
+  return saved;
+}
+// Ends a plan for the legacy delete route and the client form's "recurring" uncheck. The caller holds the
+// transaction and the client's ledger lock. A plan with generated periods is ended, never deleted, and its
+// calendar is not touched, so this cannot fail on generated charges. Only the active flag and end date
+// change, like PATCH /plans/:planID with active false: the end is the billing day, or none for a plan
+// that has not started (its start date if it somehow already has periods).
+async function endPlan(trx, { accountId, planId }) {
+  const prior = await plan(trx, accountId, planId);
+  if (!prior.is_recurring_customer_active) return prior;
+  const start = v.day(prior.start_date), billingDay = billingDateToday();
+  const generated = start > billingDay && await trx('public.recurring_charge_occurrences').where({ plan_id: prior.recurring_customer_id }).first();
+  const saved = await updatePlan(trx, prior, { is_recurring_customer_active: false, end_date: start <= billingDay ? billingDay : generated ? start : null });
+  await require('./recurringCustomer-service').reconcileCustomerRecurringFlag(trx, accountId, saved.customer_id);
+  return saved;
 }
 function filters(query = {}) {
   if (query.planId != null) id(query.planId);
@@ -235,4 +256,4 @@ async function markIssued(trx, transactionIds, invoiceId, occurrenceIds) {
   await trx.raw("SELECT set_config('app.recurring_write','on',true)");
   for (const o of rows) { await trx('recurring_charge_occurrences').where({ occurrence_id: o.occurrence_id }).update({ state: 'issued', version: o.version + 1 }); await event(trx, o, 'issued', 'Finalize recurring charge on sent and locked statement', { invoiceId }); }
 }
-module.exports = { plan, savePlan, due, detail, prepare, prepareInside, prepareForFinalize, assertReady, catchUp, changeOccurrence, markIssued, readDue };
+module.exports = { plan, savePlan, endPlan, due, detail, prepare, prepareInside, prepareForFinalize, assertReady, catchUp, changeOccurrence, markIssued, readDue };
