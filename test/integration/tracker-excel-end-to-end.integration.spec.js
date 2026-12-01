@@ -1119,7 +1119,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
          const before = await countEliza();
          const buffer = patchTrackerCells(buildTracker(oneRow()), { G5: 'Minutes' });
          const body = await expectRejected(await upload('admin', ADMIN, buffer, { owner: ELIZA }), 400, /missing required column: "Duration"/, 'header');
-         expect(body.errors[0]).to.include('"Minutes"');
+         expect(body.errors[0], 'the supplied header text is not echoed').to.not.include('Minutes');
          expect(body.message).to.match(/failed validation\. The file was not saved/);
          expect(await countEliza()).to.equal(before);
       });
@@ -1127,7 +1127,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
       it('a negative duration -> 400 naming the row', async () => {
          const before = await countEliza();
          const body = await expectRejected(await upload('admin', ADMIN, buildTracker(oneRow({ duration: -30 })), { owner: ELIZA }), 400, /row 6/, 'negative');
-         expect(body.errors.join(' ')).to.include('Duration must be greater than 0 minutes (got "-30")');
+         expect(body.errors.join(' ')).to.include('Duration must be greater than 0 minutes.').and.not.include('-30');
          expect(await countEliza()).to.equal(before);
       });
 
@@ -1195,7 +1195,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
       it('"7.5" (hours typed into the minutes column) -> 400 naming the row', async () => {
          const buffer = buildTracker(oneRow({ duration: 7.5 }));
          const body = await expectRejected(await upload('admin', ADMIN, buffer, { owner: ELIZA }), 400, /row 6/, '7.5');
-         expect(body.errors.join(' ')).to.include('Duration "7.5" is not a whole number of minutes');
+         expect(body.errors.join(' ')).to.include('Duration is not a whole number of minutes').and.not.include('7.5');
       });
 
       it('an Apple Numbers file name -> 400 before any parsing', async () => {

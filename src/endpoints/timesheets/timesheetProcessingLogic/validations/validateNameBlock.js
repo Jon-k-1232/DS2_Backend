@@ -22,7 +22,8 @@ const validateNameBlock = (rows, employeeLookup) => {
 
    const matchingEmployee = employeeLookup[employeeName];
    if (!matchingEmployee) {
-      throw new Error(`Employee Name (B1) "${employeeName}" is not valid or not found.`);
+      // Never quote B1: it can hold anything, including a client name.
+      throw new Error("Employee Name (B1) is not valid or not found. Choose the tracker owner's name in cell B1.");
    }
 
    // Validate Start Date
@@ -43,7 +44,7 @@ const validateNameBlock = (rows, employeeLookup) => {
    // Include employee email
    const employeeEmail = matchingEmployee.email;
    if (!employeeEmail || employeeEmail.trim() === '') {
-      throw new Error(`Employee Email is missing or invalid for "${employeeName}".`);
+      throw new Error('Employee Email is missing or invalid for the employee named in B1.');
    }
 
    // Return validated metadata

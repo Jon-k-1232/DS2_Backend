@@ -29,10 +29,10 @@ const HOURS_AND_MINUTES_RE = new RegExp(`^([+-]?\\d+)\\s*${HOUR_UNITS}\\s*(\\d+)
 
 const HINT = 'Enter whole minutes (e.g. 90) or use an explicit unit such as "1.5h" or "90m".';
 
-const _wholeMinutes = (value, raw) => {
+const _wholeMinutes = value => {
    const rounded = Math.round(value);
    if (Math.abs(value - rounded) > FLOAT_NOISE) {
-      throw new Error(`Duration "${raw}" is not a whole number of minutes. ${HINT}`);
+      throw new Error(`Duration is not a whole number of minutes. ${HINT}`);
    }
    return rounded;
 };
@@ -40,26 +40,26 @@ const _wholeMinutes = (value, raw) => {
 /**
  * @param {number|string} value raw cell value
  * @returns {number} positive whole minutes
- * @throws {Error} with a user-facing message
+ * @throws {Error} with a user-facing message. It never quotes the value: staff
+ *   can paste a client name into the cell, and messages must not carry one.
  */
 const parseDurationMinutes = value => {
    if (value === undefined || value === null) {
       throw new Error(`Duration is required. ${HINT}`);
    }
-   const raw = typeof value === 'number' ? String(value) : String(value).normalize('NFKC').trim();
    let minutes;
 
    if (typeof value === 'number') {
-      if (!Number.isFinite(value)) throw new Error(`Duration "${raw}" is not a number. ${HINT}`);
-      minutes = _wholeMinutes(value, raw);
+      if (!Number.isFinite(value)) throw new Error(`Duration is not a number. ${HINT}`);
+      minutes = _wholeMinutes(value);
    } else {
-      const text = raw.toLowerCase().replace(/\s+/g, ' ');
+      const text = String(value).normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
       if (!text) throw new Error(`Duration is required. ${HINT}`);
       let match;
       if ((match = text.match(BARE_NUMBER_RE))) {
-         minutes = _wholeMinutes(Number(match[1]), raw);
+         minutes = _wholeMinutes(Number(match[1]));
       } else if ((match = text.match(MINUTES_RE))) {
-         minutes = _wholeMinutes(Number(match[1]), raw);
+         minutes = _wholeMinutes(Number(match[1]));
       } else if ((match = text.match(HOURS_RE))) {
          minutes = Math.round(Number(match[1]) * 60);
       } else if ((match = text.match(HOURS_AND_MINUTES_RE))) {
@@ -67,15 +67,15 @@ const parseDurationMinutes = value => {
          const extra = Number(match[2]);
          minutes = hours * 60 + (hours < 0 ? -extra : extra);
       } else {
-         throw new Error(`Duration "${raw}" is not a recognized number of minutes. ${HINT}`);
+         throw new Error(`Duration is not a recognized number of minutes. ${HINT}`);
       }
    }
 
    if (!(minutes > 0)) {
-      throw new Error(`Duration must be greater than 0 minutes (got "${raw}").`);
+      throw new Error('Duration must be greater than 0 minutes.');
    }
    if (minutes > MAX_ENTRY_MINUTES) {
-      throw new Error(`Duration "${raw}" is ${minutes} minutes, more than 24 hours for a single entry. ${HINT}`);
+      throw new Error(`Duration is more than 24 hours for a single entry. ${HINT}`);
    }
    return minutes;
 };

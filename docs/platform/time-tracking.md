@@ -279,6 +279,15 @@ H5 continuation046 preserves supplied actual manual minutes independently of rou
 
 Work review explains unavailable automated matching in business language and points staff to manual review or their administrator. Server feature-flag names remain operational configuration, not instructions in the employee workflow. The eligibility guard and matching behavior are unchanged.
 
+## Total rows and missing values (2026-11-30)
+
+These changes are not committed or deployed yet. Both are in `src/timeTrackerValidation/validateUploadedTracker.js` and `validations/validateTimeBlock.js`.
+
+- **Total rows are skipped.** A row with Date, Entity, Category, Company Name, First Name, Last Name and Notes all blank, and a number or formula result in Duration or Time Range, is not imported and is not an error. It is listed in `lineFeedback` as `{ row, message }`, on the 201 as well as on a refusal. A row with an Excel error (such as `#REF!`) in a tracker column is never treated as a total. A tracker holding only total rows is refused as having no time entry rows, and still lists them.
+- **Missing-value errors name columns.** One error per row says which columns have values, which required ones are missing and what to do, ending `(Missing required value in column "X" at row N)`. A filled cell outside the template columns is named by coordinate, such as `cell J22`. Missing values are reported before any invalid value on the same row. Under `enforce`, a row whose only gap is Notes is refused with this same message by the description check; a row missing other values lists Notes with them.
+- **Broken formulas are named.** A row refused because an Excel error cell reads as blank gets one error naming the column and error code, such as `Spreadsheet row 7: Date contains a broken formula (#REF!) — fix or retype the date.` A row holding nothing but errors is refused this way too, unless the only error is in Time Range. A row that would be a total but for its errors names every broken column. On any other row, an error outside the missing required columns does not replace the missing-value message. An error code the parser does not recognize, such as `#CALC!`, is omitted from the message; such a cell still counts when it is on the last row. Under `enforce`, an error in Notes is refused with the same wording by the description check. A personal-time row still gets the personal-time message.
+- **Errors and logs.** A personal-time row's `lineFeedback.date` is the parsed date, or `null` when the Date cell cannot be parsed. Missing-value and Duration errors never quote the cell. Header and B1 errors never quote the supplied text. The date-range error still shows the parsed date. The log of a refused upload records only the error count and row numbers.
+
 ## Upload checks (2026-11-28)
 
 Trello #48 and #49. These checks are not committed or deployed yet.
@@ -286,6 +295,7 @@ Trello #48 and #49. These checks are not committed or deployed yet.
 **Personal time is refused.**
 - A tracker with any personal-time row is refused whole (400), and nothing is saved.
 - Each such row is listed in `lineFeedback` as `{ row, date, phrase, problem: 'non_work', message }`. The employee removes the rows and uploads again.
+- `phrase` is a fixed reason label such as `vacation`, `dentist`, `gym` or `school run` (`REASON_LABELS` in `nonWorkEntries.js`), never the cell's text.
 - Detection is `uploadNonWorkPhrase` in `src/timeTrackerValidation/nonWorkEntries.js`:
   - a Category or Entity cell that is a non-work label (Vacation, PTO, Sick Day, Holiday, Personal Appointment, Lunch, Doctor Appointment, Out of Office);
   - a Category or note that is entirely a personal activity, such as haircut, barber, salon, dentist, doctor's appointment, errands, personal affairs, personal business, personal banking, gym, break, nap, school pick-up or family matters;

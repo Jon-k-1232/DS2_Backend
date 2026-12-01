@@ -3,12 +3,55 @@ const { trimSheetRange } = require('./trimSheetRange');
 const accountUserService = require('../endpoints/user/user-service');
 const validateNameBlock = require('../endpoints/timesheets/timesheetProcessingLogic/validations/validateNameBlock');
 const validateTimeBlock = require('../endpoints/timesheets/timesheetProcessingLogic/validations/validateTimeBlock');
-const { describeHeaderProblems } = require('../endpoints/timesheets/timesheetProcessingLogic/validations/csvHeaderPropertyConfig');
+const { describeHeaderProblems, resolveNamedColumns } = require('../endpoints/timesheets/timesheetProcessingLogic/validations/csvHeaderPropertyConfig');
+const { cellToString } = require('../endpoints/timesheets/timesheetProcessingLogic/validations/validateField');
 
 const isRowBlank = row => !Array.isArray(row) || row.every(cell => cell == null || (typeof cell === 'string' && cell.trim() === ''));
 
+// A value in any of these makes the row a time entry, to be validated as one.
+const ENTRY_HEADERS = new Set(['Date', 'Entity', 'Category', 'Company Name', 'First Name', 'Last Name', 'Notes']);
+const TOTAL_HEADERS = new Set(['Duration', 'Time Range']);
+
+// Excel's numeric error values. The code shown to the uploader comes from this
+// table, never from the cell's text, which a file can set to anything.
+const EXCEL_ERROR_CODES = new Map([
+   [0x00, '#NULL!'], [0x07, '#DIV/0!'], [0x0f, '#VALUE!'], [0x17, '#REF!'],
+   [0x1d, '#NAME?'], [0x24, '#NUM!'], [0x2a, '#N/A'], [0x2b, '#GETTING_DATA']
+]);
+
+// Reads the sheet's own cells for what the parsed rows hide (formulas) or drop
+// (Excel errors such as #REF!, which would make a broken cell look blank).
+//   findBrokenCells(index): the data row's error cells in template columns.
+//   findTotalColumns(row, index): for a total-like data row, the names of its
+//     filled Duration / Time Range columns, and null for any other row. A row is
+//     total-like when every ENTRY_HEADERS cell reads as blank and Duration or
+//     Time Range holds a number or a formula result (typed text alone does not
+//     count). Error cells read as blank here; the caller refuses a total-like
+//     row that has any.
+const buildSheetRowReader = (sheet, originalHeaders) => {
+   const columns = resolveNamedColumns(originalHeaders);
+   const entryColumns = columns.filter(({ header }) => ENTRY_HEADERS.has(header));
+   const totalColumns = columns.filter(({ header }) => TOTAL_HEADERS.has(header));
+   const { s: origin } = xlsx.utils.decode_range(sheet['!ref']);
+   // Data rows start 5 rows below the top of the range (after the header).
+   const cellAt = (index, column) => sheet[xlsx.utils.encode_cell({ r: origin.r + 5 + index, c: origin.c + column.index })];
+
+   const findBrokenCells = index => columns
+      .filter(column => cellAt(index, column)?.t === 'e')
+      .map(column => ({ header: column.header, code: EXCEL_ERROR_CODES.get(cellAt(index, column).v) }));
+
+   const findTotalColumns = (row, index) => {
+      if (entryColumns.some(column => cellToString(row[column.index]) !== '')) return null;
+      const filled = totalColumns.filter(column => cellToString(row[column.index]) !== '');
+      const isTotal = filled.some(column => typeof row[column.index] === 'number' || !!cellAt(index, column)?.f);
+      return isTotal ? filled.map(({ header }) => header) : null;
+   };
+
+   return { findBrokenCells, findTotalColumns };
+};
+
 // Validate every data row, collecting one error per bad row, in a single
-// forward pass — one call to validateTimeBlock per non-blank row, numbered via
+// forward pass — one call to validateTimeBlock per non-blank or broken row, numbered via
 // `firstRow` exactly as it would be validated in place within the full sheet.
 // (Previously: on a row error the offending row was blanked and the WHOLE
 // array re-validated recursively. That re-validated every earlier row again
@@ -17,18 +60,28 @@ const isRowBlank = row => !Array.isArray(row) || row.every(cell => cell == null 
 // exhausted the stack ("Maximum call stack size exceeded") before every error
 // was collected. A flat loop is O(n) time and O(1) stack depth regardless of
 // how many rows are invalid.)
-const gatherTimeBlockValidation = (rows, originalHeaders, metadata, options) => {
+const gatherTimeBlockValidation = (rows, originalHeaders, metadata, { findTotalColumns, findBrokenCells, onSkippedTotal, ...options }) => {
    const entries = [];
    const errors = [];
+   // Rows that are neither blank nor a total.
+   let entryRowCount = 0;
    rows.forEach((row, index) => {
-      if (isRowBlank(row)) return;
+      // Read before the blank check: a row holding only errors parses as empty.
+      const brokenCells = findBrokenCells(index);
+      if (isRowBlank(row) && !validateTimeBlock.hasBrokenEntryCell(brokenCells)) return;
+      const totalColumns = findTotalColumns(row, index);
+      if (totalColumns && !brokenCells.length) {
+         onSkippedTotal({ row: index + 6, message: `Row ${index + 6} looks like a total (only ${totalColumns.join(' and ')} filled) and was not imported.` });
+         return;
+      }
+      entryRowCount += 1;
       try {
-         entries.push(...validateTimeBlock([row], originalHeaders, metadata, { ...options, firstRow: index + 6 }));
+         entries.push(...validateTimeBlock([row], originalHeaders, metadata, { ...options, firstRow: index + 6, brokenCells, isTotalLike: !!totalColumns }));
       } catch (error) {
          errors.push(error.message);
       }
    });
-   return { entries, errors };
+   return { entries, errors, entryRowCount };
 };
 
 const buildEmployeeLookup = employeeList =>
@@ -119,27 +172,31 @@ const validateUploadedTracker = async ({ db, accountID, userID, fileBuffer, orig
 
    let entries = [];
    if (!headerErrors.length) {
-      if (!timeEntryRows.some(row => !isRowBlank(row))) {
-         validationErrors.push('Time tracker does not contain any time entry rows.');
-      } else {
-         const { entries: timeEntries, errors } = gatherTimeBlockValidation(timeEntryRows, originalHeaders, metadata, {
-            today, allowBlankNotes,
-            onNonWork(feedback) {
-               lineFeedback.push(feedback);
-               validationErrors.push(`Spreadsheet row ${feedback.row}: ${feedback.message}`);
-            }
-         });
-         if (errors.length) {
-            validationErrors.push(...errors);
-         } else if (!validationErrors.length) {
-            entries = timeEntries.map(entry => ({
-               ...entry,
-               time_tracker_start_date: metadata.startDate,
-               time_tracker_end_date: metadata.endDate,
-               timesheet_name: originalFileName || '',
-               user_id: metadata.userId
-            }));
+      const { entries: timeEntries, errors, entryRowCount } = gatherTimeBlockValidation(timeEntryRows, originalHeaders, metadata, {
+         today, allowBlankNotes,
+         firstColumn: xlsx.utils.decode_range(sheet['!ref']).s.c,
+         ...buildSheetRowReader(sheet, originalHeaders),
+         // Feedback only: a skipped total row never fails the upload.
+         onSkippedTotal(feedback) {
+            lineFeedback.push(feedback);
+         },
+         onNonWork(feedback) {
+            lineFeedback.push(feedback);
+            validationErrors.push(`Spreadsheet row ${feedback.row}: ${feedback.message}`);
          }
+      });
+      if (!entryRowCount) {
+         validationErrors.push('Time tracker does not contain any time entry rows.');
+      } else if (errors.length) {
+         validationErrors.push(...errors);
+      } else if (!validationErrors.length) {
+         entries = timeEntries.map(entry => ({
+            ...entry,
+            time_tracker_start_date: metadata.startDate,
+            time_tracker_end_date: metadata.endDate,
+            timesheet_name: originalFileName || '',
+            user_id: metadata.userId
+         }));
       }
    }
 

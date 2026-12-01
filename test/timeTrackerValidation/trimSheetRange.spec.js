@@ -18,6 +18,16 @@ describe('trimSheetRange', () => {
       expect(sheet['!ref']).to.equal('B2:AA8');
    });
 
+   it('counts an error cell that has no value', () => {
+      const sheet = {
+         '!ref': 'A1:I1048576',
+         A1: { t: 's', v: 'employee' },
+         B7: { t: 'e', f: 'FILTER(G6,G6<0)', w: '#CALC!', v: undefined }
+      };
+      trimSheetRange(sheet);
+      expect(sheet['!ref']).to.equal('A1:B7');
+   });
+
    it('keeps cells stored beyond the original range outside the trimmed range', () => {
       const sheet = {
          '!ref': 'A1:C5',

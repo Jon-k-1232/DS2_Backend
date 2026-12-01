@@ -90,7 +90,8 @@ const isLunchBreakCategory = category => /^lunch(?: break)?$/.test(_norm(categor
 // a work product ("salon Bella payroll", "break-even analysis").
 const activity = new RegExp([
    /^(?:(?:i )?(?:went to|out for|out to|took|taking|ran|running) (?:the |a |an |my )?)?/.source,
-   '(?:haircut|hair (?:appointment|appt)|barber|salon|dentist|dental|doctor(?:s| s)?|medical (?:appointment|appt)|' +
+   // The only capturing group: the activity itself.
+   '(haircut|hair (?:appointment|appt)|barber|salon|dentist|dental|doctor(?:s| s)?|medical (?:appointment|appt)|' +
       '(?:personal )?errands?|personal (?:affairs|business|matters?|banking)|gym|breaks?|nap|school (?:pick ?up|drop ?off)|family matters?|personal)',
    /(?: (?:appointment|appt|visit|break))?/.source,
    /(?: for (?:my |our )?(?:son|daughter|child|kids|children|self))?/.source,
@@ -99,17 +100,51 @@ const activity = new RegExp([
 const schoolTrip = /^(?:i )?(?:picked up (?:my |the |our )?(?:kids|children|son|daughter) from school|dropped (?:my |the |our )?(?:kids|children|son|daughter) off at school)$/;
 const businessContext = /^(?:practice|office|shop|clinic|even|client|llc|inc|company|corp|partners|sales|tax|accounting|bookkeeping)\b/;
 
+// Every reason the upload refusal can return. The uploader gets one of these
+// constants, never cell text: a matched cell can carry names, times and numbers.
+// First match wins, so 'personal errand' is listed before 'personal'.
+const REASON_LABELS = [
+   [/^paid time off/, 'paid time off'],
+   [/^pto/, 'pto'],
+   [/^vacation/, 'vacation'],
+   [/^holiday/, 'holiday'],
+   [/^sick/, 'sick'],
+   [/^lunch/, 'lunch'],
+   [/^(?:out of|ooo)/, 'out of office'],
+   [/^hair/, 'haircut'],
+   [/^barber/, 'barber'],
+   [/^salon/, 'salon'],
+   [/^dent/, 'dentist'],
+   [/^doctor/, 'doctor'],
+   [/^medical/, 'medical appointment'],
+   [/errand/, 'errand'],
+   [/^gym/, 'gym'],
+   [/^break/, 'break'],
+   [/^nap/, 'nap'],
+   [/^school/, 'school run'],
+   [/^family/, 'family matter'],
+   [/^personal/, 'personal']
+];
+const _reasonLabel = matched => REASON_LABELS.find(([pattern]) => pattern.test(matched))?.[1] || 'personal';
+
+/**
+ * @param {{category?:*, entity?:*, notes?:*}} cells raw cell values
+ * @returns {string|null} a REASON_LABELS label, or null for work
+ */
 const uploadNonWorkPhrase = ({ category, entity, notes }) => {
    const note = _norm(notes);
-   const label = _norm(category);
    const lunchWork = /^lunch(?: break)? (?:meeting|presentation|seminar|and learn|with (?:a |the )?client)\b/.test(note);
-   if (LABEL_RE.test(label) && !(isLunchBreakCategory(label) && lunchWork)) return label;
-   if (activity.test(label)) return label;
-   const entityLabel = _norm(entity);
-   if (LABEL_RE.test(entityLabel) && !(isLunchBreakCategory(entityLabel) && lunchWork)) return entityLabel;
-   if (activity.test(note) || schoolTrip.test(note)) return note;
+   const wholeLabel = text => {
+      const match = text.match(LABEL_RE);
+      return match && !(isLunchBreakCategory(text) && lunchWork) ? match[1] : null;
+   };
+   const wholeActivity = text => text.match(activity)?.[1];
+   const label = _norm(category);
+   const matched = wholeLabel(label) || wholeActivity(label) || wholeLabel(_norm(entity)) || wholeActivity(note);
+   if (matched) return _reasonLabel(matched);
+   if (schoolTrip.test(note)) return 'school run';
    const lead = note.match(NOTES_LEAD_RE);
-   if (lead && !businessContext.test(lead[2] || '') && _notesReason(note)) return lead[1];
+   if (lead && !businessContext.test(lead[2] || '') && _notesReason(note)) return _reasonLabel(lead[1]);
    return null;
 };
 

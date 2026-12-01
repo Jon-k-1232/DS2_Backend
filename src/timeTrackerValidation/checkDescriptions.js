@@ -85,13 +85,18 @@ async function checkDescriptions({ entries, db, accountId, mode = process.env.UP
    if (!['warn', 'enforce'].includes(mode)) return {};
    const lineFeedback = [];
    const pending = [];
+   // row -> the validator's missing-Notes message, which already names the row.
+   const blankNotes = new Map();
    const add = (entry, reason, suggestion) => lineFeedback.push({
       row: entry.source_row, date: entry.date, problem: 'vague_description', reason, suggestion
    });
    for (const entry of entries) {
       const tokens = words(entry.notes);
       const category = new Set(words(entry.category));
-      if (tokens.length < 3) add(entry, 'Describe the task in at least three meaningful words.', example);
+      if (entry.blank_notes_message) {
+         blankNotes.set(entry.source_row, entry.blank_notes_message);
+         add(entry, entry.blank_notes_message, example);
+      } else if (tokens.length < 3) add(entry, 'Describe the task in at least three meaningful words.', example);
       else if (tokens.every(word => category.has(word))) add(entry, 'The notes only repeat the category.', example);
       else pending.push(entry);
    }
@@ -117,19 +122,19 @@ async function checkDescriptions({ entries, db, accountId, mode = process.env.UP
          }
       } catch {
          console.warn('[tracker intake] Description check unavailable for account', accountId);
-         return result(mode, lineFeedback, [warning]);
+         return result(mode, lineFeedback, blankNotes, [warning]);
       }
    }
-   return result(mode, lineFeedback);
+   return result(mode, lineFeedback, blankNotes);
 }
 
 // Enforce refuses on any line problem found, including the basic checks when
 // the AI part was unavailable (empty or one-word notes never get through).
-function result(mode, lineFeedback, warnings) {
+function result(mode, lineFeedback, blankNotes, warnings) {
    lineFeedback.sort((a, b) => a.row - b.row);
    const out = warnings ? { warnings, lineFeedback } : { lineFeedback };
    if (mode === 'enforce' && lineFeedback.length) {
-      out.errors = lineFeedback.map(f => 'Spreadsheet row ' + f.row + ': ' + f.reason);
+      out.errors = lineFeedback.map(f => blankNotes.get(f.row) || 'Spreadsheet row ' + f.row + ': ' + f.reason);
    }
    return out;
 }

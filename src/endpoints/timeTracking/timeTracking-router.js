@@ -102,6 +102,12 @@ function duplicateRefusal(dedupe, metadata) {
    return null;
 }
 
+// A log-safe summary of validation errors: how many, and which spreadsheet rows.
+const summarizeRefusal = errors => {
+   const rows = [...new Set(errors.map(error => /\brow (\d+)/i.exec(error)?.[1]).filter(Boolean))];
+   return `Errors: ${errors.length}.${rows.length ? ` Rows: ${rows.join(', ')}.` : ''}`;
+};
+
 const resolveExtension = (fileName, fileType) => {
    const ext = path.extname(fileName || '').toLowerCase();
    if (ext) return ext;
@@ -447,7 +453,9 @@ timeTrackingRouter.post(
          console.log(`[${new Date().toISOString()}] Validation completed for "${decodedOriginalName}". Errors found: ${validationResult.errors.length}.`);
 
          const refuseValidation = (errors, lineFeedback = []) => {
-            console.warn(`[${new Date().toISOString()}] Validation failed for "${decodedOriginalName}". Errors: ${errors.join('; ')}`);
+            // Log counts and row numbers only, never error text: it is derived from
+            // uploaded cells, which may hold client names.
+            console.warn(`[${new Date().toISOString()}] Validation failed for "${decodedOriginalName}". ${summarizeRefusal(errors)}`);
             return res.status(400).json({
                message: 'The tracker failed validation. The file was not saved. Correct all validation errors before re-uploading.',
                errors, lineFeedback, note: policyNote
@@ -458,6 +466,10 @@ timeTrackingRouter.post(
             return res.status(409).json({ ...refusal, note: policyNote });
          };
          if (validationResult.errors.length) return refuseValidation(validationResult.errors, validationResult.lineFeedback);
+         // On a valid tracker, the validator's feedback lists the rows it left
+         // out (totals). It goes back with any description-check feedback.
+         const skippedRows = validationResult.lineFeedback || [];
+         const withSkippedRows = feedback => [...skippedRows, ...(feedback || [])].sort((a, b) => a.row - b.row);
 
          const metadataFromValidation = validationResult.metadata || {};
          const metadata = {
@@ -561,7 +573,7 @@ timeTrackingRouter.post(
             if (refusal) return refuseDuplicate(refusal);
             const toCheck = preCheck.toInsertIndexes.map(index => validationResult.entries[index]);
             description = await checkDescriptions({ db, accountId: accountIdNumber, entries: toCheck, mode });
-            if (description.errors) return refuseValidation(description.errors, description.lineFeedback);
+            if (description.errors) return refuseValidation(description.errors, withSkippedRows(description.lineFeedback));
          }
 
          const userFolder = buildUserFolder(userRecord);
@@ -770,6 +782,7 @@ timeTrackingRouter.post(
 
          return res.status(201).json({
             ...description,
+            ...(skippedRows.length ? { lineFeedback: withSkippedRows(description.lineFeedback) } : {}),
             message: messageParts.join(' '),
             storedKey: s3Key,
             fileName: storedFileName,

@@ -64,24 +64,39 @@ const resolveHeaderColumns = (originalHeaders = []) => {
    return { columns, missing, duplicates };
 };
 
+const TIME_RANGE_HEADER = 'Time Range';
+
+/**
+ * The template's columns in sheet order, under their canonical names: every
+ * recognized column plus 'Time Range', which is never validated but which staff
+ * can type in. Any other header text is left out, so these names are safe to
+ * quote in messages and logs.
+ * @param {Array} originalHeaders raw header cells (row 5)
+ * @returns {Array<{index:number, header:string}>}
+ */
+const resolveNamedColumns = (originalHeaders = []) =>
+   Array.from(originalHeaders, (cell, index) => {
+      const normalized = normalizeHeaderName(cell);
+      const header = normalized === normalizeHeaderName(TIME_RANGE_HEADER) ? TIME_RANGE_HEADER : _canonicalByNormalized.get(normalized);
+      return header ? { index, header } : null;
+   }).filter(Boolean);
+
 /**
  * Human-readable problems with the header row, or [] when it is usable.
- * Messages deliberately avoid the phrase "row N" — the time-block validator
- * parses that pattern to blank out bad data rows.
+ * Messages name only canonical columns, never the supplied header text, which
+ * can hold client names. They also avoid the phrase "row N", which the upload
+ * refusal log reads as a data row number.
  * @param {Array} originalHeaders
  * @returns {string[]}
  */
 const describeHeaderProblems = originalHeaders => {
    const { missing, duplicates } = resolveHeaderColumns(originalHeaders);
    const problems = [];
-   const found = (Array.isArray(originalHeaders) ? originalHeaders : [])
-      .map(h => String(h == null ? '' : h).trim())
-      .filter(Boolean);
    if (missing.length) {
       problems.push(
          `The time entry header (spreadsheet line 5) is missing required column${missing.length === 1 ? '' : 's'}: ${missing
             .map(h => `"${h}"`)
-            .join(', ')}. Found: ${found.length ? found.map(h => `"${h}"`).join(', ') : '(none)'}. Header names must match the template exactly (capitalization and spacing are ignored).`
+            .join(', ')}. Header names must match the template exactly (capitalization and spacing are ignored).`
       );
    }
    if (duplicates.length) {
@@ -90,4 +105,4 @@ const describeHeaderProblems = originalHeaders => {
    return problems;
 };
 
-module.exports = { HEADER_CONFIG, ALLOWED_HEADERS, REQUIRED_HEADERS, normalizeHeaderName, resolveHeaderColumns, describeHeaderProblems };
+module.exports = { HEADER_CONFIG, ALLOWED_HEADERS, REQUIRED_HEADERS, normalizeHeaderName, resolveHeaderColumns, resolveNamedColumns, describeHeaderProblems };

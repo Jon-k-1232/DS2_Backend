@@ -4,14 +4,16 @@ const { utils } = require('xlsx');
 // to the last possible row even when only a few sparse cell records have data.
 // The range only ever shrinks: the recorded start is kept, and cells stored
 // outside the recorded range stay unread and do not count toward the new end.
+// Error cells always count: SheetJS gives an error it does not know (such as
+// #CALC!) no value, and dropping it would hide a broken row.
 const trimSheetRange = sheet => {
    if (!sheet?.['!ref']) return;
    const { s: start, e: limit } = utils.decode_range(sheet['!ref']);
    const end = { ...start };
    for (const key of Object.keys(sheet)) {
       if (key.startsWith('!')) continue;
-      const value = sheet[key]?.v;
-      if (value == null || (typeof value === 'string' && value.trim() === '')) continue;
+      const { t: type, v: value } = sheet[key] || {};
+      if (type !== 'e' && (value == null || (typeof value === 'string' && value.trim() === ''))) continue;
       const { r, c } = utils.decode_cell(key);
       if (r < start.r || r > limit.r || c < start.c || c > limit.c) continue;
       end.r = Math.max(end.r, r);
