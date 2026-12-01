@@ -4,6 +4,7 @@
  * Last Name · Duration · Time Range · Notes). Workbooks are built in memory.
  */
 const xlsx = require('xlsx');
+const { performance } = require('perf_hooks');
 const accountUserService = require('../../../src/endpoints/user/user-service');
 const { validateUploadedTracker } = require('../../../src/timeTrackerValidation/validateUploadedTracker');
 const { parseDurationMinutes } = require('../../../src/endpoints/timesheets/timesheetProcessingLogic/validations/parseDuration');
@@ -27,15 +28,18 @@ const row = ({
    notes = 'Prepared 1040 and reviewed schedules'
 } = {}) => [typeof date === 'string' ? serial(date) : date, entity, category, company, first, last, duration, range, notes];
 
-const buildTracker = ({ employee = 'Joe Cook', start = '2026-04-27', end = '2026-05-01', headers = HEADERS, rows = [row()] } = {}) => {
+const buildTracker = ({ employee = 'Joe Cook', start = '2026-04-27', end = '2026-05-01', headers = HEADERS, rows = [row()], ref } = {}) => {
    const aoa = [['Employee Name', employee], ['Time Tracker Start Date', serial(start)], ['Time Tracker End Date', serial(end)], [], headers, ...rows];
    const wb = xlsx.utils.book_new();
-   xlsx.utils.book_append_sheet(wb, xlsx.utils.aoa_to_sheet(aoa), 'Time');
+   const ws = xlsx.utils.aoa_to_sheet(aoa);
+   if (ref) ws['!ref'] = ref;
+   xlsx.utils.book_append_sheet(wb, ws, 'Time');
    return xlsx.write(wb, { type: 'buffer', bookType: 'xlsx' });
 };
 
-const validate = (opts = {}, { today = TODAY } = {}) =>
-   validateUploadedTracker({ db: null, accountID: 1, userID: 16, fileBuffer: buildTracker(opts), originalFileName: 'tracker.xlsx', today });
+const validateBuffer = (fileBuffer, { today = TODAY } = {}) =>
+   validateUploadedTracker({ db: null, accountID: 1, userID: 16, fileBuffer, originalFileName: 'tracker.xlsx', today });
+const validate = (opts, options) => validateBuffer(buildTracker(opts), options);
 
 describe('tracker upload validation (prod layout)', () => {
    let originalGetActive;
@@ -54,6 +58,28 @@ describe('tracker upload validation (prod layout)', () => {
       expect(result.entries[0]).to.include({ date: '04/28/2026', duration: 60, company_name: 'Acme Corp', source_row: 6, non_work_reason: null });
       expect(result.entries[1]).to.include({ duration: 90, source_row: 7 });
       expect(result.entries[0]).to.not.have.property('time_range');
+   });
+
+   it('validates a 35-entry tracker with a full-height recorded range in under 1500 ms', async function () {
+      this.timeout(15000); // Writing the inflated worksheet also traverses its recorded range.
+      const rows = Array.from({ length: 35 }, () => row());
+      const normal = await validate({ rows });
+      expect(normal.errors).to.deep.equal([]);
+      expect(normal.entries).to.have.lengthOf(35);
+
+      const fileBuffer = buildTracker({ rows, ref: 'A1:I1048576' });
+      const start = performance.now();
+      const inflated = await validateBuffer(fileBuffer);
+      const elapsed = performance.now() - start;
+      expect(inflated.entries).to.deep.equal(normal.entries);
+      expect(inflated.errors).to.deep.equal(normal.errors);
+      expect(elapsed).to.be.lessThan(1500);
+   });
+
+   it('keeps spreadsheet row numbers across empty and whitespace-only rows', async () => {
+      const result = await validate({ rows: [row(), [], ['  '], row()] });
+      expect(result.errors).to.deep.equal([]);
+      expect(result.entries.map(entry => entry.source_row)).to.deep.equal([6, 9]);
    });
 
    describe('Duration', () => {

@@ -1,18 +1,14 @@
 const xlsx = require('xlsx');
+const { trimSheetRange } = require('./trimSheetRange');
 const accountUserService = require('../endpoints/user/user-service');
 const validateNameBlock = require('../endpoints/timesheets/timesheetProcessingLogic/validations/validateNameBlock');
 const validateTimeBlock = require('../endpoints/timesheets/timesheetProcessingLogic/validations/validateTimeBlock');
 const { describeHeaderProblems } = require('../endpoints/timesheets/timesheetProcessingLogic/validations/csvHeaderPropertyConfig');
 
-const normalizeRow = row => {
-   if (!Array.isArray(row)) return [];
-   return row.map(cell => (cell === undefined || cell === null ? '' : cell));
-};
-
-const isRowBlank = row => normalizeRow(row).every(cell => cell.toString().trim() === '');
+const isRowBlank = row => !Array.isArray(row) || row.every(cell => cell == null || (typeof cell === 'string' && cell.trim() === ''));
 
 // Validate every data row, collecting one error per bad row, in a single
-// forward pass — one call to validateTimeBlock per row, each row numbered via
+// forward pass — one call to validateTimeBlock per non-blank row, numbered via
 // `firstRow` exactly as it would be validated in place within the full sheet.
 // (Previously: on a row error the offending row was blanked and the WHOLE
 // array re-validated recursively. That re-validated every earlier row again
@@ -25,6 +21,7 @@ const gatherTimeBlockValidation = (rows, originalHeaders, metadata, options) => 
    const entries = [];
    const errors = [];
    rows.forEach((row, index) => {
+      if (isRowBlank(row)) return;
       try {
          entries.push(...validateTimeBlock([row], originalHeaders, metadata, { ...options, firstRow: index + 6 }));
       } catch (error) {
@@ -75,6 +72,7 @@ const validateUploadedTracker = async ({ db, accountID, userID, fileBuffer, orig
    }
 
    const sheet = workbook.Sheets[sheetName];
+   trimSheetRange(sheet);
    const rows = xlsx.utils.sheet_to_json(sheet, { header: 1 }) || [];
 
    if (!rows.length) {
@@ -121,9 +119,7 @@ const validateUploadedTracker = async ({ db, accountID, userID, fileBuffer, orig
 
    let entries = [];
    if (!headerErrors.length) {
-      const nonBlankRows = timeEntryRows.filter(row => !isRowBlank(row));
-
-      if (!nonBlankRows.length) {
+      if (!timeEntryRows.some(row => !isRowBlank(row))) {
          validationErrors.push('Time tracker does not contain any time entry rows.');
       } else {
          const { entries: timeEntries, errors } = gatherTimeBlockValidation(timeEntryRows, originalHeaders, metadata, {
