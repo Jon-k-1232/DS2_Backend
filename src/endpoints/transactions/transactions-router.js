@@ -117,7 +117,7 @@ transactionsRouter.route('/updateTransaction/:accountID/:userID').put(jsonParser
    } catch (error) {
       // P0409: the database refused to change frozen retainer evidence (a conflict, not a server fault).
       const status = error.statusCode || (error.code === 'P0409' ? 409 : 500);
-      res.send({ message: error.message || 'An error occurred while updating the transaction.', status });
+      res.status(status).send({ message: error.message || 'An error occurred while updating the transaction.', status });
    }
 });
 
