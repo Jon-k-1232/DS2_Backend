@@ -211,3 +211,54 @@ describe('H5 reporting identities and attribution',()=>{
  });
 
 });
+// D1: an issued statement's stored totals are net of write-offs the engine folded
+// into transactionsTotal (showWriteOffs off). Gross must be rebuilt from lines, so
+// the concession is counted once and net billed equals the statement's own charges.
+describe('D1 issued statements reconcile gross, prebill concessions and net with the ledger',()=>{
+ const wo=(amount,job)=>({writeoff_id:1,customer_id:1,customer_job_id:job,customer_invoice_id:null,writeoff_amount:amount});
+ const line=(id,total)=>({transaction_id:id,customer_id:1,customer_job_id:5,transaction_type:'Time',transaction_date:'2025-04-01',quantity:2,unit_cost:100,total_transaction:total,is_transaction_billable:true});
+ // Builds the payload exactly as transactionCalculations and writeOffCalculations
+ // do: hidden write-offs ride in their job group and in the stored total_charges,
+ // shown ones sit in writeOffTotal (and total_write_offs) instead.
+ function issued({lines=[],writeoffs=[],show}){
+  const w=writeoffs.reduce((n,r)=>n+Number(r.writeoff_amount),0),gross=lines.reduce((n,r)=>n+Number(r.total_transaction),0);
+  const groups=[];
+  if(lines.length)groups.push({jobID:5,jobTotal:gross,jobWriteOffTotal:0,jobWriteOffRecords:[],transactionRecords:lines});
+  if(!show)for(const r of writeoffs){
+   const g=groups.find(x=>x.jobID===r.customer_job_id);
+   if(g){g.jobTotal+=Number(r.writeoff_amount);g.jobWriteOffTotal+=Number(r.writeoff_amount);g.jobWriteOffRecords.push(r);}
+   else groups.push({jobID:r.customer_job_id,jobTotal:Number(r.writeoff_amount),jobWriteOffTotal:Number(r.writeoff_amount),jobWriteOffRecords:[r],transactionRecords:[]});
+  }
+  const transactionsTotal=groups.reduce((n,g)=>n+g.jobTotal,0),writeOffTotal=show?w:0;
+  const payload={transactions:{transactionsTotal,transactionRecords:groups,allTransactionRecords:lines},
+   writeOffs:{writeOffTotal,writeOffRecords:show?writeoffs:[],allWriteOffRecords:show?writeoffs:writeoffs.filter(r=>r.customer_job_id)}};
+  const d={options:model.options({year:2025,asOf:'2025-12-31',recordedThrough:'2026-09-26T12:00:00Z'}),policy:{legacy_before:'2026-01-01'},accountId:1};
+  for(const name of ['work','trackers','invoices','issues','payments','writeoffs','retainers','retainerEvents','transfers','obligations','applications','receipts','creditLots','creditEvents','receiptEvents','memos','memoReversals','voids','rebills','refunds','occurrences','estimates','legacyScopes','attributions','customers','users','jobs','descriptions','jobTypes','entities'])d[name]=[];
+  d.invoices=[{customer_invoice_id:1,customer_id:1,billing_entity_id:1,invoice_number:'D1',invoice_date:'2025-05-01',created_at:'2025-05-01T00:00:00',total_charges:transactionsTotal,total_write_offs:writeOffTotal}];
+  d.issues=[{invoice_id:1,billing_entity_id:1,issued_at:'2025-05-01T12:00:00Z',payload}];
+  return model.report(model.prepare(d));
+ }
+ // Ledger reading of the same statement: charges net of every statement-level concession.
+ const ledgerNet=({lines=[],writeoffs=[]})=>lines.reduce((n,r)=>n+r.total_transaction,0)+writeoffs.reduce((n,r)=>n+r.writeoff_amount,0);
+ for(const [kind,job] of [['job-linked',5],['general',null]])for(const show of [false,true])
+  it(`zero-line credit statement, ${kind} $30 write-off, showWriteOffs ${show}: gross 0, concession 30, net -30`,()=>{
+   const input={writeoffs:[wo(-30,job)],show},r=issued(input);
+   expect(r.totals).to.include({gross_billed:0,prebill_concessions:30,net_billed:-30,total_billed:-30,cohort_net_billed:-30});
+   expect(r.cohorts[0]).to.include({gross_billed:0,prebill_concessions:30,net_billed:-30});
+   expect(r.totals.net_billed).to.equal(ledgerNet(input));
+  });
+ for(const [kind,job] of [['job-linked',5],['general',null]])for(const show of [false,true])
+  it(`statement with work lines, ${kind} $20 write-off, showWriteOffs ${show}: gross 200, concession 20, net 180`,()=>{
+   const input={lines:[line(1,200)],writeoffs:[wo(-20,job)],show},r=issued(input);
+   expect(r.totals).to.include({gross_billed:200,prebill_concessions:20,net_billed:180});
+   expect(r.totals.net_billed).to.equal(ledgerNet(input));
+  });
+ for(const show of [false,true])it(`work lines with no write-off, showWriteOffs ${show}: unchanged`,()=>{
+  expect(issued({lines:[line(1,200)],show}).totals).to.include({gross_billed:200,prebill_concessions:0,net_billed:200});
+ });
+ for(const show of [false,true])it(`job-linked and general write-offs on one statement are both concessions, showWriteOffs ${show}`,()=>{
+  const input={lines:[line(1,200)],writeoffs:[{...wo(-20,5),writeoff_id:1},{...wo(-10,null),writeoff_id:2}],show},r=issued(input);
+  expect(r.totals).to.include({gross_billed:200,prebill_concessions:30,net_billed:170});
+  expect(r.totals.net_billed).to.equal(ledgerNet(input));
+ });
+});

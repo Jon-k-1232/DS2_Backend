@@ -337,12 +337,20 @@ function prepare(d) {
   const payloadRows=doc.payload.transactions?.allTransactionRecords;
   const raw=payloadRows || doc.work;
   doc.gross=sum(raw.filter(w=>w.is_transaction_billable),w=>cents(w.total_transaction));
+  // With showWriteOffs off, the engine folds every statement-level write-off (job
+  // linked or general) into transactionsTotal, and so into the stored total_charges.
+  // The folded amounts are the groups' jobWriteOffTotal; they are the concession,
+  // not work, and are absent (zero) when write-offs are listed separately.
+  const folded=sum(doc.payload.transactions?.transactionRecords || [],g=>cents(g.jobWriteOffTotal));
   // For a historical document with missing line evidence, retain its saved
-  // charge total and disclose the unavailable work/cost attribution.
-  if(!raw.length)doc.gross=cents(doc.parent.total_charges);
+  // charge total (less any concession folded into it) and disclose the
+  // unavailable work/cost attribution.
+  if(!raw.length)doc.gross=cents(doc.parent.total_charges)-folded;
   const preRows=doc.payload.writeOffs?.allWriteOffRecords || [];
   const pre=preRows.filter(w=>!w.customer_invoice_id);
-  doc.prebill=pre.length?-sum(pre,w=>cents(w.writeoff_amount)):Math.max(0,doc.gross-cents(Number(doc.parent.total_charges || 0)+Number(doc.parent.total_write_offs || 0)));
+  // Folded write-offs include the general ones that allWriteOffRecords omits, so
+  // they are the complete concession whenever present. Otherwise the listed rows.
+  doc.prebill=folded?-folded:pre.length?-sum(pre,w=>cents(w.writeoff_amount)):Math.max(0,doc.gross-cents(Number(doc.parent.total_charges || 0)+Number(doc.parent.total_write_offs || 0)));
   doc.net=doc.gross-doc.prebill;
   doc.fixed_fee=sum(doc.work.filter(w=>!w.isTime),w=>w.value);
   doc.recurring_fee=sum(doc.work.filter(w=>d.occurrences.some(p=>p.transaction_id===w.transaction_id)),w=>w.value);
