@@ -21,19 +21,19 @@
   },
   "src/endpoints/accountsReceivable/obligation-aging.js": {
     "fixture": "test/fixtures/h10-baseline/accountsReceivable__obligation-aging.js.txt",
-    "sha256": "d62c5e43b5ab791ddc35b5971d6328d29369162015b1a2391c20b95bf9a524c9"
+    "sha256": "b7ce2e802bd1e602b95fef812305d38977ccb297b6cec3cd0e5b9c85ff94de40"
   },
   "src/endpoints/accountsReceivable/accounts-receivable-service.js": {
     "fixture": "test/fixtures/h10-baseline/accountsReceivable__accounts-receivable-service.js.txt",
-    "sha256": "08c24c3c4da737734552fe0d86e7b744a408622b997128c46798e46769c4e506"
+    "sha256": "9e4a4e4834efe9fdd8e95966ce6f8c7786236ef54367d313cfd12716860c5f7c"
   },
   "src/endpoints/analytics/reporting-model.js": {
     "fixture": "test/fixtures/h10-baseline/analytics__reporting-model.js.txt",
-    "sha256": "a959420e2e059a1b4e5b15fbcf33999bcf3a2bc76612689c54b7d3287b7384ba"
+    "sha256": "d46b497bf71901b3aa06b27ba6df4e2fba5a5eccc8ececf2b9460ce5c3c435cd"
   },
   "src/endpoints/analytics/analytics-service.js": {
     "fixture": "test/fixtures/h10-baseline/analytics__analytics-service.js.txt",
-    "sha256": "cedee85dfe8e9f4d9f10b8e9a49101fdf0eb75d1c260b75dddc4483f1bb30639"
+    "sha256": "241a78ca964bd6bae008563d0c8a12f1db5a9605a403c3296040943174b46742"
   },
   "src/endpoints/accountAudit/account-audit-service.js": {
     "fixture": "test/fixtures/h10-baseline/accountAudit__account-audit-service.js.txt",

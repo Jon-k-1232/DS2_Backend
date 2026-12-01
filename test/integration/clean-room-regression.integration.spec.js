@@ -41,6 +41,7 @@ const ENV_FILE = process.env.DS2_ENV_FILE || '.env.clean';
 
 const knex = require('knex');
 const { createAppDb, closeDbs } = require('./_app-db');
+const { deferSeedPlan } = require('../helpers/recurring-seed');
 const jwt = require('jsonwebtoken');
 const dayjs = require('dayjs');
 dayjs.extend(require('dayjs/plugin/utc'));
@@ -521,6 +522,11 @@ describe('clean-room regression: three statement cycles on ds2_clean', function 
       }
       appDb = await createAppDb(db);
       app.set('db', appDb);
+
+      // The seeded monthly plan (bill_on_date 1) comes due today when the run day is the
+      // 1st, which would turn step 1b into a 409 RECURRING_REVIEW_REQUIRED. The hand-computed
+      // ledger has no recurring fee, so start the plan's automation next month: never due today.
+      await deferSeedPlan(db, todayBilling());
    });
 
    after(async () => {

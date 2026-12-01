@@ -1,11 +1,14 @@
 'use strict';
 const {PathScenario,expect,ok}=require('./_path-matrix'),{today}=require('./_scenario'),{randomUUID}=require('crypto'),{performance}=require('perf_hooks');
-const ctx=require('../../src/endpoints/billingEntities/entity-context'),original=require('../helpers/h10-original'),{bytes,withoutEffort}=require('../helpers/h10-equivalence');
+const ctx=require('../../src/endpoints/billingEntities/entity-context'),original=require('../helpers/h10-original'),{bytes,withoutEffort}=require('../helpers/h10-equivalence'),{deferSeedPlan}=require('../helpers/recurring-seed');
+// The seeded monthly plan (bill_on_date 1) is due today when the run day is the 1st, and the bulk prepare below
+// would generate it as a ninth fee. deferSeedPlan starts its automation next month; the eight plans created
+// in the test are due today by construction (start = end = today, billDay = today's day).
 describe('H10 unchanged balances through synthetic ledger writes',function(){
  this.timeout(180000);let s,a,b,c,j,invoiceB;const timings=[];
  const req=(method,url,body,role='sa')=>{const r=s.request[method](url).set('Authorization','Bearer '+s.token(role)).set('Idempotency-Key',randomUUID());return body===undefined?r:r.send(body);};
  const open=entity=>req('get',`/payments/open-obligations?customerId=${c.id}&entityId=${entity}`).then(ok);
- before(async()=>{s=await new PathScenario().boot();a=(await s.db('billing_entities').where({account_id:1,is_default:true}).first()).billing_entity_id;b=ok(await req('post','/billing-entities',{name:'H10 Advisory',legal_name:'H10 Advisory',invoice_prefix:'HTEN',reason:'Synthetic isolation oracle'})).entity.billing_entity_id;c=await s.customer('H10 batch equivalence');j=await s.job(c);});
+ before(async()=>{s=await new PathScenario().boot();await deferSeedPlan(s.db,today());a=(await s.db('billing_entities').where({account_id:1,is_default:true}).first()).billing_entity_id;b=ok(await req('post','/billing-entities',{name:'H10 Advisory',legal_name:'H10 Advisory',invoice_prefix:'HTEN',reason:'Synthetic isolation oracle'})).entity.billing_entity_id;c=await s.customer('H10 batch equivalence');j=await s.job(c);});
  after(async()=>{require('fs').writeFileSync('docs/decisions/evidence/run-H10/recurring-prepare.json',JSON.stringify(timings,null,2));if(s)await s.close();});
  // The frozen original readers predate the receiptBlocked flag added to credit lots on
  // 2026-11-27 (bounced-check credit is held back). Compare everything else byte for byte,

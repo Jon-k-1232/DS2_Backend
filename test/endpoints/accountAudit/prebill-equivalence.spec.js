@@ -202,7 +202,9 @@ describe('pre-bill load: the narrowed lines query', () => {
       for (const k of ['transaction_id', 'total_transaction', 'quantity', 'transaction_type', 'source_timesheet_entry_id', 'tracker_link_entry_ids', 'after_branch', 'in_period']) {
          expect(out, k).to.not.match(new RegExp(`\\b${k}\\b`));
       }
-      expect(sql).to.not.include('ORDER BY');
+      // No statement-level ORDER BY after the last FROM (the correlated tracker_entry_id lookup keeps its own, inside lines).
+      expect(sql.slice(sql.lastIndexOf('FROM resolved l'))).to.not.include('ORDER BY');
+      expect(sql).to.not.include('ORDER BY l.customer_id');
       expect(sql).to.include("CASE WHEN t.job_description ~ '^[0-9]{4}' THEN concat_ws(' ', l.detailed_work_description, l.note) END AS notes");
       // Same rows as before: the same filter and bindings, and the set-based joins (no per-row ds2_effective_entity).
       expect(bindings).to.deep.equal([9001, [7], '2026-11-28']);

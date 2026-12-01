@@ -170,7 +170,10 @@ describe('explain, fix, clear: one dummy client from bad state to clean', () => 
       db = buildStubDb(tables, (sql, bindings) => {
          if (sql.includes('jsonb_to_recordset')) return { rows: [] }; // the grid's newest-statement query: this client has no statements
          if (!/\blines AS \(/.test(sql)) return undefined;
-         if (sql.includes('tracker_link_entry_ids')) { // the explainer's loader (queries.loadLines)
+         // The explainer's loader (queries.loadLines) selects every column; the pre-bill load's narrowed query
+         // (detectorsOnly) leaves out the ones only Explain shows. Both are served from the same store rows.
+         const narrowed = !sql.includes('tracker_link_entry_ids');
+         {
             const eligible = queries.eligibility(period).test;
             const inPeriod = t => eligible({ transaction_date: t.transaction_date, priced_job: true, recurring: false, skipped: false });
             const unbilledOnly = sql.includes('x.customer_invoice_id IS NULL AND x.is_transaction_billable AND');
@@ -182,7 +185,9 @@ describe('explain, fix, clear: one dummy client from bad state to clean', () => 
                   transaction_date: t.transaction_date, notes: '', customer_job_id: t.customer_job_id, job_entity_id: db._store.customer_jobs[0].billing_entity_id,
                   category_entity_id: null, job_label: 'Annual', rule_reasons: refused(t), tracker_reasons: [], source_timesheet_entry_id: null,
                   tracker_link_entry_ids: null, after_branch: true, ...(sql.includes('AS in_period') ? { in_period: inPeriod(t) } : {}) }));
-            return { rows: out };
+            if (!narrowed) return { rows: out };
+            const dropped = ['transaction_id', 'total_transaction', 'quantity', 'transaction_type', 'source_timesheet_entry_id', 'tracker_link_entry_ids', 'after_branch', 'in_period'];
+            return { rows: out.map(r => Object.fromEntries(Object.entries(r).filter(([k]) => !dropped.includes(k)))) };
          }
          // The re-check's candidates: unbilled billable lines the rules refuse.
          const all = store().filter(t => t.customer_invoice_id == null && t.is_transaction_billable && refused(t).length)

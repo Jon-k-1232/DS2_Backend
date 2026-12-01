@@ -1,12 +1,38 @@
 'use strict';
 // Reporting uses issued documents and source events. It never changes the ledger
 // or reuses the AR total as revenue. All allocations are in integer cents.
+const { billedHours } = require('../../utils/timeAmounts');
 const context = require('../billingEntities/entity-context');
 const { ruleError } = require('../payments/ledger-helpers');
 const { day, date, today, utcTimestamp } = require('../payments/receipt-values');
 const { billingDateToday } = require('../invoice/billingDate');
 const round = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const cents = n => Math.round(Number(n || 0) * 100);
+function standardValueCents(row, estimate, fallback, incrementMinutes) {
+ if (row.standard_value_snapshot != null) return cents(row.standard_value_snapshot);
+ // Migration 045 priced only timesheet estimates from minutes. Posted
+ // transactions stored quantity × unit cost, even with a tracker duration.
+ if (estimate?.table_name !== 'timesheet_entries' ||
+     estimate.actual_duration_minutes == null || estimate.billing_rate_snapshot == null) {
+  return cents(estimate?.standard_value_snapshot ?? fallback);
+ }
+ // Both the hours and the captured rate have four decimal places. Use
+ // signed integer arithmetic for PostgreSQL's half-away-from-zero rounding.
+ const hours = billedHours(estimate.actual_duration_minutes, incrementMinutes);
+ const scaledHours = BigInt(Math.round(hours * 10000));
+ const scaledRate = BigInt(Math.round(Number(estimate.billing_rate_snapshot) * 10000));
+ const product = scaledHours * scaledRate;
+ return Number((product + (product < 0n ? -500000n : 500000n)) / 1000000n);
+}
+// Time Allocation effort labor: actual minutes × hourly cost rate, in cents. Both
+// are NUMERIC(…,4) values, so multiply them as scaled integers and round the line
+// once, half away from zero. Other reports keep their labor calculation in prepare.
+function laborCents(minutes, rate) {
+ if (rate == null) return 0;
+ const product = BigInt(Math.round(Number(minutes) * 10000)) * BigInt(Math.round(Number(rate) * 10000));
+ // Cents = product / (10^8 scale × 60 minutes / 100 cents).
+ return Number((product + (product < 0n ? -30000000n : 30000000n)) / 60000000n);
+}
 const sum = (rows, fn) => rows.reduce((n, r) => n + fn(r), 0);
 const map = (rows, key) => new Map(rows.map(r => [String(r[key]), r]));
 const id = n => n == null ? null : Number(n);
@@ -46,16 +72,76 @@ const TABLES = {
  entities:['billing_entities','billing_entity_id']
 };
 const MUTABLE = new Set(['work','trackers','invoices','payments','writeoffs','retainers','occurrences']);
+// Project before row_to_json to preserve PostgreSQL's date/numeric JSON types.
+// Keep the key for rewind/entity resolution and created_at for the knowledge
+// cutoff wherever it exists. Issued evidence still overlays the current work.
+const PROJECTIONS={
+ work:'transaction_id,customer_id,customer_job_id,customer_invoice_id,logged_for_user_id,general_work_description_id,transaction_date,transaction_type,quantity,unit_cost,total_transaction,is_transaction_billable,is_excess_to_subscription,billing_entity_id,source_timesheet_entry_id,actual_duration_minutes,duration_source,cost_rate_snapshot,cost_rate_source,cost_snapshot_at,standard_value_snapshot,created_at',
+ trackers:'timesheet_entry_id,suggested_customer_id,matched_user_id,employee_name,date,entity,category,duration,is_processed,is_deleted,billing_entity_id,cost_rate_snapshot,cost_rate_source,cost_snapshot_at,standard_value_snapshot,created_at',
+ invoices:'customer_invoice_id,parent_invoice_id,customer_id,billing_entity_id,invoice_number,invoice_date,invoice_file_location,total_charges,total_write_offs,created_at',
+ issues:'invoice_id,billing_entity_id,issued_at,payload',
+ payments:'payment_id,customer_id,billing_entity_id,customer_invoice_id,retainer_id,payment_date,payment_amount,form_of_payment,note,created_at',
+ writeoffs:'writeoff_id,customer_id,billing_entity_id,customer_invoice_id,writeoff_date,writeoff_amount,created_at',
+ retainers:'retainer_id,parent_retainer_id,customer_id,billing_entity_id,starting_amount,form_of_payment,created_at',
+ retainerEvents:'event_id,customer_id,billing_entity_id,root_retainer_id,kind,amount,balance_delta,event_date,created_at',
+ transfers:'transfer_id,billing_entity_id,source_retainer_id,destination_retainer_id,amount,created_at',
+ obligations:'obligation_id,billing_entity_id,original_invoice_id,created_at',
+ applications:'application_id,customer_id,billing_entity_id,obligation_id,receipt_id,credit_id,amount,direction,reversal_of,source_kind,source_key,compatibility_payment_id,effective_date,created_at',
+ receipts:'receipt_id,customer_id,billing_entity_id,amount,receipt_date,source_kind,created_at',
+ creditLots:'credit_id,customer_id,billing_entity_id,amount,kind,source_key,effective_date,created_at',
+ creditEvents:'event_id,billing_entity_id,credit_id,amount,direction,effective_date,created_at',
+ receiptEvents:'event_id,customer_id,billing_entity_id,receipt_id,kind,effective_date,created_at',
+ memos:'memo_id,customer_id,billing_entity_id,original_invoice_id,amount,effective_date,created_at',
+ memoReversals:'reversal_id,customer_id,billing_entity_id,memo_id,amount,effective_date,created_at',
+ voids:'void_id,customer_id,billing_entity_id,original_invoice_id,amount,effective_date,created_at',
+ rebills:'link_id,billing_entity_id,original_invoice_id,replacement_invoice_id,lines,created_at',
+ refunds:'refund_id,customer_id,billing_entity_id,amount,effective_date,created_at',
+ occurrences:'occurrence_id,customer_id,billing_entity_id,transaction_id,state,period_start,period_end,created_at',
+ estimates:'table_name,record_id,staff_id,source_timesheet_entry_id,cost_rate_snapshot,cost_rate_source,actual_duration_minutes,duration_source,billing_rate_snapshot,standard_value_snapshot,cost_snapshot_at',
+ legacyScopes:'table_name,record_id,billing_entity_id,reporting_entity_id,reporting_basis,created_at',
+ attributions:'table_name,record_id,billing_entity_id,created_at',
+ jobs:'customer_job_id,account_id,customer_id,parent_job_id,job_type_id,billing_entity_id,agreed_job_amount,is_job_complete,created_at',
+ customers:'customer_id,display_name,is_commercial_customer,is_customer_active,created_at',
+ users:'user_id,display_name,is_user_active,created_at',
+ descriptions:'general_work_description_id,general_work_description,created_at',
+ jobTypes:'job_type_id,job_description,created_at',
+ entities:'billing_entity_id,name,active,created_at'
+};
+const READ_ONLY = {isolationLevel:'repeatable read',readOnly:true};
+async function readTablesOnSnapshot(db, main, readTable) {
+ const {rows:[{snapshot}]} = await main.raw('SELECT pg_export_snapshot() AS snapshot');
+ // PostgreSQL SET TRANSACTION SNAPSHOT requires a string literal, not a bind.
+ if (!/^[0-9a-f]+-[0-9a-f]+-[0-9]+$/i.test(snapshot)) throw new Error('Invalid PostgreSQL snapshot ID');
+ const pool = db.client.pool;
+ const helpers = Math.min(3, Math.max(0, pool.max - pool.numUsed() - pool.numPendingAcquires()));
+ // Start the expensive reads first. Each connection takes the next table as
+ // it finishes, including the exporter when the pool has no spare capacity.
+ const tables = new Set(['work','trackers','estimates','legacyScopes','attributions','jobs',...Object.keys(TABLES)]).values();
+ async function drain(trx) {
+  for (const name of tables) await readTable(trx, name);
+ }
+ const readers = [drain(main)];
+ for (let i = 0; i < helpers; i++) {
+  readers.push(db.transaction(async trx => {
+   await trx.raw(`SET TRANSACTION SNAPSHOT '${snapshot}'`);
+   await drain(trx);
+  }, READ_ONLY));
+ }
+ // Knex closes each callback transaction. Even on failure, keep the exporter
+ // open until every helper has imported, finished its queries and released.
+ const results = await Promise.allSettled(readers);
+ const failure = results.find(r => r.status === 'rejected');
+ if (failure) throw failure.reason;
+}
 async function load(db, accountId, input = {}) {
  const o = options(input);
  if(o.entityId)await context.requireEntity(db,accountId,o.entityId,{active:false});
  return context.unscoped(async () => {
-  const read = async trx => {
-  if (!db.isTransaction) await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const d={options:o,accountId:Number(accountId)};
-  // Sequential on this one transaction connection, one consistent snapshot.
-  for(const [name,[table,key]] of Object.entries(TABLES)) {
-   let rows=(await trx.raw('SELECT to_jsonb(r) AS row FROM ?? r WHERE account_id=?',[`public.${table}`,Number(accountId)])).rows.map(r=>r.row);
+  const knowledge=Date.parse(o.recordedThrough);
+  const readTable = async (trx, name) => {
+   const [table,key]=TABLES[name];
+   let rows=(await trx.raw(`SELECT row_to_json(r) AS row FROM (SELECT ${PROJECTIONS[name]} FROM ?? WHERE account_id=?) r`,[`public.${table}`,d.accountId])).rows.map(r=>r.row);
    if(input.recordedThrough && MUTABLE.has(name)) {
     // Rewind changed/deleted records to their first known value after the
     // requested knowledge boundary. A future insertion contributes nothing.
@@ -64,13 +150,33 @@ async function load(db, accountId, input = {}) {
     for(const e of changes){if(e.before_value)state.set(e.entity_id,e.before_value);else state.delete(e.entity_id);}
     rows=[...state.values()];
    }
-   const knowledge=Date.parse(o.recordedThrough);
    d[name]=rows.filter(r => !r.created_at || instant(r.created_at)<=knowledge);
-  }
-  d.policy=(await trx.raw('SELECT to_jsonb(p) AS policy FROM public.invoice_lock_policy p')).rows[0]?.policy || {};
-  return prepare(d);
   };
-  return db.isTransaction ? read(db) : db.transaction(read);
+  const read = async trx => {
+   if (db.isTransaction) {
+    for (const name of Object.keys(TABLES)) await readTable(trx, name);
+   } else {
+    await readTablesOnSnapshot(db, trx, readTable);
+   }
+   // Before-images contain historical tracker fields. Price only unsnapshotted
+   // held estimates, using those fields with the trigger's current business rules.
+   const legacyTrackerIds = new Set(d.estimates.filter(e => e.table_name === 'timesheet_entries').map(e => Number(e.record_id)));
+   const held = d.trackers.filter(t => legacyTrackerIds.has(t.timesheet_entry_id) &&
+    t.standard_value_snapshot == null && !t.is_processed && !t.is_deleted);
+   if (held.length) {
+    const { rows } = await trx.raw(`SELECT t.id, public.ds2_tracker_billing_increment(?,t.id,t.assigned,t.entity) AS increment_minutes
+     FROM unnest(?::integer[],?::integer[],?::text[]) AS t(id,assigned,entity)`,
+     [accountId, held.map(t => t.timesheet_entry_id), held.map(t => t.billing_entity_id), held.map(t => t.entity)]);
+    const increments = map(rows, 'id');
+    for (const tracker of held) {
+     tracker.pricing_increment_minutes = increments.get(String(tracker.timesheet_entry_id)).increment_minutes;
+    }
+   }
+   d.policy=(await trx.raw('SELECT to_jsonb(p) AS policy FROM public.invoice_lock_policy p')).rows[0]?.policy || {};
+  };
+  if (db.isTransaction) await read(db);
+  else await db.transaction(read, READ_ONLY);
+  return prepare(d);
  });
 }
 function allocate(amount, weights) {
@@ -116,11 +222,33 @@ function prepare(d) {
  // statement membership is evidence, not a second work or revenue event.
  const frozen=new Map();
  for(const doc of d.documents)for(const r of doc.payload.transactions?.allTransactionRecords || [])if(r.transaction_id && !frozen.has(String(r.transaction_id)))frozen.set(String(r.transaction_id),{...r,customer_invoice_id:doc.id});
- const allSourceTrackers=new Set(d.work.map(r=>id(r.source_timesheet_entry_id || estimates.get(`customer_transactions/${r.transaction_id}`)?.source_timesheet_entry_id)).filter(Boolean));
- d.work=d.work.filter(r=>visibleCustomer(r.customer_id)).map(current=>{
-  const r={...current,...frozen.get(String(current.transaction_id))};
+ const sourceOf=r=>id(r.source_timesheet_entry_id || estimates.get(`customer_transactions/${r.transaction_id}`)?.source_timesheet_entry_id);
+ const postedRow=current=>{
+  const snapshot=frozen.get(String(current.transaction_id));
+  return snapshot?{...current,...snapshot}:current;
+ };
+ const isTimeRow=r=>String(r.transaction_type).toLowerCase()==='time';
+ const storedWork=map(d.work,'transaction_id');
+ // A skipped recurring period contributes nothing. Occurrence state is rewound
+ // with the work, so an earlier knowledge boundary still shows it as generated.
+ const skippedWork=new Set(d.occurrences.filter(r=>r.state==='skipped').map(r=>r.transaction_id));
+ // Select the canonical Time copy before customer, business and period filters.
+ // Migration 045 can link several posted rows to the same source via estimates.
+ const postedSources=new Set(),firstTimeBySource=new Map();
+ for(const current of d.work){
+  if(skippedWork.has(current.transaction_id))continue;
+  const r=postedRow(current),source=sourceOf(r);
+  if(source==null)continue;
+  postedSources.add(source);
+  if(isTimeRow(r)){
+   const first=firstTimeBySource.get(source);
+   firstTimeBySource.set(source,Math.min(first ?? Infinity,Number(r.transaction_id)));
+  }
+ }
+ d.work=d.work.filter(r=>visibleCustomer(r.customer_id) && !skippedWork.has(r.transaction_id)).map(current=>{
+  const r=postedRow(current);
   const est=estimates.get(`customer_transactions/${r.transaction_id}`),ls=legacy.get(`customer_transactions/${r.transaction_id}`);
-  const isTime=String(r.transaction_type).toLowerCase()==='time';
+  const isTime=isTimeRow(r);
   const job=jobs.get(String(r.customer_job_id));
   const eligible=current.billing_entity_id!=null && (recurringWork.has(r.transaction_id) || (job && job.customer_id===r.customer_id && desc.has(String(r.general_work_description_id))));
   const minutes=isTime?Number(r.actual_duration_minutes ?? est?.actual_duration_minutes ?? Number(r.quantity)*60):0;
@@ -133,34 +261,79 @@ function prepare(d) {
    attribution_basis:ls?.reporting_basis || 'Recorded business',customer:customers.get(String(r.customer_id))?.display_name || `Client ${r.customer_id}`,
    employee:users.get(String(r.logged_for_user_id))?.display_name || 'Unknown staff',staff_active:users.get(String(r.logged_for_user_id))?.is_user_active ?? false,
    work_description:desc.get(String(r.general_work_description_id))?.general_work_description || 'Uncategorized',date:day(r.transaction_date),isTime,minutes,hours:minutes/60,
-   standard:cents(r.standard_value_snapshot ?? est?.standard_value_snapshot ?? Number(r.quantity)*Number(r.unit_cost)),value:cents(r.total_transaction),
+   standard:standardValueCents(r,est,Number(r.quantity)*Number(r.unit_cost)),value:cents(r.total_transaction),
    cost_rate_snapshot:rate==null?null:Number(rate),cost_rate_source:source,cost_snapshot_at:r.cost_snapshot_at || est?.cost_snapshot_at || null,duration_source:durationSource,
    cost_status:!isTime?'not applicable':rate==null?'unknown':source==='estimated' || durationSource.includes('estimated')?'estimated':'recorded',
    labor:isTime && rate!=null?Math.round(minutes/60*Number(rate)*100):0,
-   source_timesheet_entry_id:r.source_timesheet_entry_id || est?.source_timesheet_entry_id || null,document:doc?.id ?? null};
+   source_timesheet_entry_id:sourceOf(r),document:doc?.id ?? null};
  });
  const workMap=map(d.work,'transaction_id');
- const usedTrackers=allSourceTrackers;
- // Only unprocessed held rows are added to work totals; processed source
- // copies remain visible in the raw tracker reconciliation, not counted twice.
- d.held=d.trackers.filter(t=>!t.is_deleted && !t.is_processed && !usedTrackers.has(t.timesheet_entry_id) && visibleCustomer(t.suggested_customer_id)).map(t=>{
+ const workByDocument=new Map();
+ for(const w of d.work){if(!workByDocument.has(w.document))workByDocument.set(w.document,[]);workByDocument.get(w.document).push(w);}
+ // Staff identity comes only from stored evidence: the matched employee, else the
+ // employee a legacy estimate priced. Today's names never resolve it, because a
+ // rename and a reused name would move captured cost to another person. user_id
+ // can be the uploader and is never used.
+ d.unpostedEffort=d.trackers.filter(t=>!t.is_deleted && !postedSources.has(id(t.timesheet_entry_id)) && visibleCustomer(t.suggested_customer_id)).map(t=>{
   const est=estimates.get(`timesheet_entries/${t.timesheet_entry_id}`);
-  return {...t,worked_for:entityName(t.worked_for_entity_id),date:day(t.date),hours:Number(t.duration)/60,standard:cents(t.standard_value_snapshot ?? est?.standard_value_snapshot),cost_rate_source:t.cost_rate_source || est?.cost_rate_source || 'unknown'};
+  // A cost captured on the row itself replaces the estimate, and its identity.
+  const estimatedStaff=t.cost_snapshot_at?null:est?.staff_id;
+  const staffId=t.matched_user_id ?? estimatedStaff ?? null,user=users.get(String(staffId));
+  const rate=t.cost_snapshot_at?t.cost_rate_snapshot:est?.cost_rate_snapshot,source=t.cost_rate_source || est?.cost_rate_source || 'unknown',minutes=Number(t.duration);
+  return {...t,worked_for:entityName(t.worked_for_entity_id),date:day(t.date),minutes,hours:minutes/60,standard:standardValueCents(t,est,undefined,t.pricing_increment_minutes),cost_rate_source:source,
+   staff_user_id:staffId,staff:user?.display_name || String(t.employee_name || '').trim() || 'Unknown staff',staff_active:user?.is_user_active ?? null,
+   cost_rate_snapshot:rate==null?null:Number(rate),cost_status:rate==null?'unknown':source==='estimated'?'estimated':'recorded'};
  });
+ // Held work in the existing reports is limited to unprocessed tracker rows.
+ d.held=d.unpostedEffort.filter(t=>!t.is_processed);
+ d.postedEffort=d.work.filter(w=>w.isTime && (w.source_timesheet_entry_id==null || firstTimeBySource.get(w.source_timesheet_entry_id)===Number(w.transaction_id)));
+ // A tracker posted as a flat Charge leaves held work, and a charge carries no
+ // hours. Count that source once: the tracker's minutes and captured cost, under
+ // the posted entry's client, date, work type, staff and billable flag. A source
+ // that a Time entry carries, and a charge without a source, add nothing. These
+ // rows feed effort only; d.work and every billing measure are unchanged.
+ const trackerRows=map(d.trackers,'timesheet_entry_id'),counted=new Set(firstTimeBySource.keys());
+ for(const w of d.work.filter(w=>!w.isTime && w.source_timesheet_entry_id).sort((a,b)=>a.transaction_id-b.transaction_id)){
+  const source=id(w.source_timesheet_entry_id);
+  if(counted.has(source))continue;
+  counted.add(source);
+  const key=String(w.transaction_id),posted=postedRow(storedWork.get(key));
+  const tracker=trackerRows.get(String(source)),trackerEstimate=estimates.get(`timesheet_entries/${source}`);
+  // Captured on the posted entry (copied from the source, or recaptured by a
+  // staff correction), else on the source, else the legacy estimates.
+  const cost=[posted,tracker].find(r=>r?.cost_snapshot_at) || trackerEstimate || estimates.get(`customer_transactions/${key}`);
+  const minutes=Number(posted.actual_duration_minutes ?? tracker?.duration ?? trackerEstimate?.actual_duration_minutes ?? 0);
+  const rate=cost?.cost_rate_snapshot ?? null;
+  d.postedEffort.push({...w,minutes,hours:minutes/60,cost_rate_snapshot:rate==null?null:Number(rate),cost_status:rate==null?'unknown':cost.cost_rate_source==='estimated'?'estimated':'recorded'});
+ }
  // Assign supporting effort once. Replacement documents reuse original work
  // identity; they never create extra hours or a second cost for the same work.
- for(const doc of d.documents) {
-  doc.work=d.work.filter(w=>w.document===doc.id);
+ // A replacement without line references inherits its original's resolved
+ // work, so originals resolve first regardless of database row order.
+ const resolved=new Set();
+ const resolve=doc=>{
+  if(resolved.has(doc.id))return doc.work;
+  resolved.add(doc.id);
+  doc.work=[...(workByDocument.get(doc.id) || [])];
   const linked=d.rebills.find(r=>r.replacement_invoice_id===doc.id);
   if(linked){
    const refs=[...new Set((linked.lines || []).map(l=>id(l.originalTransactionId)).filter(Boolean))];
    const original=docs.get(String(linked.original_invoice_id));
-   doc.work=refs.length?refs.map(i=>workMap.get(String(i))).filter(Boolean):(original?.work || []);
+   doc.work=refs.length?refs.map(i=>workMap.get(String(i))).filter(Boolean):(original?[...resolve(original)]:[]);
   }
   // Covered work can have no invoice link. Bind it to the unique generated
-  // period (same client, business and inclusive service dates).
+  // period (the occurrence's own client, business and inclusive service
+  // dates), even when a rebill moved the fee to another business.
   const periods=d.occurrences.filter(p=>doc.work.some(w=>w.transaction_id===p.transaction_id));
-  for(const p of periods)for(const w of d.work)if(w.isTime && !w.is_transaction_billable && !w.is_excess_to_subscription && w.customer_id===doc.customer_id && w.billing_entity_id===doc.billing_entity_id && w.date>=day(p.period_start) && w.date<=day(p.period_end) && !doc.work.some(x=>x.transaction_id===w.transaction_id))doc.work.push(w);
+  doc.covered=new Set();
+  for(const p of periods){
+   const fee=workMap.get(String(p.transaction_id)),customer=p.customer_id ?? fee?.customer_id ?? doc.customer_id,entity=p.billing_entity_id ?? fee?.billing_entity_id ?? doc.billing_entity_id;
+   for(const w of d.work)if(w.isTime && !w.is_transaction_billable && !w.is_excess_to_subscription && w.customer_id===customer && w.billing_entity_id===entity && w.date>=day(p.period_start) && w.date<=day(p.period_end)){doc.covered.add(w.transaction_id);if(!doc.work.some(x=>x.transaction_id===w.transaction_id))doc.work.push(w);}
+  }
+  return doc.work;
+ };
+ for(const doc of d.documents) {
+  resolve(doc);
   const payloadRows=doc.payload.transactions?.allTransactionRecords;
   const raw=payloadRows || doc.work;
   doc.gross=sum(raw.filter(w=>w.is_transaction_billable),w=>cents(w.total_transaction));
@@ -173,7 +346,6 @@ function prepare(d) {
   doc.net=doc.gross-doc.prebill;
   doc.fixed_fee=sum(doc.work.filter(w=>!w.isTime),w=>w.value);
   doc.recurring_fee=sum(doc.work.filter(w=>d.occurrences.some(p=>p.transaction_id===w.transaction_id)),w=>w.value);
-  doc.covered_hours=sum(doc.work.filter(w=>w.isTime && !w.is_transaction_billable),w=>w.hours);
  }
  d.billingEvents=d.documents.flatMap(doc=>[{date:doc.date,customer_id:doc.customer_id,billing_entity_id:doc.billing_entity_id,invoice_id:doc.id,gross:doc.gross,prebill:doc.prebill,memos:0,voids:0,net:doc.net,kind:'issued charges'}]);
  const effect=(r,amount,field,kind)=>{
@@ -187,12 +359,14 @@ function prepare(d) {
  for(const r of d.memoReversals)effect(r,-cents(r.amount),'memos','credit memo reversal');
  for(const v of d.voids)effect(v,cents(v.amount),'voids','voided new charges');
  const owner=new Map();
- for(const doc of [...d.documents].sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id)){
-  if(d.voids.some(v=>v.original_invoice_id===doc.id && day(v.effective_date)<=o.asOf))continue;
-  for(const w of doc.work)owner.set(w.transaction_id,doc.id);
- }
+ const live=[...d.documents].sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id).filter(doc=>!d.voids.some(v=>v.original_invoice_id===doc.id && day(v.effective_date)<=o.asOf));
+ for(const doc of live)for(const w of doc.work)owner.set(w.transaction_id,doc.id);
+ // Covered effort belongs to the surviving statement whose recurring service
+ // period covered it, even when a later statement also lists that work.
+ for(const doc of live)for(const t of doc.covered)owner.set(t,doc.id);
  for(const doc of d.documents){
   doc.support=doc.work.filter(w=>owner.get(w.transaction_id)===doc.id);
+  doc.covered_hours=sum(doc.support.filter(w=>w.isTime && !w.is_transaction_billable),w=>w.hours);
   // These are supporting-cohort measures. A voided document no longer owns
   // its work; its replacement must not count the original fee a second time.
   doc.fixed_fee=sum(doc.support.filter(w=>!w.isTime),w=>w.value);
@@ -268,7 +442,8 @@ function prepareCollections(d,docs,rootFor) {
    const original=fundingFor(source,seen),ratio=amount/cents(source.amount);
    cash=-Math.round(original.cash*ratio);retainer=-Math.round(original.retainer*ratio);kind=original.kind;
    if(source.credit_id && creditUsed.has(String(source.credit_id)))creditUsed.set(String(source.credit_id),creditUsed.get(String(source.credit_id))-amount);
-  }else if(a.receipt_id || lot?.kind==='held_receipt'){cash=amount;kind='receipt-backed application';}
+  }else if(a.source_kind==='legacy_reversal_cancellation'){kind='legacy NSF cancellation';}
+  else if(a.receipt_id || lot?.kind==='held_receipt'){cash=amount;kind='receipt-backed application';}
   else if(a.compatibility_payment_id){
    const p=payments.get(String(a.compatibility_payment_id));
    if(p){linkedPayments.add(p.payment_id);const total=Math.abs(cents(p.payment_amount));cash=total?Math.round(amount*Math.abs(paymentCash.get(p.payment_id)||0)/total):0;retainer=p.retainer_id?amount:0;kind=p.retainer_id?'receipt-backed retainer draw':'legacy payment application';}
@@ -294,7 +469,8 @@ function prepareCollections(d,docs,rootFor) {
   const obligation=obligations.get(String(a.obligation_id)),amount=cents(a.amount)*Number(a.direction);
   const {cash,retainer,kind}=fundingFor(a);
   const invoiceId=obligation?.original_invoice_id;
-  d.collectionEvents.push({date:day(a.effective_date),customer_id:a.customer_id,billing_entity_id:a.billing_entity_id,invoice_id:invoiceId,cash,retainer,noncash:amount-cash,amount,kind,source:a.source_kind,application_id:a.application_id});
+  const noncash=kind==='legacy NSF cancellation'?0:amount-cash;
+  d.collectionEvents.push({date:day(a.effective_date),customer_id:a.customer_id,billing_entity_id:a.billing_entity_id,invoice_id:invoiceId,cash,retainer,noncash,amount,kind,source:a.source_kind,application_id:a.application_id});
  }
  // Exact invoice-linked compatibility payments not represented in the new
  // subledger still count once; unlinked receipts stay out of collections.
@@ -311,19 +487,31 @@ function prepareCollections(d,docs,rootFor) {
  d.refundEvents=[...d.refunds.map(r=>({date:day(r.effective_date),customer_id:r.customer_id,billing_entity_id:r.billing_entity_id,amount:cents(r.amount),kind:'client credit refund'})),...d.retainerEvents.filter(r=>r.kind==='refund').map(r=>({date:day(r.event_date),customer_id:r.customer_id,billing_entity_id:r.billing_entity_id,amount:cents(r.amount),kind:'retainer refund'}))].filter(valid);
  d.heldCredits=d.creditLots.filter(l=>valid(l) && day(l.effective_date)<=o.asOf).map(l=>({...l,available:cents(l.amount)+sum(d.creditEvents.filter(e=>e.credit_id===l.credit_id && day(e.effective_date)<=o.asOf),e=>cents(e.amount)*Number(e.direction))}));
 }
+// These indexes belong only to this already prepared snapshot. They cannot be
+// reused after a write or another request and do not alter accounting rules.
+const customerIndex=Symbol('report customer index');
+function rowsFor(d,name,customerId){
+ if(customerId==null)return d[name];
+ if(!d[customerIndex])d[customerIndex]={};
+ if(!d[customerIndex][name]){
+  const index=new Map();for(const r of d[name]){const key=Number(r.customer_id ?? r.suggested_customer_id);if(!index.has(key))index.set(key,[]);index.get(key).push(r);}d[customerIndex][name]=index;
+ }
+ return d[customerIndex][name].get(Number(customerId)) || [];
+}
 function summarize(d, override={}) {
  const o={...d.options,...override},match=r=>(o.customerId==null || Number(r.customer_id)===Number(o.customerId)) && (o.entityId==null || Number(r.billing_entity_id)===Number(o.entityId));
  const worked=r=>(o.customerId==null || Number(r.customer_id ?? r.suggested_customer_id)===Number(o.customerId)) && (o.entityId==null || Number(r.worked_for_entity_id)===Number(o.entityId));
  const period=r=>r.date>=o.start && r.date<=o.end && r.date<=o.asOf;
- const work=d.work.filter(w=>worked(w) && period(w));
- const wip=d.work.filter(w=>worked(w) && w.is_transaction_billable && !w.document && w.date<=o.asOf);
- const held=d.held.filter(w=>worked(w) && w.date<=o.asOf);
- const events=d.billingEvents.filter(r=>match(r) && period(r));
- const docs=d.documents.filter(r=>match(r) && period(r));
- const collection=d.collectionEvents.filter(r=>match(r) && period(r));
- const cash=d.cashEvents.filter(r=>match(r) && period(r));
- const refund=d.refundEvents.filter(r=>match(r) && period(r));
- const writeoffs=d.writeoffEvents.filter(r=>match(r) && period(r));
+ const rows=name=>rowsFor(d,name,o.customerId);
+ const work=rows('work').filter(w=>worked(w) && period(w));
+ const wip=rows('work').filter(w=>worked(w) && w.is_transaction_billable && !w.document && w.date<=o.asOf);
+ const held=rows('held').filter(w=>worked(w) && w.date<=o.asOf);
+ const events=rows('billingEvents').filter(r=>match(r) && period(r));
+ const docs=rows('documents').filter(r=>match(r) && period(r));
+ const collection=rows('collectionEvents').filter(r=>match(r) && period(r));
+ const cash=rows('cashEvents').filter(r=>match(r) && period(r));
+ const refund=rows('refundEvents').filter(r=>match(r) && period(r));
+ const writeoffs=rows('writeoffEvents').filter(r=>match(r) && period(r));
  const net=sum(events,e=>e.net),cohortNet=sum(docs,r=>r.net_after_corrections),standard=sum(docs,r=>r.standard),labor=sum(docs,r=>r.labor),collected=sum(docs,r=>r.collected),badDebt=sum(docs,r=>r.writeoffs);
  const unknown=sum(docs,r=>r.unknown_count);
  const estimated=sum(docs,r=>r.estimated_count);
@@ -367,4 +555,4 @@ function report(d) {
   events:[...d.billingEvents.map(e=>({...e,amount:e.net/100})),...d.collectionEvents.map(e=>({...e,amount:e.cash/100}))].filter(e=>(o.entityId==null || e.billing_entity_id===o.entityId) && e.date>=o.start && e.date<=o.end && e.date<=o.asOf).map(({date,kind,amount,invoice_id,billing_entity_id})=>({date,kind,amount,invoice_id,billing_entity_id}))
  };
 }
-module.exports={load,prepare,summarize,report,options,round,sum,allocate,DEFINITIONS};
+module.exports={load,prepare,summarize,report,options,round,sum,allocate,standardValueCents,laborCents,DEFINITIONS};

@@ -61,12 +61,48 @@ describe('H10 account-scale budgets and original-reader equivalence',function(){
    expect(JSON.stringify(actual)).eq(JSON.stringify(expected));await equal(method+'/'+e,actual,expected);
   }
  });
+ const withScope=path=>path+(path.includes('?')?'&':'?')+'entityId='+entities[0].billing_entity_id+'&year=2026';
+ const get=path=>supertest(app).get(withScope(path)).set('Authorization','Bearer '+token);
+ const median=samples=>[...samples].sort((a,b)=>a-b)[1];
+ // The Create invoices page loads the grid with checks=deferred, then fetches the checks in the background:
+ // preBillChecks for every (customer, business) pair the grid returned, at most 500 pairs per call (as the frontend does).
+ const gridPath='/invoices/createInvoice/AccountsWithBalance/1/21?checks=deferred',checksPath='/invoices/createInvoice/preBillChecks/1/21';
+ async function fetchAllChecks(rows,billingDate){
+  let keys=0;
+  for(let i=0;i<rows.length;i+=500){
+   const batch=rows.slice(i,i+500);
+   const q='?customerIds='+batch.map(r=>r.customer_id).join(',')+'&entityIds='+batch.map(r=>r.billing_entity_id??'').join(',')+(billingDate?'&billingDate='+billingDate:'');
+   const r=await get(checksPath+q);expect(r.status).eq(200);expect(r.body.status).eq(200);keys+=Object.keys(r.body.checksByRow).length;
+  }
+  return keys;
+ }
+ it('createInvoicesChecks satisfies its 2500 ms API budget for every grid row, batched 500 per call',async()=>{
+  const budget=2500,first=await get(gridPath);
+  expect(first.status).eq(200);expect(first.body.status).eq(200);
+  const rows=first.body.outstandingBalanceList.activeOutstandingBalancesData.grid.map(r=>({customer_id:r.customer_id,billing_entity_id:r.billing_entity_id}));
+  const billingDate=first.headers['x-billing-date'];
+  expect(rows.length,'deferred grid rows').gt(0);
+  const samples=[];let keys;for(let i=0;i<4;i++){
+   const start=performance.now();keys=await fetchAllChecks(rows,billingDate);if(i)samples.push(performance.now()-start);
+  }
+  expect(keys,'rows with checks').gt(0);
+  evidence.budgets.createInvoicesChecks={budget,rows:rows.length,calls:Math.ceil(rows.length/500),samples,median:median(samples)};expect(median(samples),'createInvoicesChecks').at.most(budget);
+ });
+ // Evidence only, no budget: the Create invoices page no longer calls the full inline route (no checks parameter),
+ // it uses checks=deferred plus preBillChecks (budgeted above). Timed so the old cost stays visible.
+ it('createInvoicesInline: full inline route timing recorded (no budget asserted)',async()=>{
+  const samples=[];for(let i=0;i<4;i++){
+   const start=performance.now(),r=await get('/invoices/createInvoice/AccountsWithBalance/1/21');
+   expect(r.status).eq(200);expect(r.body.status).eq(200);if(i)samples.push(performance.now()-start);
+  }
+  evidence.budgets.createInvoicesInline={budget:null,note:'not used by the page; recorded for reference only',samples,median:median(samples)};
+ });
  for(const [name,path,budget] of [
-  ['createInvoices','/invoices/createInvoice/AccountsWithBalance/1/21',1000],['AR','/accountsReceivable/aging/1/21',1000],['auditList','/accountAudit/customers/1/21',1500],
+  ['createInvoices',gridPath,1000],['AR','/accountsReceivable/aging/1/21',1000],['auditList','/accountAudit/customers/1/21',1500],
   ...['billingPerformance','clientRates','timeAllocation','wipAging','jobBudgets','taxSeasonCapacity'].map(n=>[n,'/analytics/'+n+'/1/21',2000])
  ])it(`${name} satisfies its ${budget} ms API budget with real account-scale data`,async()=>{
   const samples=[];for(let i=0;i<4;i++){
-   const start=performance.now(),r=await supertest(app).get(path+'?entityId='+entities[0].billing_entity_id+'&year=2026').set('Authorization','Bearer '+token);
+   const start=performance.now(),r=await get(path);
    expect(r.status).eq(200);expect(r.body.status).eq(200);if(i)samples.push(performance.now()-start);
   }
   const median=[...samples].sort((a,b)=>a-b)[1];evidence.budgets[name]={budget,samples,median};expect(median,name).at.most(budget);

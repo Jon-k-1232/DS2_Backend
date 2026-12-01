@@ -20,10 +20,14 @@ async function getAging(db,accountId,options={},legacyAging){
   const customers=await trx('public.customers').where({account_id:accountId});
   const rows=[];
   for(const entity of entities)await context.run(entity.billing_entity_id,async()=>{
-   const old=await legacyAging(trx,accountId,{limit:2147483647,offset:0,excludeIds:options.excludeIds});
+   const old=await legacyAging(trx,accountId,{limit:2147483647,offset:0,excludeIds:options.excludeIds,
+    cutoff:options.asOf || options.recordedThrough ? cutoff : null});
+   const excluded=new Set((options.excludeIds || []).map(Number));
+   const selectedCustomers=customers.filter(c=>!excluded.has(c.customer_id));
+   const states=await require('../payments/receipt-balances').readMany(trx,{accountId:Number(accountId),entityId:entity.billing_entity_id,customerIds:selectedCustomers.map(c=>c.customer_id)},cutoff);
    for(const c of customers){
-    if((options.excludeIds || []).map(Number).includes(c.customer_id))continue;
-    const state=await ledger.read(trx,{accountId:Number(accountId),customerId:c.customer_id,entityId:entity.billing_entity_id},cutoff);
+    if(excluded.has(c.customer_id))continue;
+    const state=states[c.customer_id];
     const credits=state.credits || [],held=credits.filter(l=>l.kind==='held_receipt').reduce((n,l)=>n+l.availableCents,0),issued=state.derived?credits.filter(l=>l.kind==='statement_credit').reduce((n,l)=>n+l.availableCents,0):state.legacy.statementCreditCents;
     if(!state.billedCents && !held && !state.obligations.some(o=>o.openCents>0))continue;
     const previous=old.rows.find(r=>r.customer_id===c.customer_id) || {};
