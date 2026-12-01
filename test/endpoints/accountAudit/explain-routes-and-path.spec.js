@@ -172,8 +172,9 @@ describe('explain, fix, clear: one dummy client from bad state to clean', () => 
          if (!/\blines AS \(/.test(sql)) return undefined;
          // The explainer's loader (queries.loadLines) selects every column; the pre-bill load's narrowed query
          // (detectorsOnly) leaves out the ones only Explain shows. Both are served from the same store rows.
-         const narrowed = !sql.includes('tracker_link_entry_ids');
-         {
+         const full = sql.includes('tracker_link_entry_ids');
+         const narrowed = !full && sql.includes("CASE WHEN t.job_description ~ '^[0-9]{4}'");
+         if (full || narrowed) {
             const eligible = queries.eligibility(period).test;
             const inPeriod = t => eligible({ transaction_date: t.transaction_date, priced_job: true, recurring: false, skipped: false });
             const unbilledOnly = sql.includes('x.customer_invoice_id IS NULL AND x.is_transaction_billable AND');
@@ -185,7 +186,7 @@ describe('explain, fix, clear: one dummy client from bad state to clean', () => 
                   transaction_date: t.transaction_date, notes: '', customer_job_id: t.customer_job_id, job_entity_id: db._store.customer_jobs[0].billing_entity_id,
                   category_entity_id: null, job_label: 'Annual', rule_reasons: refused(t), tracker_reasons: [], source_timesheet_entry_id: null,
                   tracker_link_entry_ids: null, after_branch: true, ...(sql.includes('AS in_period') ? { in_period: inPeriod(t) } : {}) }));
-            if (!narrowed) return { rows: out };
+            if (full) return { rows: out };
             const dropped = ['transaction_id', 'total_transaction', 'quantity', 'transaction_type', 'source_timesheet_entry_id', 'tracker_link_entry_ids', 'after_branch', 'in_period'];
             return { rows: out.map(r => Object.fromEntries(Object.entries(r).filter(([k]) => !dropped.includes(k)))) };
          }
