@@ -22,6 +22,11 @@ if [[ "$MODE" != "ci" && "$MODE" != "all" ]]; then
    echo "usage: $0 ci|all" >&2
    exit 2
 fi
+# A filtered run is not a CI or release-gate result: run mocha on the one spec directly instead.
+if [[ -n "${SPEC_FILTER:-}" ]]; then
+   echo "SPEC_FILTER is not allowed in mode $MODE (a partial run must never count as a gate result)." >&2
+   exit 2
+fi
 RESULTS_DIR="${RESULTS_DIR:-$(mktemp -d)}"
 mkdir -p "$RESULTS_DIR"
 TSV="$RESULTS_DIR/results.tsv"
@@ -56,7 +61,6 @@ failed=0
 skipped=0
 for spec in test/integration/*.integration.spec.js; do
    name="$(basename "$spec")"
-   if [[ -n "${SPEC_FILTER:-}" && "$name" != *"$SPEC_FILTER"* ]]; then continue; fi
    if [[ -n "$EXCLUDED" ]] && grep -qxF "$name" <<< "$EXCLUDED"; then
       skipped=$((skipped + 1))
       echo "--- skip (CI_EXCLUDED.md): $name"
@@ -73,18 +77,20 @@ for spec in test/integration/*.integration.spec.js; do
       exit_code=2
    else
       DS2_ENV_FILE="$envfile" GATE_RESULT_FILE="$result" \
-         node node_modules/mocha/bin/mocha --require test/setup.js "$spec" --exit --timeout 180000 \
+         node node_modules/mocha/bin/mocha --require test/setup.js "$spec" --exit --timeout 180000 --forbid-only --forbid-pending \
          --reporter "$ROOT/test/support/gate-reporter.js"
       exit_code=$?
    fi
    passing=0; failing=0; pending=0
    if [[ -f "$result" ]]; then
-      read -r passing failing pending < <(sed -E 's/.*"passing":([0-9]+).*"failing":([0-9]+).*"pending":([0-9]+).*/\1 \2 \3/' "$result")
-   else
-      failing=1 # mocha never reported (crash or load error)
+      read -r passing failing pending < <(sed -E 's/.*"passing":([0-9]+).*"failing":([0-9]+).*"pending":([0-9]+).*/\1 \2 \3/' "$result"; echo)
+   fi
+   # Anything unparsable (no result file, crash, corrupt JSON) counts as a failure.
+   if [[ ! "$passing $failing $pending" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] || [[ ! -f "$result" ]]; then
+      passing=0; failing=1; pending=0
    fi
    pass=1
-   if [[ "$exit_code" -ne 0 || "$failing" -ne 0 || "$passing" -eq 0 ]]; then pass=0; failed=$((failed + 1)); fi
+   if [[ "$exit_code" -ne 0 || "$failing" -ne 0 || "$pending" -ne 0 || "$passing" -eq 0 ]]; then pass=0; failed=$((failed + 1)); fi
    ran=$((ran + 1))
    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$kind" "$passing" "$failing" "$pending" "$exit_code" "$pass" >> "$TSV"
 done

@@ -18,7 +18,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BACKEND_REPO="Jon-k-1232/DS2_Backend"
 FRONTEND_REPO="Jon-k-1232/DS2_Frontend"
 BACKEND_REQUIRED="${BACKEND_REQUIRED_CHECKS:-unit,integration-synthetic,drift}"
-FRONTEND_REQUIRED="${FRONTEND_REQUIRED_CHECKS:-}"
+FRONTEND_REQUIRED="${FRONTEND_REQUIRED_CHECKS:-unit,build,e2e-lint}"
 GATE_DIR="${RELEASE_GATE_DIR:-$ROOT/release-gate}"
 
 if [[ $# -ne 2 || ! "$1" =~ ^[0-9a-fA-F]{7,40}$ || ! "$2" =~ ^[0-9a-fA-F]{7,40}$ ]]; then

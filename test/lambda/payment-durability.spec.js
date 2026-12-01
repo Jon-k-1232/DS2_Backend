@@ -3,10 +3,15 @@ const fs = require('fs');
 const path = require('path');
 // payment_durability.py loads the real Lambda modules from the private sibling repo
 // ../DS2_Lambdas, which GitHub Actions cannot check out. Skip, loudly, when it is absent.
-const lambdaDir = path.resolve(__dirname, '../../../DS2_Lambdas/Process_Payment_Images');
-const lambdasPresent = fs.existsSync(lambdaDir);
-const skipNote = lambdasPresent ? '' : ' [SKIPPED: ../DS2_Lambdas is not present (private repo, runs locally only)]';
-if (!lambdasPresent) console.warn(`[payment-durability] SKIPPED: ${lambdaDir} not found. This runner needs the private DS2_Lambdas checkout next to this repo.`);
+// Only GitHub Actions may skip it (the repo is private there). Anywhere else a missing checkout
+// FAILS, so the local release gate can never pass without having run these tests.
+const lambdasRoot = process.env.DS2_LAMBDAS_DIR || path.resolve(__dirname, '../../../DS2_Lambdas');
+const lambdaDir = path.join(lambdasRoot, 'Process_Payment_Images');
+const skipInCi = process.env.GITHUB_ACTIONS === 'true' && !fs.existsSync(lambdasRoot);
+const lambdasPresent = !skipInCi;
+const skipNote = skipInCi ? ' [SKIPPED in GitHub Actions: the private DS2_Lambdas repo is not checked out]' : '';
+if (skipInCi) console.warn(`[payment-durability] SKIPPED in CI: ${lambdasRoot} not found.`);
+else if (!fs.existsSync(lambdaDir)) describe('payment-image Lambda durability prerequisites', () => it(`needs ${lambdaDir} (set DS2_LAMBDAS_DIR for a worktree)`, () => { throw new Error(`${lambdaDir} not found`); }));
 const cases = {
  F5Cases: [
   'bad_middle_row_aborts_entire_batch_and_closes_resources',

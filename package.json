@@ -5,7 +5,7 @@
    "main": "index.js",
    "scripts": {
       "test": "mocha --require test/setup.js --recursive",
-      "test:unit": "mocha --require test/setup.js --recursive --exclude 'test/integration/**' test",
+      "test:unit": "mocha --require test/setup.js --forbid-only --recursive --exclude 'test/integration/**' test",
       "test:integration": "mocha --require test/setup.js --recursive test/integration",
       "test:cleanroom": "DS2_ENV_FILE=.env.clean mocha --require test/setup.js test/integration/clean-room-regression.integration.spec.js --exit --timeout 180000",
       "start:local:dev": "NODE_ENV=development NODE_OPTIONS=--openssl-legacy-provider node -r dotenv/config src/server.js dotenv_config_path=.env.dev",

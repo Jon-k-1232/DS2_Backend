@@ -13,7 +13,7 @@ class GateReporter extends Spec {
       runner.on('fail', () => { counts.failing += 1; });
       runner.on('pending', () => { counts.pending += 1; });
       runner.once('end', () => {
-         if (process.env.GATE_RESULT_FILE) fs.writeFileSync(process.env.GATE_RESULT_FILE, JSON.stringify(counts));
+         if (process.env.GATE_RESULT_FILE) fs.writeFileSync(process.env.GATE_RESULT_FILE, `${JSON.stringify(counts)}\n`);
       });
    }
 }

@@ -24,7 +24,8 @@ const unit = {
    pending: unitCounts ? unitCounts.pending : 0,
    exit_code: Number(unitExit)
 };
-unit.pass = unit.exit_code === 0 && unit.failing === 0 && unit.passing > 0;
+// The local gate has the sibling repos and databases, so a pending (skipped) unit test means something is missing.
+unit.pass = unit.exit_code === 0 && unit.failing === 0 && unit.pending === 0 && unit.passing > 0;
 
 let tsv = '';
 try { tsv = fs.readFileSync(tsvFile, 'utf8'); } catch (err) { /* no integration results at all */ }

@@ -7,11 +7,15 @@ const express = require('express');
 // Reads the Lambda's terraform from the private sibling repo ../DS2_Lambdas, which GitHub
 // Actions cannot check out. Without it the readFileSync below would crash the whole mocha
 // run at load time, so skip this one suite, loudly, instead.
-const terraformFile = path.resolve(__dirname, '../../../../DS2_Lambdas/Process_Payment_Images/terraform/prod/main.tf');
-const lambdasPresent = fs.existsSync(terraformFile);
-if (!lambdasPresent) console.warn(`[review-upload-extension] SKIPPED: ${terraformFile} not found (private DS2_Lambdas repo, runs locally only).`);
+// Only GitHub Actions may skip it (the repo is private there). Anywhere else a missing checkout or a
+// missing terraform file FAILS, so the local release gate can never pass without this contract.
+const lambdasRoot = process.env.DS2_LAMBDAS_DIR || path.resolve(__dirname, '../../../../DS2_Lambdas');
+const terraformFile = path.join(lambdasRoot, 'Process_Payment_Images/terraform/prod/main.tf');
+const skipInCi = process.env.GITHUB_ACTIONS === 'true' && !fs.existsSync(lambdasRoot);
+const lambdasPresent = !skipInCi;
+if (skipInCi) console.warn(`[review-upload-extension] SKIPPED in CI: ${lambdasRoot} not found (private DS2_Lambdas repo).`);
 
-(lambdasPresent ? describe : describe.skip)(`F36 payment PDF upload trigger contract${lambdasPresent ? '' : ' [SKIPPED: ../DS2_Lambdas is not present]'}`, () => {
+(lambdasPresent ? describe : describe.skip)(`F36 payment PDF upload trigger contract${lambdasPresent ? '' : ' [SKIPPED in GitHub Actions: DS2_Lambdas not checked out]'}`, () => {
    const terraform = lambdasPresent ? fs.readFileSync(terraformFile, 'utf8') : '';
    const suffix = lambdasPresent ? terraform.match(/filter_suffix\s*=\s*"([^"]+)"/)[1] : '';
    for (const extension of ['pdf', 'PDF', 'PdF']) it(`stores .${extension} with the configured notification suffix and returns that identity`, async () => {

@@ -12,6 +12,11 @@ on:
 permissions:
   contents: read
 
+# The billing calendar is America/Phoenix (production runs there too). Without this, specs that
+# compute "today" in the process time zone fail on runs between 00:00 and 06:59 UTC.
+env:
+  TZ: America/Phoenix
+
 jobs:
   unit:
     name: unit
@@ -37,7 +42,7 @@ jobs:
         ports:
           - 5433:5432
         options: >-
-          --health-cmd "pg_isready -U ds2 -d ds2_clean"
+          --health-cmd "pg_isready -h 127.0.0.1 -U ds2 -d ds2_clean"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
@@ -73,7 +78,7 @@ jobs:
         ports:
           - 5433:5432
         options: >-
-          --health-cmd "pg_isready -U ds2"
+          --health-cmd "pg_isready -h 127.0.0.1 -U ds2 -d postgres"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
@@ -96,6 +101,14 @@ jobs:
       - name: Install poppler (pdftotext)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
       - run: npm ci
+      # The schema snapshot uses \restrict, which needs psql 17.6+ (or 16.10+): install a known client.
+      - name: Install PostgreSQL 17 client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-client-17
+          psql --version
       - name: Write fake CI env files
         run: bash scripts/ci/write-env.sh
       - name: Build ds2_local and ds2_clean
@@ -131,7 +144,7 @@ jobs:
         ports:
           - 5433:5432
         options: >-
-          --health-cmd "pg_isready -U ds2"
+          --health-cmd "pg_isready -h 127.0.0.1 -U ds2 -d postgres"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
@@ -142,6 +155,14 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      # The schema snapshot uses \restrict, which needs psql 17.6+ (or 16.10+): install a known client.
+      - name: Install PostgreSQL 17 client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-client-17
+          psql --version
       - name: Write fake CI env files
         run: bash scripts/ci/write-env.sh
       # Same build the scenario specs use: snapshot + migrations + clean-room seed.
@@ -151,7 +172,7 @@ jobs:
         run: |
           NODE_ENV=test DOTENV_CONFIG_PATH=.env.scenarios DS2_ENV_FILE=.env.scenarios DATABASE_NAME=ds2_scenarios \
             node -r dotenv/config scripts/drift-check.js "$RUNNER_TEMP/drift.json"
-          node -e "const r = require(process.argv[1]); console.log('drift =', r.drift, 'compared =', r.compared); process.exit(r.drift === 0 ? 0 : 1)" "$RUNNER_TEMP/drift.json"
+          node -e "const r = require(process.argv[1]); console.log('drift =', r.drift, 'compared =', r.compared); process.exit(r.drift === 0 && r.compared > 0 ? 0 : 1)" "$RUNNER_TEMP/drift.json"
       - name: Upload drift snapshot
         if: always()
         uses: actions/upload-artifact@v5
