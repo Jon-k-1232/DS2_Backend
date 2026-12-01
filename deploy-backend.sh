@@ -15,6 +15,10 @@
 
 set -e
 
+echo "This script is deprecated and no longer deploys anything: it bypasses the CI and release gate checks."
+echo "Use: bash deploy.sh"
+exit 1
+
 echo "=== DS2 Backend Deployment ==="
 
 # Variables
