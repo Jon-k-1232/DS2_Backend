@@ -295,6 +295,16 @@ const buildStubDb = (tables = {}, rawQuery) => {
          };
          return { first: async () => agg(), then: (resolve, reject) => Promise.resolve([agg()]).then(resolve, reject) };
       };
+      b.max = obj => {
+         const [alias, field] = Object.entries(obj)[0];
+         const agg = () => {
+            const vals = rows()
+               .map(r => r[_col(field)])
+               .filter(v => v !== null && v !== undefined);
+            return { [alias]: vals.length ? vals.reduce((m, v) => (_key(v) > _key(m) ? v : m)) : null };
+         };
+         return { first: async () => agg(), then: (resolve, reject) => Promise.resolve([agg()]).then(resolve, reject) };
+      };
       return b;
    };
 

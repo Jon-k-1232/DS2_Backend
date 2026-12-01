@@ -53,6 +53,8 @@ async function plan(trx,scope,parent,body){
  if(id(body.entityId)!==scope.entityId)throw ruleError('The original invoice belongs to a different business.',409);
  if(spec.date<v.day(parent.invoice_date))throw ruleError('Correction cannot precede the original invoice.',400);
  const target={...scope,entityId:spec.targetId};await ctx.requireEntity(trx,scope.accountId,target.entityId,{active:target.entityId!==scope.entityId});
+ // The commit enforces this through receipt-finalize.prepare; refuse identically at preview.
+ await require('../payments/receipt-finalize').assertBillingDate(trx,target,spec.date);
  const targetState=target.entityId===scope.entityId?p.state:await ctx.run(target.entityId,()=>ledger.read(trx,target));
  const originalLines=p.issue?.payload?.transactions?.allTransactionRecords || [];
  for(const l of spec.lines)if(l.originalTransactionId && !originalLines.some(t=>Number(t.transaction_id)===l.originalTransactionId))throw ruleError('Replacement references work from another invoice.',404);
