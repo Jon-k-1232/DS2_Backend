@@ -25,6 +25,8 @@ write_env() { # $1 = file, $2 = database, $3 = bucket
 NODE_ENV=development
 JWT_SECRET=ci-fake-jwt-secret-not-a-secret-0123456789
 JWT_EXPIRATION=11h
+GOOGLE_CLIENT_ID=ci-fake-client-id.apps.googleusercontent.com
+GOOGLE_WORKSPACE_DOMAIN=ci-workspace.example.test
 DB_DEV_HOST=127.0.0.1
 DB_DEV_PORT=5433
 DATABASE_USER=ds2
@@ -32,6 +34,8 @@ DATABASE_PASSWORD=ds2local
 DATABASE_NAME=$2
 DB_SSL_DISABLE=true
 SEND_REAL_EMAIL=false
+FROM_EMAIL=ci-sender@example.test
+AWS_REGION=us-east-1
 RUN_SCHEDULED_AUTOMATIONS=false
 S3_REGION=us-east-1
 S3_ENDPOINT=http://127.0.0.1:9000

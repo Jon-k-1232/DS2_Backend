@@ -21,7 +21,7 @@ const { fetchInitialQueryItems } = require('../../src/endpoints/invoice/createIn
 const { calculateInvoices } = require('../../src/endpoints/invoice/createInvoice/invoiceCalculations/calculateInvoices');
 
 const ACME = 900101; // analytics fixture customer (job 9001001)
-const GLOBEX = 900102; // AR fixture customer (job 9001002, customer_info 343)
+const GLOBEX = 900102; // AR fixture customer (job 9001002, address row from test/fixtures/seed.sql)
 const ymd = d => dayjs(d).format('YYYY-MM-DD');
 
 describe('integration: analytics service', function () {
@@ -178,10 +178,13 @@ describe('integration: analytics service', function () {
 
       before(async () => {
          await db('customers').where({ customer_id: GLOBEX }).update({ is_customer_active: false });
+         // test/fixtures/seed.sql creates Globex's address row; its id is a serial, so look it up
+         // instead of assuming the value a long-lived sandbox happened to assign.
+         const { customer_info_id: GLOBEX_INFO_ID } = await db('customer_information').where({ account_id: TEST_ACCOUNT_ID, customer_id: GLOBEX }).orderBy('customer_info_id').first();
          const invoice = fields => ({
             account_id: TEST_ACCOUNT_ID,
             customer_id: GLOBEX,
-            customer_info_id: 343,
+            customer_info_id: GLOBEX_INFO_ID,
             due_date: ymd(statementDate.add(15, 'day')),
             beginning_balance: 0,
             total_payments: 0,

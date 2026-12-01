@@ -3,7 +3,9 @@
 # It reuses the repo's own build steps and adds no schema code of its own:
 #   ds2_local      schema snapshot + forward migrations, the same files scripts/scenarios/reset.js
 #                  applies. Fixture account 9001 is seeded by test/integration/_setup.js
-#                  (test/fixtures/seed.sql) the first time a spec connects. No account 1 data.
+#                  (test/fixtures/seed.sql) the first time a spec connects. No account 1 data;
+#                  test/fixtures/foreign-account-seed.sql adds synthetic account 9002 as the
+#                  "other tenant" the cross-account specs look for.
 #   ds2_clean      test/scripts/helpers/pgHarness.js dropDb(): snapshot + migrations + clean-room seed.
 #   ds2_scenarios  built by scripts/scenarios/reset.js; every scenario spec calls it itself, so
 #                  this script only creates the empty database.
@@ -38,6 +40,9 @@ for file in $(ls migrations | grep -E '^[0-9]{3}\..*\.sql$' | sort); do
       psql_run -d ds2_local -1 -q -f "migrations/$file"
    fi
 done
+
+echo "== ds2_local: synthetic foreign tenant (account 9002) for the cross-account refusal specs"
+psql_run -d ds2_local -q -f test/fixtures/foreign-account-seed.sql
 
 echo "== ds2_clean: pgHarness rebuild (snapshot + migrations + clean-room seed)"
 node -e "require('./test/scripts/helpers/pgHarness').dropDb('ds2_mig_test_ci_build')"

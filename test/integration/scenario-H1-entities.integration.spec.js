@@ -34,7 +34,7 @@ describe('H1 — isolated businesses, cutover, mistakes and transfers',function(
   expect(two.invoicesWithDetail[0].accountBillingInformation.account_name).to.equal('Scenario Advisory LLC');
   const files=await s.files(two.fileLocation),pdfFile=Object.entries(files).find(([name])=>name.endsWith('.pdf'));
   expect(pdfFile).to.exist;const printed=s.pdf(pdfFile[1]);expect(printed).to.include('Scenario Advisory LLC');expect(printed).to.include(two.invoicesWithDetail[0].invoiceNumber);
-  require('fs').writeFileSync('/tmp/ds2-h1/h1-advisory.pdf',pdfFile[1]);
+  require('fs').mkdirSync('/tmp/ds2-h1',{recursive:true});require('fs').writeFileSync('/tmp/ds2-h1/h1-advisory.pdf',pdfFile[1]);
 
   await totals(a,100,100);await totals(b,250,250);
   const statements=require('../../src/endpoints/customer/customer-statement');

@@ -19,9 +19,31 @@ jobs:
     timeout-minutes: 30
     env:
       PDFTOTEXT_BIN: /usr/bin/pdftotext
+      # test/scripts/helpers/pgHarness.js only accepts 127.0.0.1:5433 as user ds2 (its defaults);
+      # these just state that explicitly. The migration specs rebuild the public schema of ds2_clean.
+      PGHARNESS_HOST: 127.0.0.1
+      PGHARNESS_PORT: '5433'
+      PGHARNESS_USER: ds2
+      PGHARNESS_PASSWORD: ds2local
+    services:
+      # The test/scripts/migration-*.spec.js specs run psql against database ds2_clean on
+      # 127.0.0.1:5433 (snapshot + migrations + clean-room seed are applied by the specs themselves).
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ds2
+          POSTGRES_PASSWORD: ds2local
+          POSTGRES_DB: ds2_clean
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U ds2 -d ds2_clean"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -66,8 +88,8 @@ jobs:
         ports:
           - 9000:9000
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -89,7 +111,7 @@ jobs:
         run: bash scripts/release/run-integration.sh ci
       - name: Upload per-spec results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: integration-results
           path: ${{ runner.temp }}/integration-results
@@ -114,8 +136,8 @@ jobs:
           --health-timeout 5s
           --health-retries 12
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -132,7 +154,7 @@ jobs:
           node -e "const r = require(process.argv[1]); console.log('drift =', r.drift, 'compared =', r.compared); process.exit(r.drift === 0 ? 0 : 1)" "$RUNNER_TEMP/drift.json"
       - name: Upload drift snapshot
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: drift-json
           path: ${{ runner.temp }}/drift.json
