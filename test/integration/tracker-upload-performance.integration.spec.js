@@ -1,6 +1,7 @@
 const http = require('http');
 const { performance } = require('perf_hooks');
 const { expect } = require('chai');
+const supertest = require('supertest');
 const dayjs = require('dayjs');
 const { bootHttp, uniqueName } = require('./_http');
 const { buildSheet } = require('../fixtures/buildTrackerFixtures');
@@ -9,19 +10,20 @@ const { deleteObject } = require('../../src/utils/s3');
 
 const FULL_HEIGHT = 'A1:I1048576';
 const ENTRY_COUNT = 40;
-const HEALTH_RESET_RETRIES = 5;
+const MIN_PROBES_DURING_UPLOAD = 3;
 
-// supertest(app) starts a throwaway server on an ephemeral port for every request and closes it when
-// the response arrives. Node's global agent keeps the client socket alive (default since Node 19), and
-// the OS can hand the same port to the next throwaway server, so a later request can be written to a
-// pooled socket whose server is already gone and fail with ECONNRESET. A fresh non-keep-alive agent per
-// request never pools a socket, so there is nothing stale to reuse.
-const freshAgent = () => new http.Agent({ keepAlive: false });
-
+// supertest(app) starts a throwaway server per request and closes it when the response arrives, so
+// concurrent requests churn servers and sockets (ECONNRESET). This file starts ONE real server and sends
+// every request, upload and /healthz probes alike, to it.
 describe('tracker upload performance and validation', function () {
    this.timeout(180000);
    let h;
+   let server;
+   let serverUrl;
+   let request;
+   let probeAgent;
    let company;
+   const sockets = new Set();
    const storedKeys = new Set();
    const savedEnv = {};
 
@@ -31,6 +33,18 @@ describe('tracker upload performance and validation', function () {
          savedEnv[key] = process.env[key];
          process.env[key] = 'off';
       }
+      server = h.app.listen(0, '127.0.0.1');
+      server.on('connection', socket => {
+         sockets.add(socket);
+         socket.on('close', () => sockets.delete(socket));
+      });
+      await new Promise((resolve, reject) => {
+         server.once('listening', resolve);
+         server.once('error', reject);
+      });
+      serverUrl = `http://127.0.0.1:${server.address().port}`;
+      request = supertest(serverUrl);
+      probeAgent = new http.Agent({ keepAlive: true, maxSockets: 1 });
    });
    beforeEach(() => { company = uniqueName('Tracker Performance'); });
 
@@ -53,7 +67,16 @@ describe('tracker upload performance and validation', function () {
          if (value === undefined) delete process.env[key];
          else process.env[key] = value;
       }
-      if (h) await h.close();
+      try {
+         if (probeAgent) probeAgent.destroy();
+         if (server && server.listening) {
+            const closed = new Promise(resolve => server.close(resolve));
+            for (const socket of sockets) socket.destroy();
+            await closed;
+         }
+      } finally {
+         if (h) await h.close();
+      }
    });
 
    const tracker = async (blankDurationRows = []) => {
@@ -67,12 +90,11 @@ describe('tracker upload performance and validation', function () {
    };
 
    const upload = async buffer => {
-      const req = h.request.post(`/time-tracking/upload/${h.accountID}/${h.adminUserID}`)
+      const req = request.post(`/time-tracking/upload/${h.accountID}/${h.adminUserID}`)
          .query({ ownerUserID: h.employeeUserID })
          .set('Authorization', `Bearer ${h.mint('admin')}`)
          .set('Content-Type', 'application/octet-stream')
          .set('x-file-name', 'tracker.xlsx')
-         .agent(freshAgent())
          .send(buffer);
       const start = performance.now();
       const res = await req;
@@ -100,20 +122,16 @@ describe('tracker upload performance and validation', function () {
    it('serves /healthz in under 500 ms throughout a full-height upload', async () => {
       const inflated = await withTrackerRange(await tracker(), FULL_HEIGHT);
       let uploading = true;
-      // A reset is a transport artifact of the test's own per-request server, not a slow answer, so only
-      // ECONNRESET is retried and the timer restarts with each attempt. Every probe that does get a
-      // response is still held to the 500 ms bound below; any other error fails the test.
-      const getHealth = async () => {
-         for (let attempt = 1; ; attempt++) {
-            const start = performance.now();
-            try {
-               const res = await h.request.get('/healthz').agent(freshAgent());
-               return { status: res.status, elapsed: performance.now() - start };
-            } catch (error) {
-               if (error.code !== 'ECONNRESET' || attempt >= HEALTH_RESET_RETRIES) throw error;
-            }
-         }
-      };
+      // No retry: any error, including a reset, fails the test.
+      const getHealth = () => new Promise((resolve, reject) => {
+         const start = performance.now();
+         const req = http.get(`${serverUrl}/healthz`, { agent: probeAgent }, res => {
+            res.resume();
+            res.on('end', () => resolve({ status: res.statusCode, elapsed: performance.now() - start }));
+            res.on('error', reject);
+         });
+         req.on('error', reject);
+      });
       const probeHealth = async () => {
          const probes = [];
          // The first GET can finish during authentication. Keep a GET outstanding
@@ -131,6 +149,7 @@ describe('tracker upload performance and validation', function () {
       const result = uploadResult.value;
       expect(result.res.status).to.equal(201);
       expect(result.elapsed, 'full upload (ms)').to.be.lessThan(2000);
+      expect(probeResults.value.length, 'probes completed during upload').to.be.at.least(MIN_PROBES_DURING_UPLOAD);
       for (const probe of probeResults.value) {
          expect(probe.status).to.equal(200);
          expect(probe.elapsed, 'concurrent health check (ms)').to.be.lessThan(500);
