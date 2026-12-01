@@ -658,11 +658,15 @@ const summarizeRetainers = (retainers, retainerEvents = []) => {
       const eventDelta = round2(events.reduce((sum,e) => sum + Number(e.balance_delta),0));
       const refunded = round2(events.filter(e => e.kind === 'refund').reduce((sum,e) => sum + Number(e.amount),0));
       const adjusted = round2(events.filter(e => e.kind === 'adjustment').reduce((sum,e) => sum - Number(e.balance_delta),0));
+      // Money an upward adjustment put into the chain is prepaid credit too; it is
+      // already inside drawn (eventDelta is negative for it), so counting it here
+      // keeps prepaid − drawn − available consistent.
+      const increased = round2(events.filter(e => e.direction === 'increase').reduce((sum,e) => sum + Number(e.amount),0));
       const transferredIn = round2(num(root.credit_transferred_in));
       const transferredOut = round2([root, ...chain.snapshots].reduce((sum, r) => sum + num(r.credit_transferred_out), 0));
       const drawn = isCancelled ? 0 : round2(startingAmt - currentAmt - eventDelta - transferredOut);
       const isActive = !isCancelled && !!latest.is_retainer_active;
-      if (!isCancelled) total_prepaid_lifetime = round2(total_prepaid_lifetime + startingAmt - transferredIn);
+      if (!isCancelled) total_prepaid_lifetime = round2(total_prepaid_lifetime + startingAmt + increased - transferredIn);
       if (isActive) retainer_available = round2(retainer_available + currentAmt);
       breakdown.push({
          retainer_id: root.retainer_id,

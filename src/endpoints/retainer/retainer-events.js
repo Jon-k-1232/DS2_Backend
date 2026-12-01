@@ -2,13 +2,15 @@ const { round2, ruleError, withTransaction, ledgerNow, lockCustomerLedger, parse
 const service = require('./retainer-service');
 const { id, text, reason, actionContext } = require('../../utils/ledgerAction');
 const { lockNumber } = require('../invoice/sentInvoiceLocks');
+const { validateRetainerEventDate } = require('../../utils/ledgerInput');
 const TABLE = 'customer_retainers_and_prepayments';
 function validate(body = {}) {
    if (!['refund','adjustment'].includes(body.kind)) throw ruleError('Choose refund or adjustment.',400);
    const direction = body.kind === 'refund' ? 'decrease' : body.direction;
    if (!['increase','decrease'].includes(direction) || (body.kind === 'refund' && body.direction && body.direction !== 'decrease')) throw ruleError('Choose increase or decrease; refunds decrease credit.',400);
    if (!['string','number'].includes(typeof body.amount) || !/^\d+(\.\d{1,2})?$/.test(String(body.amount)) || Number(body.amount) <= 0 || Number(body.amount) > 99999999.99) throw ruleError('Amount must be between 0.01 and 99,999,999.99 with at most two decimal places.',400);
-   if (typeof body.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.date) || body.date < '1900-01-01' || body.date > '9999-12-31' || !Number.isFinite(Date.parse(body.date)) || new Date(body.date).toISOString().slice(0,10) !== body.date) throw ruleError('A valid calendar date (YYYY-MM-DD) is required.',400);
+   if (typeof body.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.date) || body.date < '1900-01-01' || !Number.isFinite(Date.parse(body.date)) || new Date(body.date).toISOString().slice(0,10) !== body.date) throw ruleError('A valid calendar date (YYYY-MM-DD) is required.',400);
+   validateRetainerEventDate(body.date);
    return { kind:body.kind, direction, amount:round2(body.amount), event_date:body.date, reason:reason(body.reason),
       method:text(body.method,'Method',50,body.kind === 'refund'), reference:text(body.reference,'Reference',100,body.kind === 'refund') };
 }

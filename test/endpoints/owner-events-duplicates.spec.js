@@ -31,4 +31,14 @@ describe('retainer event statement contract',()=>{
   expect(validate({kind:'adjustment',direction:'increase',amount:'0.01',date:'2024-02-29',reason:' Correction '}).reason).to.equal('Correction');
   expect(validate({kind:'refund',amount:1,date:'2026-09-25',reason:'return',method:' Check ',reference:' REF '}).direction).to.equal('decrease');
  });
+ it('rejects an event dated after the billing day (Arizona) with 400, accepts today and the past',()=>{
+  const {billingDateToday}=require('../../src/endpoints/invoice/billingDate');
+  const day=billingDateToday();const tomorrow=new Date(Date.parse(`${day}T00:00:00Z`)+86400000).toISOString().slice(0,10);
+  const body=date=>({kind:'adjustment',direction:'increase',amount:5,date,reason:'Correct deposit'});
+  for(const date of [tomorrow,'2999-01-01','9999-12-31']) {
+   let error;try{validate(body(date));}catch(e){error=e;}
+   expect(error,date).to.be.an('error');expect(error.statusCode).to.equal(400);expect(error.message).to.match(/after today/i);
+  }
+  expect(validate(body(day)).event_date).to.equal(day);expect(validate(body('1900-01-01')).event_date).to.equal('1900-01-01');
+ });
 });

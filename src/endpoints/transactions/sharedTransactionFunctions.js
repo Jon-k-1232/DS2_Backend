@@ -176,6 +176,25 @@ const shiftRetainerRows = async (trx, accountId, rows, delta) => {
    }
 };
 
+/**
+ * Is any of `rows` accounting evidence the database refuses to change — the
+ * snapshot of a refund/adjustment event (ds2_retainer_event_snapshot, migration
+ * 024) or a snapshot/root of a business-to-business credit transfer
+ * (ds2_transferred_credit, migration 029)? Both triggers raise P0409 on any
+ * UPDATE or DELETE of such a row, so a draw followed by one cannot be re-priced
+ * by shifting the rows after it.
+ */
+const hasFrozenRetainerRows = async (trx, accountId, rows) => {
+   const ids = rows.map(row => Number(row.retainer_id));
+   if (!ids.length) return false;
+   const account = Number(accountId);
+   if (await trx('retainer_events').where({ account_id: account }).whereIn('snapshot_id', ids).first()) return true;
+   for (const column of ['source_snapshot_id', 'destination_retainer_id', 'source_retainer_id']) {
+      if (await trx('billing_credit_transfers').where({ account_id: account }).whereIn(column, ids).first()) return true;
+   }
+   return false;
+};
+
 /** Largest increase every one of `rows` can absorb without a balance going above $0. */
 const retainerHeadroom = rows => round2(Math.max(0, Math.min(...rows.map(row => -Number(row.current_amount)))));
 
@@ -342,7 +361,14 @@ const inspectExactDraw = async (trx, { stored, chain, newestParent }) => {
    const draw = chain[index];
    const amount = round2(stored.total_transaction);
    const movement = round2(Number(draw.current_amount) - Number(chain[index - 1].current_amount));
-   if (movement !== amount) throw refuse(`drew $${movement.toFixed(2)}, not this entry's $${amount.toFixed(2)}`);
+   // A draw followed by frozen evidence (a refund/adjustment/transfer snapshot) is
+   // never re-priced in place: its changes are appended as compensating
+   // snapshots, so its own row keeps the size it was drawn at while the entry
+   // moves on. It must still be a draw-down.
+   const frozen = await hasFrozenRetainerRows(trx, stored.account_id, chain.slice(index));
+   if (frozen ? !(movement > 0) : movement !== amount) {
+      throw refuse(frozen ? 'is not a draw-down of its retainer' : `drew $${movement.toFixed(2)}, not this entry's $${amount.toFixed(2)}`);
+   }
 
    const sharers = await trx(TRANSACTIONS).select('transaction_id').where({ account_id: Number(stored.account_id), retainer_id: drawId });
    if (sharers.some(row => Number(row.transaction_id) !== Number(stored.transaction_id))) throw refuse('is also referenced by another entry');
@@ -350,8 +376,15 @@ const inspectExactDraw = async (trx, { stored, chain, newestParent }) => {
    if (await isLedgerRowBilled(trx, stored.account_id, { table: RETAINERS, id: drawId }, newestParent)) {
       throw ruleError('The retainer draw for this entry is already on a statement and cannot be changed. Contact support.', 423);
    }
-   return { index, draw, movement };
+   return { index, draw, movement, frozen };
 };
+
+/**
+ * Does a change to this funded entry append a compensating snapshot instead of
+ * moving rows? Legacy links always do; an exact link does when frozen evidence
+ * follows its draw (the draw is only inspected when its amount moves).
+ */
+const compensates = link => !link.exact || Boolean(link.draw && link.draw.frozen);
 
 /**
  * Everything a change to a funded entry needs, resolved and validated with no
@@ -382,26 +415,31 @@ const resolveFundingLink = async (trx, { stored, chainInfo, movesDraw, billedMes
 /** Refuse an amount increase the retainer cannot cover. */
 const assertRetainerCanAbsorb = (chainInfo, link, delta) => {
    if (!(delta > 0)) return;
-   const headroom = link.exact ? retainerHeadroom(chainInfo.chain.slice(link.draw.index)) : retainerHeadroom([chainInfo.latest]);
+   const headroom = compensates(link) ? retainerHeadroom([chainInfo.latest]) : retainerHeadroom(chainInfo.chain.slice(link.draw.index));
    if (headroom < round2(delta)) {
       throw ruleError(`Edited transaction amount is greater than the current retainer balance. This entry can increase by at most $${headroom.toFixed(2)}.`);
    }
 };
 
-/** Re-price a funded entry's draw by `delta` (exact: in place; legacy: compensating snapshot). */
+/**
+ * Re-price a funded entry's draw by `delta` (exact: in place; legacy, or exact
+ * with refund/adjustment/transfer evidence after the draw: compensating snapshot).
+ */
 const repriceFundedDraw = (trx, { accountId, chainInfo, link, delta, actorId }) => {
    if (!round2(delta)) return null;
-   if (link.exact) return shiftRetainerRows(trx, accountId, chainInfo.chain.slice(link.draw.index), delta);
+   if (!compensates(link)) return shiftRetainerRows(trx, accountId, chainInfo.chain.slice(link.draw.index), delta);
    return appendCompensatingSnapshot(trx, { chainInfo, delta, actorId });
 };
 
 /**
  * Give a funded entry's amount back to its retainer. Exact link: delete the
  * entry's own draw row and lift every later row by the same amount, so every
- * other draw on the chain keeps its own size. Legacy: compensating snapshot.
+ * other draw on the chain keeps its own size. Legacy, or exact with
+ * refund/adjustment/transfer evidence after the draw (those rows may not be
+ * rewritten): compensating snapshot at the chain's tip, the draw row stays.
  */
 const reverseFundedDraw = async (trx, { accountId, chainInfo, link, amount, actorId }) => {
-   if (link.exact) {
+   if (!compensates(link)) {
       const { index, draw, movement } = link.draw;
       await shiftRetainerRows(trx, accountId, chainInfo.chain.slice(index + 1), -movement);
       await retainerService.deleteRetainer(trx, draw.retainer_id, accountId);

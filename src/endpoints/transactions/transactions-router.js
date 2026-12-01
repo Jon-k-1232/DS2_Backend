@@ -115,8 +115,9 @@ transactionsRouter.route('/updateTransaction/:accountID/:userID').put(jsonParser
 
       await sendUpdatedTableWith200Response(db, res, accountID, {warning,billableBlockedBy,changed:{transactions:[transaction]}});
    } catch (error) {
-      const status = error.statusCode || 500;
-      res.status(status).send({ message: error.message || 'An error occurred while updating the transaction.', status });
+      // P0409: the database refused to change frozen retainer evidence (a conflict, not a server fault).
+      const status = error.statusCode || (error.code === 'P0409' ? 409 : 500);
+      res.send({ message: error.message || 'An error occurred while updating the transaction.', status });
    }
 });
 
@@ -136,9 +137,11 @@ transactionsRouter.route('/deleteTransaction/:accountID/:userID').delete(async (
       await sendUpdatedTableWith200Response(db, res, accountID, {warning,changed:{deletedTransactions:[transaction.transaction_id]}});
    } catch (error) {
       console.log(error);
+      // The frontend reads the outcome from the body of an HTTP 200 envelope; the body carries the error's real status.
+      const status = error.statusCode || (error.code === 'P0409' ? 409 : 500);
       res.send({
          message: error.message || 'An error occurred while deleting the transaction.',
-         status: 500
+         status
       });
    }
 });

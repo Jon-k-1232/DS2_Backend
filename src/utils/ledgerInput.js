@@ -33,6 +33,13 @@ function validateWriteOffDate(value) {
    if (value.slice(0, 10) > billingDateToday()) invalid("A write-off can't be dated after today.");
 }
 
+// A retainer refund/adjustment records something that already happened, so its
+// event_date follows the write-off rule: a real calendar day, never after today.
+function validateRetainerEventDate(value) {
+   if (!validLedgerDate(value)) invalid('A valid calendar date (YYYY-MM-DD) is required.');
+   if (value.slice(0, 10) > billingDateToday()) invalid("A retainer refund or adjustment can't be dated after today.");
+}
+
 function validateLedgerInput(data, kind, { update = false } = {}) {
    if (!data || typeof data !== 'object' || Array.isArray(data)) invalid(`${kind} must be an object.`);
    const label = { payment: 'Payment', writeoff: 'Write-off', retainer: 'Retainer' }[kind];
@@ -74,4 +81,4 @@ function validateLedgerInput(data, kind, { update = false } = {}) {
    return data;
 }
 
-module.exports = { validateLedgerInput, validLedgerDate, validateWriteOffDate };
+module.exports = { validateLedgerInput, validLedgerDate, validateWriteOffDate, validateRetainerEventDate };
