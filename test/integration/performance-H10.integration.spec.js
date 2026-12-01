@@ -2,7 +2,7 @@
 const { createAppDb, closeDbs } = require('./_app-db');
 const fs=require('fs'),knex=require('knex'),jwt=require('jsonwebtoken'),supertest=require('supertest'),{performance}=require('perf_hooks');
 const app=require('../../src/app'),ctx=require('../../src/endpoints/billingEntities/entity-context');
-const original=require('../helpers/h10-original'),{bytes,digest,withoutEffort}=require('../helpers/h10-equivalence');
+const original=require('../helpers/h10-original'),{bytes,digest}=require('../helpers/h10-equivalence');
 const base='src/endpoints/',evidence={budgets:{},equivalence:[]};
 describe('H10 account-scale budgets and original-reader equivalence',function(){
  this.timeout(180000);let db,appDb,old,token,entities,customers,cutoff;
@@ -57,7 +57,7 @@ describe('H10 account-scale budgets and original-reader equivalence',function(){
   const p=base+'analytics/analytics-service.js';
   for(const e of [null,...entities.map(e=>e.billing_entity_id)]){
    const options={...cutoff,year:2026,entityId:e || 'all'};
-   const actual=withoutEffort(await require('../../'+p)[method](appDb,1,options)),expected=await original(p)[method](db,1,options);
+   const actual=await require('../../'+p)[method](appDb,1,options),expected=await original(p)[method](db,1,options);
    expect(JSON.stringify(actual)).eq(JSON.stringify(expected));await equal(method+'/'+e,actual,expected);
   }
  });
@@ -79,7 +79,7 @@ describe('H10 account-scale budgets and original-reader equivalence',function(){
  it('createInvoicesChecks satisfies its 2500 ms API budget for every grid row, batched 500 per call',async()=>{
   const budget=2500,first=await get(gridPath);
   expect(first.status).eq(200);expect(first.body.status).eq(200);
-  const rows=first.body.outstandingBalanceList.activeOutstandingBalancesData.grid.map(r=>({customer_id:r.customer_id,billing_entity_id:r.billing_entity_id}));
+  const rows=first.body.outstandingBalanceList.activeOutstandingBalancesData.activeOutstandingBalances.map(r=>({customer_id:r.customer_id,billing_entity_id:r.billing_entity_id}));
   const billingDate=first.headers['x-billing-date'];
   expect(rows.length,'deferred grid rows').gt(0);
   const samples=[];let keys;for(let i=0;i<4;i++){

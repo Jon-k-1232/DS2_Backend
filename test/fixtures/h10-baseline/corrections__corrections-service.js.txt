@@ -1,4 +1,5 @@
 'use strict';
+const actorNames=require('../../utils/actorNames');
 const {randomUUID}=require('crypto');
 const {id,reason,text,record}=require('../../utils/ledgerAction');
 const {ruleError,ledgerNow}=require('../payments/ledger-helpers');
@@ -6,6 +7,7 @@ const ctx=require('../billingEntities/entity-context');
 const ledger=require('../payments/receipt-ledger'),v=require('../payments/receipt-values'),receipts=require('../payments/receipts-service');
 const invoices=require('../invoice/invoice-service'),locks=require('../invoice/sentInvoiceLocks');
 const {sha}=require('../billingEntities/entities-service');
+const {unresolvedReceiptIds}=require('../payments/receipt-exceptions');
 const base=ledger.base;
 const TABLES={memos:['credit_memos','memo_id'],refunds:['client_refunds','refund_id'],reversals:['credit_memo_reversals','reversal_id']};
 async function source(db,accountId,invoiceId){
@@ -30,14 +32,14 @@ async function usable(trx,p){
  if(p.voided)throw ruleError('This invoice is already void. Open its replacement.',409);
  if(await trx('invoice_exceptions').where({account_id:p.scope.accountId,invoice_id:p.parent.customer_invoice_id}).whereIn('state',['flagged','reversed']).first())throw ruleError('Resolve the existing bounced-check exception first.',409);
  const receiptIds=new Set((p.state.applications || []).filter(a=>p.obligations.some(o=>o.obligation_id===a.obligation_id)).map(a=>a.receipt_id || p.state.credits.find(c=>c.credit_id===a.credit_id)?.origin_receipt_id).filter(Boolean));
- for(const receiptId of receiptIds){const events=await trx('receipt_events').where({account_id:p.scope.accountId,receipt_id:receiptId});if(events.some(e=>e.kind==='exception_flagged') && !events.some(e=>e.kind.startsWith('resolved_')))throw ruleError('Resolve the receipt bounced-check exception before correcting this invoice.',409);}
+ if((await unresolvedReceiptIds(trx,p.scope.accountId,receiptIds)).size)throw ruleError('Resolve the receipt bounced-check exception before correcting this invoice.',409);
  if(!p.state.derived)throw ruleError('Derive and reconcile the original obligations before correcting this legacy invoice.',409);
 }
 async function context(db,args){
  const {parent,scope}=await source(db,args.accountId,args.invoiceId);
  return ctx.run(scope.entityId,()=>db.transaction(async trx=>{await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const p=await position(trx,scope,parent);
-  return {invoice:parent,entityId:scope.entityId,customerId:scope.customerId,originalNetCharges:v.dollars(p.originalCents),remainingCreditMemoAmount:v.dollars(Math.max(0,p.remainingCents)),openAmount:v.dollars(p.openCents),void:p.voided,rebill:p.link,memos:p.memos,ledgerFingerprint:p.state.ledgerFingerprint,finalized:!parent.parent_invoice_id && !!await locks.lockNumber(trx,args.accountId,'customer_invoices',parent.customer_invoice_id),lines:p.issue?.payload?.correctionLines || p.issue?.payload?.transactions?.allTransactionRecords || []};
+  return {invoice:parent,entityId:scope.entityId,customerId:scope.customerId,originalNetCharges:v.dollars(p.originalCents),remainingCreditMemoAmount:v.dollars(Math.max(0,p.remainingCents)),openAmount:v.dollars(p.openCents),void:p.voided,rebill:p.link,memos:await actorNames(trx,args.accountId,p.memos),ledgerFingerprint:p.state.ledgerFingerprint,finalized:!parent.parent_invoice_id && !!await locks.lockNumber(trx,args.accountId,'customer_invoices',parent.customer_invoice_id),lines:p.issue?.payload?.correctionLines || p.issue?.payload?.transactions?.allTransactionRecords || []};
  }));
 }
 async function document(trx,scope,{title,number,amount,date,why,details=[]}){
@@ -52,6 +54,7 @@ async function nextId(trx,table,column){return Number((await trx.raw('SELECT nex
 // Change the current carrier without pretending a correction is cash or a write-off.
 async function post(trx,scope,amount,actorId,why,kind,sourceId,date,targetId){
  if(!amount)return null;
+ require('../../utils/integrityHook').noteFinancialWrite(trx,scope.accountId,scope.customerId); // domino guard: queued only after commit
  const core=require('../payments/payment-logic'),targets=await core.getCurrentChainTargets(trx,scope.accountId,scope.customerId);
  const target=targets.find(t=>t.parent.customer_invoice_id===targetId) || targets[0];
  if(!target)throw ruleError('No current statement carries this correction.',409);
@@ -131,7 +134,7 @@ async function refund(db,args){
  return receipts.write(db,args,`credit_refund/${credit.credit_id}`,scope,async trx=>{
   const state=await ledger.read(trx,scope);receipts.fingerprint(body,state);const lot=state.credits.find(c=>c.credit_id===credit.credit_id);
   if(!lot || amount>lot.availableCents)throw ruleError('Refund exceeds available client credit.',409);
-  if(lot.origin_receipt_id){const events=await trx('receipt_events').where({account_id:accountId,receipt_id:lot.origin_receipt_id});if(events.some(e=>e.kind==='exception_flagged') && !events.some(e=>e.kind.startsWith('resolved_')))throw ruleError('Resolve the bounced-check exception before returning its credit.',409);}
+  if(lot.receiptBlocked)throw ruleError('Resolve the bounced-check exception before returning its credit.',409);
   if(date<v.day(lot.effective_date))throw ruleError('Refund cannot precede the source credit.',400);
   const rid=await nextId(trx,'client_refunds','refund_id');
   const artifact=await document(trx,scope,{title:'Money returned to client',number:`RF-${rid}`,amount:amount/100,date,why,details:[`Credit #${lot.credit_id}; ${method}; ${reference || ''}`,`Available credit after refund: ${v.dollars(lot.availableCents-amount)}`]});
@@ -143,11 +146,11 @@ async function refund(db,args){
 }
 async function list(db,args,kind){
  const [table]=TABLES[kind],q=args.query || {},page=id(q.page || 1),limit=Math.min(id(q.limit || 50),200);
- return db.transaction(async trx=>{await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');const query=trx(`${table} as r`).join('customers as c','c.customer_id','r.customer_id').join('billing_entities as b','b.billing_entity_id','r.billing_entity_id').where('r.account_id',args.accountId);if(q.customerId)query.where('r.customer_id',id(q.customerId));if(q.entityId && q.entityId!=='all')query.where('r.billing_entity_id',id(q.entityId));const n=await query.clone().count({n:'*'}).first();if(kind==='memos')query.select(trx.raw('(SELECT reversal_id FROM credit_memo_reversals x WHERE x.memo_id=r.memo_id) AS reversal_id'));return {records:await query.select('r.*','c.display_name','b.name as billing_entity_name').orderBy('r.created_at','desc').limit(limit).offset((page-1)*limit),totalCount:Number(n.n),page,limit};});
+ return db.transaction(async trx=>{await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');const query=trx(`${table} as r`).join('customers as c','c.customer_id','r.customer_id').join('billing_entities as b','b.billing_entity_id','r.billing_entity_id').where('r.account_id',args.accountId);if(q.customerId)query.where('r.customer_id',id(q.customerId));if(q.entityId && q.entityId!=='all')query.where('r.billing_entity_id',id(q.entityId));const n=await query.clone().count({n:'*'}).first();if(kind==='memos')query.select(trx.raw('(SELECT reversal_id FROM credit_memo_reversals x WHERE x.memo_id=r.memo_id) AS reversal_id'));return {records:await actorNames(trx,args.accountId,await query.select('r.*','c.display_name','b.name as billing_entity_name').orderBy('r.created_at','desc').limit(limit).offset((page-1)*limit)),totalCount:Number(n.n),page,limit};});
 }
 async function detail(db,args,kind){
  const [table,key]=TABLES[kind],record=await db(table).where({account_id:args.accountId,[key]:id(args.recordId)}).first();if(!record)throw ruleError('Correction record not found.',404);
- return {record,...(kind==='memos'?{lines:await db('credit_memo_lines').where({account_id:args.accountId,memo_id:record.memo_id}),reversals:await db('credit_memo_reversals').where({account_id:args.accountId,memo_id:record.memo_id})}:{})};
+ return {record:(await actorNames(db,args.accountId,[record]))[0],...(kind==='memos'?{lines:await db('credit_memo_lines').where({account_id:args.accountId,memo_id:record.memo_id}),reversals:await actorNames(db,args.accountId,await db('credit_memo_reversals').where({account_id:args.accountId,memo_id:record.memo_id}))}:{})};
 }
 async function artifact(db,args,kind){
  let record;

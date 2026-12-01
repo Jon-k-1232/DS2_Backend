@@ -1,23 +1,23 @@
 {
   "src/endpoints/invoice/createInvoice/createInvoiceQueries.js": {
     "fixture": "test/fixtures/h10-baseline/invoice__createInvoice__createInvoiceQueries.js.txt",
-    "sha256": "2882ffd47d4171378f62bf524a7b91a811ac4abb6b54451771d153aa17ca0f54"
+    "sha256": "31893d0e3ff5dccb2f7cfcadee6fad49e14a08aa370185885ee7c98112dfc4f5"
   },
   "src/endpoints/invoice/invoice-service.js": {
     "fixture": "test/fixtures/h10-baseline/invoice__invoice-service.js.txt",
-    "sha256": "9c5ec9eaec4366d61ea34f2813573076b815e52a534467acab48f666372d0ef1"
+    "sha256": "7b7f1c43c2216535358a53cba39a38954431cd65690a27943afd57f9a3c0186b"
   },
   "src/endpoints/invoice/invoiceEligibility/invoiceEligibility.js": {
     "fixture": "test/fixtures/h10-baseline/invoice__invoiceEligibility__invoiceEligibility.js.txt",
-    "sha256": "86e32f0ef5860c99fe22132b344d31cc74a99ef1d2208493ab0deb4e444270be"
+    "sha256": "d54c45fb3bebe9ed2aa6b312eb8175cfd33294fa0307d0c00a274d55bea31570"
   },
   "src/endpoints/payments/receipt-ledger.js": {
     "fixture": "test/fixtures/h10-baseline/payments__receipt-ledger.js.txt",
-    "sha256": "d1d6016c1889fc55b92fcac6a366ca98ac3041e4930e627a60b1614177b76ab5"
+    "sha256": "fdb1b0fa2f864cce4dc2c83725bfebaaed90f2560a970916000f855024baf592"
   },
   "src/endpoints/payments/legacy-obligations.js": {
     "fixture": "test/fixtures/h10-baseline/payments__legacy-obligations.js.txt",
-    "sha256": "3c9554eda493f3c6a5a6b4333a1af188e971fee39c6476499eb9727e982f2bc2"
+    "sha256": "106260f7a25752231769f2d4fe2d4eda88b25024b232c3885f8ffd95614d0980"
   },
   "src/endpoints/accountsReceivable/obligation-aging.js": {
     "fixture": "test/fixtures/h10-baseline/accountsReceivable__obligation-aging.js.txt",
@@ -37,10 +37,10 @@
   },
   "src/endpoints/accountAudit/account-audit-service.js": {
     "fixture": "test/fixtures/h10-baseline/accountAudit__account-audit-service.js.txt",
-    "sha256": "5e49a053294666da98029671279cb49bf5ba5f81e420b426127e27974369d4ec"
+    "sha256": "c9badbb2c8b3057eb6dc0e3040c25285adec9b9f8bcee099f9482b5d01f0db9d"
   },
   "src/endpoints/corrections/corrections-service.js": {
     "fixture": "test/fixtures/h10-baseline/corrections__corrections-service.js.txt",
-    "sha256": "05fc2ce7bf635ec1b06b7d239d57886b6627dffc76f1f8c4b3eec5872fb29d50"
+    "sha256": "89e808062ef2882a4e16127e04090130a78919ace863f5df67a9fc029e8fa0a8"
   }
 }

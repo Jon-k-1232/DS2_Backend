@@ -19,8 +19,41 @@ const applyLastBillGate = (query, createdAtColumn, marker) => {
       }
       return query.andWhere(createdAtColumn, '>', marker.created_at);
    }
+   // A marker row without a creation time (Postgres sorts it first among same-day
+   // statements) uses the legacy statement-date gate, exactly as Account audit does
+   // (makeStatementGate); never bind the marker object itself as a timestamp.
+   if (typeof marker === 'object' && !(marker instanceof Date)) {
+      return marker.invoice_date ? query.andWhere(createdAtColumn, '>=', marker.invoice_date) : query;
+   }
    return query.andWhere(createdAtColumn, '>=', marker);
 };
+// Whether applyLastBillGate restricts anything for this marker.
+const hasLastBillGate = marker =>
+   Boolean(marker) && !(typeof marker === 'object' && !(marker instanceof Date) && !marker.created_at && !marker.invoice_date);
+
+// An older parent's balance rolled into the next bill, even if its children were
+// written later. Keep every parent on the last bill date and those without a gate.
+const rolledIntoLastBill = (parent, lastBillDate) =>
+   lastBillDate && new Date(parent.invoice_date) < new Date(lastBillDate);
+
+/**
+ * Match every literal draw marker in the batch's notes. Compare as text so a
+ * padded or oversized number in a free-form note cannot alias an ID or throw.
+ * Keep every matching charge: one outside the period vetoes the payment even
+ * when another charge in the same note qualifies.
+ */
+const unbilledLinkedCharges = (db, accountID, customerIDs) => db('customer_payments as draw_payment')
+   .where('draw_payment.account_id', accountID)
+   .modify(q => { if (customerIDs.length) q.whereIn('draw_payment.customer_id', customerIDs); })
+   .whereRaw("strpos(draw_payment.note, '[retainer_draw:') > 0")
+   .joinRaw("CROSS JOIN LATERAL regexp_matches(draw_payment.note, ?, 'g') AS draw(marker)", [String.raw`\[retainer_draw:(-?[0-9]+)\]`])
+   .join('customer_transactions as linked_charge', function () {
+      this.on('linked_charge.account_id', 'draw_payment.account_id')
+         .on('linked_charge.customer_id', 'draw_payment.customer_id')
+         .on(db.raw('linked_charge.retainer_id::text = draw.marker[1]'));
+   })
+   .whereNull('linked_charge.customer_invoice_id')
+   .whereNotNull('linked_charge.retainer_id');
 
 const toISODateString = value => {
    if (value instanceof Date && !Number.isNaN(value.getTime())) {
@@ -212,9 +245,9 @@ const invoiceService = {
     * not be pulled onto the next one (write-offs were being credited twice).
     * Returns { [customer_id]: { customer_invoice_id, invoice_number, invoice_date, created_at } }.
     */
-   async getLastInvoiceMarkersByCustomerID(db, accountID, customerIDs) {
+   async getLastInvoiceMarkersByCustomerID(db, accountID, customerIDs, beforeIssue) {
       if (!customerIDs || !customerIDs.length) return {};
-      const rows = await db
+      const query = db
          .select(db.raw('DISTINCT ON (customer_id) customer_id, customer_invoice_id, invoice_number, invoice_date, created_at'))
          .from('customer_invoices')
          .where('account_id', accountID)
@@ -224,6 +257,11 @@ const invoiceService = {
          })
          .orderByRaw('customer_id, invoice_date DESC, created_at DESC, customer_invoice_id DESC');
 
+      // Replay the marker that was available before this parent was inserted.
+      // A same-day earlier parent with NULL created_at sorts first in Postgres.
+      if (beforeIssue) query.where('billing_entity_id', beforeIssue.billing_entity_id)
+         .where('customer_invoice_id', '<', beforeIssue.invoice_id);
+      const rows = await query;
       return rows.reduce((result, row) => ({ ...result, [row.customer_id]: row }), {});
    },
 
@@ -268,7 +306,7 @@ const invoiceService = {
    // Non-billable transactions are still ignored downstream by
    // groupAndTotalTransactions (filters on is_transaction_billable), so this
    // change cannot cause non-billable work to start charging.
-   async getTransactionsByCustomerID(db, accountID, customerIDs, lastBillDateLookup, { billingDate = billingDateToday() } = {}) {
+   async getTransactionsByCustomerID(db, accountID, customerIDs, lastBillDateLookup, options = {}) {
       // IMPORTANT column ordering: customer_transactions.* must come LAST so
       // its customer_id wins the duplicate-column race against customer_jobs.*.
       // Without this, a transaction linked to a job that belongs to a DIFFERENT
@@ -283,11 +321,23 @@ const invoiceService = {
          .leftJoin('recurring_charge_occurrences as occurrence', 'occurrence.transaction_id', 'customer_transactions.transaction_id')
          .where(q => q.whereNull('occurrence.occurrence_id').orWhereNot('occurrence.state', 'skipped'))
          .where(q => q.where(function(){this.whereNotNull('customer_jobs.customer_job_id').whereNotNull('customer_job_types.job_type_id');}).orWhereNotNull('occurrence.occurrence_id'))
-         .select('customer_jobs.*', 'customer_job_types.*', 'customer_transactions.*', 'occurrence.occurrence_id as recurring_occurrence_id')
+         .select(options.gridOnly ? [
+            'customer_job_types.job_description', 'customer_transactions.customer_id', 'customer_transactions.customer_job_id',
+            'customer_transactions.detailed_work_description', 'customer_transactions.is_transaction_billable',
+            'customer_transactions.total_transaction', 'customer_transactions.retainer_id'
+         ] : ['customer_jobs.*', 'customer_job_types.*', 'customer_transactions.*'])
+         .select('occurrence.occurrence_id as recurring_occurrence_id')
          .where('customer_transactions.account_id', accountID)
          .whereIn('customer_transactions.customer_id', customerIDs)
          .whereNull('customer_transactions.customer_invoice_id')
-         .where('customer_transactions.transaction_date', '<=', billingDate);
+         .modify(require('./workPeriod').restrictWork, db, 'customer_transactions', {
+            workThroughDate: options.billingDate || billingDateToday(), ...options
+         })
+         .modify(query => {
+            if (options.freezeHashes) query.select(db.raw(
+               'md5(to_jsonb(customer_transactions)::text) as work_hash, md5(to_jsonb(occurrence)::text) as occurrence_hash'
+            ));
+         });
 
       return data.reduce((result, transaction) => {
          const { customer_id } = transaction;
@@ -297,14 +347,27 @@ const invoiceService = {
       }, {});
    },
 
-   async getPaymentsByCustomerID(db, accountID, customerIDs, lastBillDateLookup) {
+   // An auto 'Retainer' payment follows its still-unbilled entry: it bills on
+   // the statement that bills the entry (same work-period gate as
+   // getTransactionsByCustomerID), never earlier. A future-dated funded entry's
+   // payment is held back, and is picked up later even though it was created
+   // before that later statement's marker. Every other payment keeps the
+   // created_at statement gate.
+   async getPaymentsByCustomerID(db, accountID, customerIDs, lastBillDateLookup, options = {}) {
+      const { restrictWork } = require('./workPeriod');
+      const work = { workThroughDate: options.billingDate || billingDateToday(), ...options };
+      const chargeInPeriod = query => restrictWork(query, db, 'linked_charge', work);
+      const linkedPaymentIDs = () => db('linked_charges as linked_charge').select('payment_id');
       const data = await db('customer_payments')
+         .with('linked_charges', unbilledLinkedCharges(db, accountID, customerIDs)
+            .select('draw_payment.payment_id', 'linked_charge.transaction_id', 'linked_charge.transaction_date'))
          // switched to left join to include payments that are not attached to an invoice through a transaction. was just a 'join'.
          .leftJoin('customer_invoices', 'customer_invoices.customer_invoice_id', '=', 'customer_payments.customer_invoice_id')
          .select('customer_payments.*', db.raw('customer_invoices.invoice_number'))
          .where({
             'customer_payments.account_id': accountID
          })
+         .modify(q => { if (customerIDs.length) q.whereIn('customer_payments.customer_id', customerIDs); })
          .andWhere(builder => {
             customerIDs.forEach(id => {
                // Statement gate — see applyLastBillGate: rows already reflected on
@@ -314,7 +377,13 @@ const invoiceService = {
                   applyLastBillGate(subQuery, 'customer_payments.created_at', lastBillDateLookup[id]);
                });
             });
-         });
+            if (customerIDs.some(id => hasLastBillGate(lastBillDateLookup[id]))) {
+               builder.orWhere(deferred => deferred.whereNull('customer_payments.customer_invoice_id')
+                  .whereIn('customer_payments.payment_id', linkedPaymentIDs().where(chargeInPeriod)));
+            }
+         })
+         .whereNotExists(linkedPaymentIDs()
+            .whereColumn('linked_charge.payment_id', 'customer_payments.payment_id').whereNot(chargeInPeriod));
 
       return data.reduce((result, payment) => {
          const { customer_id } = payment;
@@ -397,7 +466,7 @@ const invoiceService = {
     * Include parent invoices along with all their children where at least one of the children still has a remaining balance.
     * Include parent invoices along with all their children where a payment has been made after the last invoice date, regardless of the remaining balance.
     */
-   async getOutstandingInvoices(db, accountID, customerIDs, lastBillDateLookup) {
+   async getOutstandingInvoices(db, accountID, customerIDs, lastBillDateLookup, { gridOnly = false } = {}) {
       const outstandingInvoices = {};
 
       // Fetch all parent invoices
@@ -413,7 +482,10 @@ const invoiceService = {
       // one query per parent — N+1 across each billed customer's full history
       // on every Create Invoice run. Ordering carries the row id as a tie-break
       // so equal timestamps can never make an older snapshot look newest.
-      const parentIDs = parentInvoices.map(parent => parent.customer_invoice_id);
+      const parentsForChildren = gridOnly
+         ? parentInvoices.filter(parent => !rolledIntoLastBill(parent, lastBillDateLookup[parent.customer_id]))
+         : parentInvoices;
+      const parentIDs = parentsForChildren.map(parent => parent.customer_invoice_id);
       const allChildren = parentIDs.length
          ? await db.select('*').from('customer_invoices').whereIn('parent_invoice_id', parentIDs).orderBy([{ column: 'created_at', order: 'desc' }, { column: 'customer_invoice_id', order: 'desc' }])
          : [];
@@ -429,19 +501,7 @@ const invoiceService = {
 
          if (!outstandingInvoices[parentInvoice.customer_id]) outstandingInvoices[parentInvoice.customer_id] = [];
 
-         // ROLLING-BALANCE DATE GATE.  When a new monthly invoice is created its
-         // beginning_balance absorbs the prior outstanding amount, but the older
-         // parent's remaining_balance_on_invoice is never zeroed.  If we keep
-         // counting that older parent (or its child snapshots) as outstanding we
-         // double-count the same dollars.  lastBillDate is the date of the most
-         // recent parent invoice for this customer — any parent older than that
-         // has already been rolled forward and must be skipped here, regardless
-         // of whether it has child snapshots from later partial-payment events.
-         if (lastBillDate) {
-            const billDate = new Date(lastBillDate);
-            const invoiceDate = new Date(parentInvoice.invoice_date);
-            if (invoiceDate < billDate) return;
-         }
+         if (rolledIntoLastBill(parentInvoice, lastBillDate)) return;
 
          // Include parent invoices that do not have children and have a remaining balance
          if (Number(parentInvoice.remaining_balance_on_invoice) !== 0 && !children.length) {
@@ -604,13 +664,16 @@ const invoiceService = {
     * snapshot as the pricing reads (billingSnapshot.readBillingSnapshot) and
     * compare under the finalize lock (dataInsertionOrchestrator).
     */
-   async getLedgerFingerprint(db, accountID, customerIDs) {
+   async getLedgerFingerprint(db, accountID, customerIDs, options = {}) {
       if (!customerIDs.length) return {};
       const ids = customerIDs.map(Number);
       const q = async (table, idColumn, extraWhere) => {
+         const rowData = table === 'customer_transactions' && options.workThroughDate
+            ? "to_jsonb(ledger)::text || COALESCE((SELECT to_jsonb(o)::text FROM recurring_charge_occurrences o WHERE o.transaction_id=ledger.transaction_id), '')"
+            : 'to_jsonb(ledger)::text';
          const query = db({ ledger: table })
             .select('ledger.customer_id')
-            .select(db.raw("count(*)::text || ':' || md5(string_agg(to_jsonb(ledger)::text, '|' ORDER BY ??)) AS fp", [`ledger.${idColumn}`]))
+            .select(db.raw(`count(*)::text || ':' || md5(string_agg(${rowData}, '|' ORDER BY ??)) AS fp`, [`ledger.${idColumn}`]))
             .where('ledger.account_id', accountID)
             .whereIn('ledger.customer_id', ids)
             .groupBy('ledger.customer_id');
@@ -622,7 +685,10 @@ const invoiceService = {
          q('customer_payments', 'payment_id'),
          q('customer_writeoffs', 'writeoff_id'),
          q('customer_invoices', 'customer_invoice_id'),
-         q('customer_transactions', 'transaction_id', query => query.whereNull('ledger.customer_invoice_id')),
+         q('customer_transactions', 'transaction_id', query => {
+            query.whereNull('ledger.customer_invoice_id');
+            if (options.workThroughDate) require('./workPeriod').restrictWork(query, db, 'ledger', options);
+         }),
          q('customer_retainers_and_prepayments', 'retainer_id'),
          q('retainer_events', 'event_id'),
          q('payment_receipts', 'receipt_id'),
@@ -662,4 +728,6 @@ const invoiceService = {
    }
 };
 
+invoiceService.applyLastBillGate = applyLastBillGate;
+invoiceService.unbilledLinkedCharges = unbilledLinkedCharges;
 module.exports = invoiceService;

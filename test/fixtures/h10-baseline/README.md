@@ -8,28 +8,16 @@ future refactors (performance work, restructuring) against silently changing wha
 
 ## Re-baseline of 2026-12-01
 
-Four copies were re-baselined on 2026-12-01 from production backend commit `e687273`:
+All 11 copies listed in `manifest.json` were re-baselined on 2026-12-01 from production backend commit `e687273`.
+Each is a byte copy of the file as it is at that commit (verified identical), and `manifest.json` holds the new sha256
+values, so the copies record production behavior as of 2026-12-01.
 
-- `accountsReceivable__accounts-receivable-service.js.txt`
-- `accountsReceivable__obligation-aging.js.txt`
-- `analytics__analytics-service.js.txt`
-- `analytics__reporting-model.js.txt`
-
-Each is a byte copy of the current `src/` file, and `manifest.json` holds the new sha256 values. These four `src/` files
-are identical to `e687273` (checked with `git diff`), so the copies record production behavior as of 2026-12-01.
-
-Why: intentional, reviewed changes since September made the September copies stale. They are true aging,
-"billed means issued" in analytics, and the historical AR fixes. The old copies no longer described production, so
-comparing against them failed for the right reasons and could not guard anything.
-
-## Copies that were NOT refreshed
-
-- `payments__receipt-ledger.js.txt`: `scenario-H10-equivalence` strips `receiptBlocked` from the current output only,
-  so the September copy is still the right comparison. Refreshing it would remove the difference that test accounts for.
-- `invoice__invoice-service.js.txt` and `invoice__createInvoice__createInvoiceQueries.js.txt`,
-  `invoice__invoiceEligibility__invoiceEligibility.js.txt`, `accountAudit__account-audit-service.js.txt`,
-  `corrections__corrections-service.js.txt` and `payments__legacy-obligations.js.txt`: the invoice, account-audit,
-  corrections and legacy-obligations copies still match their tests, so there was no reason to move them.
+Why: intentional, reviewed changes since September (true aging, "billed means issued" in analytics, the historical AR
+fixes, the `receiptBlocked` credit-lot flag, the additive Time Allocation `effort` block) made the September copies
+stale. Refreshing only some of them mixed old and new frozen modules and broke comparisons, so all 11 move together.
+The equivalence specs now compare the full output of the frozen and current readers with no one-sided stripping.
+The only remaining normalizations are `canonical` (ordering of unordered SQL rowsets) and dropping `ledgerFingerprint`
+from the frozen `receipt-ledger.read()` result, because `receipt-balances.readMany` never returns that field.
 
 ## Procedure for a future re-baseline
 
@@ -40,5 +28,5 @@ reason to re-baseline.
    intended and reviewed.
 2. Copy the current `src/` file over the fixture, byte for byte (same file name pattern: path with `/` as `__`, plus `.txt`).
 3. Compute its sha256 and update the entry in `manifest.json`.
-4. Record the source commit and date here (a new section like the one above), and list which copies were and were not refreshed, with reasons.
+4. Record the source commit and date here (a new section like the one above), and list which copies were refreshed (ideally all of them, together, so frozen modules never mix generations).
 5. Run the H10 specs and confirm they pass.

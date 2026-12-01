@@ -50,6 +50,8 @@ const accountAuditService = {
    getTransactions(db, accountId, customerId) {
       return db('customer_transactions')
          .select('customer_transactions.*', db.raw('(SELECT occurrence_id FROM public.recurring_charge_occurrences o WHERE o.transaction_id=customer_transactions.transaction_id) AS recurring_occurrence_id'))
+         // The calendar date as stored: node-postgres turns a date into local midnight, which toISOString shifts a day in positive-offset zones.
+         .select(db.raw('customer_transactions.transaction_date::text AS transaction_day'))
          .where({ account_id: accountId, customer_id: customerId })
          .orderBy([{ column: 'transaction_date', order: 'asc' }, { column: 'transaction_id', order: 'asc' }]);
    },

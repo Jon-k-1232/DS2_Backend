@@ -1,6 +1,6 @@
 'use strict';
 const {PathScenario,expect,ok}=require('./_path-matrix'),{today}=require('./_scenario'),{randomUUID}=require('crypto'),{performance}=require('perf_hooks');
-const ctx=require('../../src/endpoints/billingEntities/entity-context'),original=require('../helpers/h10-original'),{bytes,withoutEffort}=require('../helpers/h10-equivalence'),{deferSeedPlan}=require('../helpers/recurring-seed');
+const ctx=require('../../src/endpoints/billingEntities/entity-context'),original=require('../helpers/h10-original'),{bytes}=require('../helpers/h10-equivalence'),{deferSeedPlan}=require('../helpers/recurring-seed');
 // The seeded monthly plan (bill_on_date 1) is due today when the run day is the 1st, and the bulk prepare below
 // would generate it as a ninth fee. deferSeedPlan starts its automation next month; the eight plans created
 // in the test are due today by construction (start = end = today, billDay = today's day).
@@ -10,10 +10,6 @@ describe('H10 unchanged balances through synthetic ledger writes',function(){
  const open=entity=>req('get',`/payments/open-obligations?customerId=${c.id}&entityId=${entity}`).then(ok);
  before(async()=>{s=await new PathScenario().boot();await deferSeedPlan(s.db,today());a=(await s.db('billing_entities').where({account_id:1,is_default:true}).first()).billing_entity_id;b=ok(await req('post','/billing-entities',{name:'H10 Advisory',legal_name:'H10 Advisory',invoice_prefix:'HTEN',reason:'Synthetic isolation oracle'})).entity.billing_entity_id;c=await s.customer('H10 batch equivalence');j=await s.job(c);});
  after(async()=>{require('fs').writeFileSync('docs/decisions/evidence/run-H10/recurring-prepare.json',JSON.stringify(timings,null,2));if(s)await s.close();});
- // The frozen original readers predate the receiptBlocked flag added to credit lots on
- // 2026-11-27 (bounced-check credit is held back). Compare everything else byte for byte,
- // and require the flag to be false here: nothing in this scenario is flagged.
- const unflagged=o=>{const seen=[];const out=JSON.parse(JSON.stringify(o,(k,v)=>{if(k==='receiptBlocked'){seen.push(v);return undefined;}return v;}));expect(seen.every(v=>v===false)).eq(true);return out;};
  async function compare(expected){
   const cutoff={asOf:today(),recordedThrough:new Date().toISOString()},customers=await s.db('customers').where({account_id:1}),ids=customers.map(c=>c.customer_id);
   const selection=Object.fromEntries(ids.map(customer_id=>[customer_id,{customer_id,showWriteOffs:false}]));
@@ -21,11 +17,11 @@ describe('H10 unchanged balances through synthetic ledger writes',function(){
   for(const [entity,B,N,H] of expected)await ctx.run(entity,async()=>{
    const p='src/endpoints/invoice/createInvoice/createInvoiceQueries.js';
    const actual=await require('../../'+p).fetchInitialQueryItems(s.db,selection,1,{billingDate:today()}),prior=await original(p).fetchInitialQueryItems(s.db,selection,1,{billingDate:today()});
-   expect(bytes(unflagged(actual))).eq(bytes(prior));
+   expect(bytes(actual)).eq(bytes(prior));
    const invoices=require('../../src/endpoints/invoice/createInvoice/invoiceCalculations/calculateInvoices').calculateInvoices(Object.values(selection),actual),inv=invoices.find(r=>r.customer_id===c.id);
    expect(inv.invoiceTotal).eq(N);expect(inv.outstandingInvoices.outstandingInvoiceTotal).eq(B);expect(inv.heldCreditAvailable).eq(H);
    const states=await require('../../src/endpoints/payments/receipt-balances').readMany(s.db,{accountId:1,entityId:entity,customerIds:ids},cutoff);
-   for(const customerId of ids){const {ledgerFingerprint,...oldState}=await original('src/endpoints/payments/receipt-ledger.js').read(s.db,{accountId:1,entityId:entity,customerId},cutoff);expect(bytes(unflagged(states[customerId]))).eq(bytes(oldState));}
+   for(const customerId of ids){const {ledgerFingerprint,...oldState}=await original('src/endpoints/payments/receipt-ledger.js').read(s.db,{accountId:1,entityId:entity,customerId},cutoff);expect(bytes(states[customerId])).eq(bytes(oldState));}
    const aging=await require('../../src/endpoints/accountsReceivable/accounts-receivable-service').getAging(s.db,1,{...cutoff,limit:10000});
    expect(aging.rows.find(r=>r.customer_id===c.id)?.total_outstanding || 0).eq(B);
   });
@@ -48,8 +44,8 @@ describe('H10 unchanged balances through synthetic ledger writes',function(){
   const options={year:Number(today().slice(0,4)),asOf:today(),recordedThrough:new Date().toISOString(),entityId:'all'},prepared=await model.load(s.db,1,options);
   for(const name of ['getBillingPerformance','getClientRates','getTimeAllocation','getWipAging','getJobBudgets','getTaxSeasonCapacity']){
    const expected=await original(p)[name](s.db,1,options);
-   expect(JSON.stringify(withoutEffort(await service[name](s.db,1,options)))).eq(JSON.stringify(expected));
-   expect(JSON.stringify(withoutEffort(await service[name](s.db,1,options,prepared)))).eq(JSON.stringify(expected));
+   expect(JSON.stringify(await service[name](s.db,1,options))).eq(JSON.stringify(expected));
+   expect(JSON.stringify(await service[name](s.db,1,options,prepared))).eq(JSON.stringify(expected));
   }
  });
  it('eight recurring plans prepare once and unchanged plans require no new ledger writes',async()=>{
