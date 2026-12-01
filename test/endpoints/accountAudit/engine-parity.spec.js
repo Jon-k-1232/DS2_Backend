@@ -117,9 +117,11 @@ describe('audit ↔ engine: created_at compared at microsecond precision (findin
          const { db, captured } = captureEngineQueries([]);
          await invoiceService[fn](db, 1, [CID], { [CID]: marker });
          const [{ sql, bindings }] = captured;
-         expect(sql, fn).to.match(/"created_at" > \(SELECT ci_marker\.created_at FROM customer_invoices ci_marker WHERE ci_marker\.customer_invoice_id = \?\)/);
-         const markerBinding = sql.slice(0, sql.indexOf('ci_marker.customer_invoice_id = ?')).split('?').length - 1;
-         expect(bindings[markerBinding], fn).to.equal(500);
+         expect(sql, fn).to.match(/customer_(payments|writeoffs)\.created_at > gate\.after_ts/);
+         expect(sql, fn).to.include("WHEN 'after_invoice' THEN gate_invoice.created_at");
+         expect(sql, fn).to.include('LEFT JOIN customer_invoices AS gate_invoice ON gate_invoice.customer_invoice_id = g.marker_invoice_id');
+         const markerBinding = sql.slice(0, sql.indexOf('?::int, ?::text, ?::int, ?::timestamp')).split('?').length - 1;
+         expect(bindings.slice(markerBinding, markerBinding + 4), fn).to.deep.equal([CID, 'after_invoice', 500, null]);
          expect(bindings.some(b => b instanceof Date), fn).to.equal(false);
       }
    });

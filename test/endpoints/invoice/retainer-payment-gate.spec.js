@@ -52,12 +52,13 @@ describe('getPaymentsByCustomerID — the auto retainer payment follows its unbi
    it('holds back a payment whose unbilled entry is dated after the billing day (same gate as the entry)', async () => {
       const { sql, bindings } = await paymentsSql({ [CID]: marker }, { billingDate: '2026-12-01' });
       expect(sql).to.include(`${veto} ("linked_charge"."transaction_date" <= ?))`);
-      expect(bindings.slice(-3)).to.deep.equal([500, '2026-12-01', '2026-12-01']);
+      expect(bindings.slice(-2)).to.deep.equal(['2026-12-01', '2026-12-01']);
+      expect(bindings).to.include(500);
    });
 
    it('picks up an unstamped payment of an entry now inside the period, even if created before the newest statement', async () => {
       const { sql } = await paymentsSql({ [CID]: marker }, { billingDate: '2026-12-31' });
-      expect(sql).to.include('ci_marker.customer_invoice_id = ?)) or ("customer_payments"."customer_invoice_id" is null and "customer_payments"."payment_id" in ('
+      expect(sql).to.include(') or ("customer_payments"."customer_invoice_id" is null and "customer_payments"."payment_id" in ('
          + linkedIDs + ' where ("linked_charge"."transaction_date" <= ?)))');
    });
 
@@ -75,7 +76,7 @@ describe('getPaymentsByCustomerID — the auto retainer payment follows its unbi
 
    it('a never-billed customer keeps every payment except one whose entry is outside the period', async () => {
       const { sql, bindings } = await paymentsSql({}, { billingDate: '2026-12-01' });
-      expect(sql).to.not.include('ci_marker');
+      expect(bindings).to.include('none');
       expect(sql).to.not.include('or ("customer_payments"."customer_invoice_id" is null');
       expect(sql).to.include(veto);
       expect(bindings.slice(-1)).to.deep.equal(['2026-12-01']);
@@ -88,6 +89,10 @@ describe('getPaymentsByCustomerID — the auto retainer payment follows its unbi
       expect(sql.match(/regexp_matches\(/g)).to.have.length(1);
       expect(sql.match(/"customer_transactions" as "linked_charge"/g)).to.have.length(1);
       expect(sql.match(/"customer_payments"\."payment_id" in \(/g)).to.have.length(1);
+      // The 310 per-client gates are one VALUES relation joined once, not 310 OR-branches.
+      expect(sql.match(/\?::int, \?::text, \?::int, \?::timestamp/g)).to.have.length(310);
+      expect(sql.match(/customer_invoices AS gate_invoice/g)).to.have.length(1);
+      expect(sql).to.not.include('ci_marker');
       expect(sql).to.include('"linked_charge"."account_id" = "draw_payment"."account_id" and "linked_charge"."customer_id" = "draw_payment"."customer_id"');
       expect(sql).to.include('"draw_payment"."account_id" = ? and "draw_payment"."customer_id" in (');
       expect(sql).to.include('"linked_charge"."customer_invoice_id" is null and "linked_charge"."retainer_id" is not null');

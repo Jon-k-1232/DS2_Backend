@@ -1,4 +1,5 @@
 const { billingDateToday } = require('./billingDate');
+const { lastBillGate } = require('./lastBillGates');
 /**
  * Restrict a payments / write-offs sub-query to rows NOT yet reflected on the
  * customer's newest statement.
@@ -358,32 +359,32 @@ const invoiceService = {
       const work = { workThroughDate: options.billingDate || billingDateToday(), ...options };
       const chargeInPeriod = query => restrictWork(query, db, 'linked_charge', work);
       const linkedPaymentIDs = () => db('linked_charges as linked_charge').select('payment_id');
+      // One statement: the per-client statement gates (applyLastBillGate) join as a relation.
+      const gate = lastBillGate(customerIDs, lastBillDateLookup, 'customer_payments');
       const data = await db('customer_payments')
          .with('linked_charges', unbilledLinkedCharges(db, accountID, customerIDs)
             .select('draw_payment.payment_id', 'linked_charge.transaction_id', 'linked_charge.transaction_date'))
          // switched to left join to include payments that are not attached to an invoice through a transaction. was just a 'join'.
          .leftJoin('customer_invoices', 'customer_invoices.customer_invoice_id', '=', 'customer_payments.customer_invoice_id')
+         .modify(gate.join)
          .select('customer_payments.*', db.raw('customer_invoices.invoice_number'))
          .where({
             'customer_payments.account_id': accountID
          })
          .modify(q => { if (customerIDs.length) q.whereIn('customer_payments.customer_id', customerIDs); })
          .andWhere(builder => {
-            customerIDs.forEach(id => {
-               // Statement gate — see applyLastBillGate: rows already reflected on
-               // the newest statement (created before its parent row) are excluded.
-               builder.orWhere(subQuery => {
-                  subQuery.where('customer_payments.customer_id', id);
-                  applyLastBillGate(subQuery, 'customer_payments.created_at', lastBillDateLookup[id]);
-               });
-            });
+            // Statement gate — see applyLastBillGate: rows already reflected on
+            // the newest statement (created before its parent row) are excluded.
+            builder.whereRaw(gate.predicate);
             if (customerIDs.some(id => hasLastBillGate(lastBillDateLookup[id]))) {
                builder.orWhere(deferred => deferred.whereNull('customer_payments.customer_invoice_id')
                   .whereIn('customer_payments.payment_id', linkedPaymentIDs().where(chargeInPeriod)));
             }
          })
          .whereNotExists(linkedPaymentIDs()
-            .whereColumn('linked_charge.payment_id', 'customer_payments.payment_id').whereNot(chargeInPeriod));
+            .whereColumn('linked_charge.payment_id', 'customer_payments.payment_id').whereNot(chargeInPeriod))
+         // The old statement had no ORDER BY; every consumer now sees one stable order.
+         .orderBy(['customer_payments.customer_id', 'customer_payments.created_at', 'customer_payments.payment_id']);
 
       return data.reduce((result, payment) => {
          const { customer_id } = payment;
@@ -394,7 +395,9 @@ const invoiceService = {
    },
 
    async getWriteOffsByCustomerID(db, accountID, customerIDs, lastBillDateLookup) {
+      const gate = lastBillGate(customerIDs, lastBillDateLookup, 'customer_writeoffs');
       const data = await db('customer_writeoffs')
+         .modify(gate.join)
          .leftJoin('customer_invoices as linked_invoice', 'linked_invoice.customer_invoice_id', '=', 'customer_writeoffs.customer_invoice_id')
          // The chain root of the linked row — its invoice_date tells the engine
          // whether this write-off touches the CURRENT chain (already reflected in
@@ -409,15 +412,9 @@ const invoiceService = {
          .where({
             'customer_writeoffs.account_id': accountID
          })
-         .andWhere(builder => {
-            customerIDs.forEach(id => {
-               // Statement gate — see applyLastBillGate.
-               builder.orWhere(subQuery => {
-                  subQuery.where('customer_writeoffs.customer_id', id);
-                  applyLastBillGate(subQuery, 'customer_writeoffs.created_at', lastBillDateLookup[id]);
-               });
-            });
-         });
+         // Statement gate — see applyLastBillGate / lastBillGates.
+         .whereRaw(gate.predicate)
+         .orderBy(['customer_writeoffs.customer_id', 'customer_writeoffs.created_at', 'customer_writeoffs.writeoff_id']);
 
       return data.reduce((result, writeoff) => {
          const { customer_id } = writeoff;
