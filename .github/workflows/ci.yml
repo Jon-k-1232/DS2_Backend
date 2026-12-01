@@ -1,0 +1,139 @@
+name: CI
+
+# Must be green before any deploy (scripts/release/check-gate.sh checks the three job names below).
+# Synthetic test data only. No secrets: every credential in this file and in
+# scripts/ci/write-env.sh is a fake value for throwaway service containers.
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      PDFTOTEXT_BIN: /usr/bin/pdftotext
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install poppler (pdftotext)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+      - run: npm ci
+      # The payment_durability.py runner and one terraform-contract spec skip themselves,
+      # with a message, because the private ../DS2_Lambdas repo is not available here.
+      - run: npm run test:unit
+
+  integration-synthetic:
+    name: integration-synthetic
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      PDFTOTEXT_BIN: /usr/bin/pdftotext
+    services:
+      # The sandbox env files and test guards expect Postgres on 127.0.0.1:5433 as user ds2.
+      # postgres:17 because migrations/schema-snapshot-2026-09-22.sql is a PostgreSQL 17 dump
+      # (it sets transaction_timeout, which PostgreSQL 16 rejects).
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ds2
+          POSTGRES_PASSWORD: ds2local
+          POSTGRES_DB: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U ds2"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      # GitHub services cannot pass a command, so this needs an image that starts the MinIO
+      # server from env vars alone. Bitnami's does (the official minio/minio image needs `server /data`).
+      # The root user/password must match S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY in scripts/ci/write-env.sh.
+      minio:
+        image: bitnamilegacy/minio:latest
+        env:
+          MINIO_ROOT_USER: ds2ci-fake-key
+          MINIO_ROOT_PASSWORD: ds2ci-fake-secret
+        ports:
+          - 9000:9000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: Install poppler (pdftotext)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
+      - run: npm ci
+      - name: Write fake CI env files
+        run: bash scripts/ci/write-env.sh
+      - name: Build ds2_local and ds2_clean
+        run: |
+          psql --version
+          bash scripts/ci/build-databases.sh
+      - name: Create S3 buckets
+        run: node scripts/ci/ensure-buckets.js
+      # Every spec except those in test/integration/CI_EXCLUDED.md, one mocha process per spec.
+      - name: Run synthetic integration specs
+        env:
+          RESULTS_DIR: ${{ runner.temp }}/integration-results
+        run: bash scripts/release/run-integration.sh ci
+      - name: Upload per-spec results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-results
+          path: ${{ runner.temp }}/integration-results
+          if-no-files-found: ignore
+
+  drift:
+    name: drift
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: ds2
+          POSTGRES_PASSWORD: ds2local
+          POSTGRES_DB: postgres
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U ds2"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Write fake CI env files
+        run: bash scripts/ci/write-env.sh
+      # Same build the scenario specs use: snapshot + migrations + clean-room seed.
+      - name: Build ds2_scenarios
+        run: DS2_ENV_FILE=.env.scenarios node scripts/scenarios/reset.js
+      - name: Three-view drift check (engine vs audit vs AR)
+        run: |
+          NODE_ENV=test DOTENV_CONFIG_PATH=.env.scenarios DS2_ENV_FILE=.env.scenarios DATABASE_NAME=ds2_scenarios \
+            node -r dotenv/config scripts/drift-check.js "$RUNNER_TEMP/drift.json"
+          node -e "const r = require(process.argv[1]); console.log('drift =', r.drift, 'compared =', r.compared); process.exit(r.drift === 0 ? 0 : 1)" "$RUNNER_TEMP/drift.json"
+      - name: Upload drift snapshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: drift-json
+          path: ${{ runner.temp }}/drift.json
+          if-no-files-found: ignore

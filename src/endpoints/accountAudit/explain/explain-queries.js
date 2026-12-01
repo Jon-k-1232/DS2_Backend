@@ -82,12 +82,14 @@ function eligibility(period, { jobs = 'public.customer_jobs', lineBusiness = fal
  * with NO created_at (the column is nullable) falls back to its audited insert event; with neither it is NULL,
  * undated history that never fails the tracker-source invariant on that basis alone.
  */
-async function loadLines(db, accountId, customerIds, { entityId = null, unbilledOnly = false, period = null, trackerSince = null, pricePeriod = null, installed = true } = {}) {
+async function loadLines(db, accountId, customerIds, { entityId = null, unbilledOnly = false, period = null, trackerSince = null, pricePeriod = null, installed = true, detectorsOnly = false } = {}) {
    const list = ids(customerIds);
    if (!list.length) return [];
    // The grid (unbilledOnly) has its own set-based query: same rows, same columns, same order (gridLines).
    // Explain and the domino guard keep the query below unchanged.
-   if (unbilledOnly) return gridLines(db, accountId, list, { entityId, period, pricePeriod, installed });
+   // `detectorsOnly` (with unbilledOnly): the same rows, but only the columns the four pre-bill line tests read and in
+   // no particular order (see gridLines). The pre-bill load is its only caller.
+   if (unbilledOnly) return gridLines(db, accountId, list, { entityId, period, pricePeriod, installed, detectorsOnly });
    // The grid load spans every business, so it applies the pricing view's job visibility per line: a line on a
    // job its business cannot see is not priced and raises no chip (Explain and the guard still load it).
    const eligible = eligibility(period, { lineBusiness: unbilledOnly });
@@ -162,15 +164,24 @@ const effectiveEntity = (alias, p) => `COALESCE(${alias}.billing_entity_id, ${p}
  *     (the names CTE is MATERIALIZED, so the planner cannot inline it back onto individual lines);
  *   - only the columns the output and the rule joins read are carried through.
  * The rule joins (line-rules), the tracker rules and the output expressions are the shared fragments, unchanged.
+ *
+ * `detectorsOnly` (the pre-bill load): the same set of lines, narrowed to what explain-logic.preBillChecks reads, which
+ * is a set of codes per client + business and so depends on neither the order of the lines nor on columns that only
+ * Explain shows. Not selected: transaction_id, total_transaction, quantity, transaction_type, source_timesheet_entry_id,
+ * tracker_link_entry_ids, after_branch (and no ORDER BY, so no sort of ~20,000 rows). `notes` is read only by the
+ * wrong-year test, which first requires the job label to start with a four-digit year, so it is sent only for lines
+ * whose label starts with four digits (a superset of what the test's /^(\d{4})\b/ accepts) and is NULL otherwise.
+ * No in_period marker (it is only requested with period 'any').
  */
-async function gridLines(db, accountId, list, { entityId = null, period = null, pricePeriod = null, installed = true } = {}) {
+async function gridLines(db, accountId, list, { entityId = null, period = null, pricePeriod = null, installed = true, detectorsOnly = false } = {}) {
    const eligible = eligibility(period, { lineBusiness: true, lineEntity: 'xe.entity_id' });
-   const priced = period === 'any' && pricePeriod ? eligibility(pricePeriod, { jobs: 'customer_jobs' }) : null;
+   const priced = !detectorsOnly && period === 'any' && pricePeriod ? eligibility(pricePeriod, { jobs: 'customer_jobs' }) : null;
+   const notes = `concat_ws(' ', l.detailed_work_description, l.note)`;
    const { rows } = await db.raw(`
       WITH lines AS (
          SELECT x.transaction_id, x.account_id, x.customer_id, x.customer_invoice_id, x.is_transaction_billable,
-            x.total_transaction, x.quantity, x.transaction_type, x.transaction_date, x.detailed_work_description, x.note,
-            x.customer_job_id, x.general_work_description_id, x.source_timesheet_entry_id, xe.entity_id,
+            ${detectorsOnly ? '' : 'x.total_transaction, x.quantity, x.transaction_type,'} x.transaction_date, x.detailed_work_description, x.note,
+            x.customer_job_id, x.general_work_description_id, ${detectorsOnly ? '' : 'x.source_timesheet_entry_id,'} xe.entity_id,
             COALESCE(x.source_timesheet_entry_id, (SELECT a.timesheet_entry_id FROM public.ai_category_training_examples a
                WHERE a.account_id = x.account_id AND a.transaction_id = x.transaction_id
                ORDER BY a.training_id LIMIT 1)) AS tracker_entry_id${priced ? `,
@@ -196,17 +207,18 @@ async function gridLines(db, accountId, list, { entityId = null, period = null, 
          FROM tracked k
          LEFT JOIN names m ON k.te_id IS NOT NULL AND m.te_account_id = k.te_account_id AND m.te_name = k.te_name
       )
-      SELECT l.transaction_id, l.customer_id, l.entity_id, l.customer_invoice_id, l.is_transaction_billable,
-         l.total_transaction, l.quantity, l.transaction_type, l.transaction_date::date::text AS transaction_date,
-         concat_ws(' ', l.detailed_work_description, l.note) AS notes, l.customer_job_id,
+      SELECT ${detectorsOnly ? '' : 'l.transaction_id,'} l.customer_id, l.entity_id, l.customer_invoice_id, l.is_transaction_billable,
+         ${detectorsOnly ? '' : 'l.total_transaction, l.quantity, l.transaction_type,'} l.transaction_date::date::text AS transaction_date,
+         ${detectorsOnly ? `CASE WHEN t.job_description ~ '^[0-9]{4}' THEN ${notes} END` : notes} AS notes, l.customer_job_id,
          j.billing_entity_id AS job_entity_id, c.billing_entity_id AS category_entity_id, t.job_description AS job_label,
-         ${rules.reasons} AS rule_reasons, array_remove(ARRAY[${TRACKER_REASON}], NULL) AS tracker_reasons,
-         l.source_timesheet_entry_id, NULL::integer[] AS tracker_link_entry_ids, NULL::boolean AS after_branch${priced ? ', l.in_period' : ''}
+         ${rules.reasons} AS rule_reasons, array_remove(ARRAY[${TRACKER_REASON}], NULL) AS tracker_reasons
+         ${detectorsOnly ? '' : `, l.source_timesheet_entry_id, NULL::integer[] AS tracker_link_entry_ids, NULL::boolean AS after_branch${priced ? ', l.in_period' : ''}`}
       FROM resolved l ${rules.joins} ${TRACKER_RULES}
       WHERE true ${entityId == null ? '' : 'AND l.entity_id=?'}
-      ORDER BY l.customer_id, l.transaction_date, l.transaction_id`,
+      ${detectorsOnly ? '' : 'ORDER BY l.customer_id, l.transaction_date, l.transaction_id'}`,
    [...(priced ? priced.bindings : []), Number(accountId), list, ...eligible.bindings, ...(entityId == null ? [] : [Number(entityId)])]);
-   return installed ? rows : asHistory(rows, 'after_branch');
+   // The narrowed rows have no after_branch column to mark as history.
+   return installed || detectorsOnly ? rows : asHistory(rows, 'after_branch');
 }
 
 /**
@@ -359,7 +371,7 @@ async function loadPreBillRows(db, accountId, rows, { period = null } = {}) {
       // db.raw is still called lines first, statements second, and a failure surfaces the same error as before
       // (the lines query's first, then the statements query's).
       const [linesResult, newestResult] = await Promise.allSettled([
-         timed('preBill.lines', () => loadLines(db, accountId, scopes.map(s => s.customer_id), { unbilledOnly: true, period }), { scopes: scopes.length }),
+         timed('preBill.lines', () => loadLines(db, accountId, scopes.map(s => s.customer_id), { unbilledOnly: true, detectorsOnly: true, period }), { scopes: scopes.length }),
          timed('preBill.statements', () => db.raw(`
          SELECT k.customer_id, k.entity_id, s.customer_invoice_id, s.invoice_number, s.invoice_date::text AS invoice_date,
             s.end_date::text AS end_date, s.created_at::text AS created_at_exact, s.total_charges, s.total_write_offs,

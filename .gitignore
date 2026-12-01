@@ -65,3 +65,6 @@ docs/**/evidence/**/*.csv
 docs/**/evidence/**/drift.json
 docs/**/evidence/**/*.png
 !docs/**/evidence/**/screenshots/*.png
+
+# Local release gate records (scripts/release/run-local-gate.sh). Machine-local attestations.
+/release-gate/

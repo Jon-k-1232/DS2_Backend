@@ -50,13 +50,18 @@ const jobService = {
       if(jobTypeId)base.where('j.job_type_id',jobTypeId);
       if(categoryId)base.where('t.customer_job_category_id',categoryId);
       if(searchTerm)base.where(b=>b.whereILike('t.job_description',`%${searchTerm}%`).orWhereILike('cat.customer_job_category',`%${searchTerm}%`).orWhereILike('c.display_name',`%${searchTerm}%`).orWhereILike('j.notes',`%${searchTerm}%`).orWhereRaw('j.customer_job_id::text = ?',[searchTerm]));
-      const count=await base.clone().count('* as count').first();
-      const page=base.select('j.*','t.job_description','t.book_rate','t.customer_job_category_id','cat.customer_job_category','c.display_name as customer_name')
+      // The total comes with the page: a window count over the same joined rows (evaluated before LIMIT/OFFSET), so a
+      // client's whole history is aggregated once per request instead of once for the count and again for the page.
+      // An empty page carries no row to read it from (no match, or an offset past the end): then, and only then, the
+      // count query (built here, before `base` takes the page's select/limit) runs on its own.
+      const countQuery=base.clone().count('* as count').first();
+      const page=base.select(db.raw('count(*) OVER () AS ds2_total_count'),'j.*','t.job_description','t.book_rate','t.customer_job_category_id','cat.customer_job_category','c.display_name as customer_name')
          .orderBy(allowed[sort],direction).orderBy('j.customer_job_id',direction).limit(limit).offset(offset);
       if(currentCycle)page.select('cycle.total_transaction');
       if(scope?.billingScope)page.select(db.raw('public.ds2_effective_entity(j.account_id, ?, j.customer_job_id, j.billing_entity_id) AS effective_billing_entity_id',['customer_jobs']));
       const jobs=await page;
-      return {jobs:jobs.map(({effective_billing_entity_id,...j})=>({...j,...(scope?.billingScope?{billing_entity_id:effective_billing_entity_id}:{}),display_name:`${j.job_description} - ${j.customer_job_category}`})),totalCount:Number(count.count)};
+      const totalCount=jobs.length ? Number(jobs[0].ds2_total_count) : Number((await countQuery).count);
+      return {jobs:jobs.map(({effective_billing_entity_id,ds2_total_count,...j})=>({...j,...(scope?.billingScope?{billing_entity_id:effective_billing_entity_id}:{}),display_name:`${j.job_description} - ${j.customer_job_category}`})),totalCount};
    },
    // Input is ordered in SQL by the job timestamp, then ID (including sub-ms precision).
    latestFamilyVersions(jobs) {

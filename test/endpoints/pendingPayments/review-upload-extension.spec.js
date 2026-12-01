@@ -4,9 +4,16 @@ const vm = require('vm');
 const { createRequire } = require('module');
 const express = require('express');
 
-describe('F36 payment PDF upload trigger contract', () => {
-   const terraform = fs.readFileSync(path.resolve(__dirname, '../../../../DS2_Lambdas/Process_Payment_Images/terraform/prod/main.tf'), 'utf8');
-   const suffix = terraform.match(/filter_suffix\s*=\s*"([^"]+)"/)[1];
+// Reads the Lambda's terraform from the private sibling repo ../DS2_Lambdas, which GitHub
+// Actions cannot check out. Without it the readFileSync below would crash the whole mocha
+// run at load time, so skip this one suite, loudly, instead.
+const terraformFile = path.resolve(__dirname, '../../../../DS2_Lambdas/Process_Payment_Images/terraform/prod/main.tf');
+const lambdasPresent = fs.existsSync(terraformFile);
+if (!lambdasPresent) console.warn(`[review-upload-extension] SKIPPED: ${terraformFile} not found (private DS2_Lambdas repo, runs locally only).`);
+
+(lambdasPresent ? describe : describe.skip)(`F36 payment PDF upload trigger contract${lambdasPresent ? '' : ' [SKIPPED: ../DS2_Lambdas is not present]'}`, () => {
+   const terraform = lambdasPresent ? fs.readFileSync(terraformFile, 'utf8') : '';
+   const suffix = lambdasPresent ? terraform.match(/filter_suffix\s*=\s*"([^"]+)"/)[1] : '';
    for (const extension of ['pdf', 'PDF', 'PdF']) it(`stores .${extension} with the configured notification suffix and returns that identity`, async () => {
       let saved;
       const filename = path.resolve(__dirname, '../../../src/endpoints/pendingPayments/pendingPayments-router.js');

@@ -164,8 +164,10 @@ const jobYear = label => { const m = /^(\d{4})\b/.exec(label || ''); return m ? 
 const wrongYearLine = l => {
    if (!isBillable(l) || l.customer_job_id == null) return false;
    const year = jobYear(l.job_label);
+   // A job label without a year can never match: skip scanning the notes (the result is the same null).
+   if (!year) return year;
    const named = [...new Set(String(l.notes || '').match(YEAR_IN_TEXT) || [])];
-   return year && named.length === 1 && named[0] !== year;
+   return named.length === 1 && named[0] !== year;
 };
 function detectWrongYearJob(lines) {
    const bad = lines.filter(l => wrongYearLine(l));
@@ -777,6 +779,7 @@ function buildNowEntry({ unbilled, heldCredit = 0, balance, preCreditBalance = n
 }
 
 // ── pre-bill checks ─────────────────────────────────────────────────────────
+const LINE_CODES = 4; // unbilled_not_billable_type, wrong_business_job, wrong_year_job, late_work
 /**
  * checks per grid row: { count, codes } from the issues that affect the NEXT statement.
  * `rows` are the AccountsWithBalance rows; `lines`/`statements`/`writeoffs` are the two
@@ -796,6 +799,10 @@ function preBillChecks({ rows, lines, statements = [], writeoffs = [], legacyGat
    // detectLateWork (with the grid row's work-through date). A scope stops testing a code once it has it.
    for (const l of lines) {
       const key = `${Number(l.customer_id)}:${l.entity_id ?? l.billing_entity_id ?? ''}`;
+      // Only these four codes are marked inside this loop, so a scope holding four has every one: no test below could
+      // mark anything more for it (each is guarded by !has), and the line is skipped without running any of them.
+      const have = found.get(key);
+      if (have !== undefined && have.size === LINE_CODES) continue;
       if (!has(key, 'unbilled_not_billable_type') && unbilledNotBillableLine(l)) mark(key, 'unbilled_not_billable_type');
       if (!has(key, 'wrong_business_job') && !isBilled(l) && wrongBusinessLine(l)) mark(key, 'wrong_business_job');
       if (!has(key, 'wrong_year_job') && !isBilled(l) && wrongYearLine(l)) mark(key, 'wrong_year_job');

@@ -1,5 +1,12 @@
 const { spawnSync } = require('child_process');
+const fs = require('fs');
 const path = require('path');
+// payment_durability.py loads the real Lambda modules from the private sibling repo
+// ../DS2_Lambdas, which GitHub Actions cannot check out. Skip, loudly, when it is absent.
+const lambdaDir = path.resolve(__dirname, '../../../DS2_Lambdas/Process_Payment_Images');
+const lambdasPresent = fs.existsSync(lambdaDir);
+const skipNote = lambdasPresent ? '' : ' [SKIPPED: ../DS2_Lambdas is not present (private repo, runs locally only)]';
+if (!lambdasPresent) console.warn(`[payment-durability] SKIPPED: ${lambdaDir} not found. This runner needs the private DS2_Lambdas checkout next to this repo.`);
 const cases = {
  F5Cases: [
   'bad_middle_row_aborts_entire_batch_and_closes_resources',
@@ -19,7 +26,8 @@ const cases = {
   'lambda_handler_raises_for_async_event_retry'
  ]
 };
-for (const [suite, tests] of Object.entries(cases)) describe(`${suite} payment-image Lambda durability (real Python modules, fake I/O)`, function () {
+const suiteFn = lambdasPresent ? describe : describe.skip;
+for (const [suite, tests] of Object.entries(cases)) suiteFn(`${suite} payment-image Lambda durability (real Python modules, fake I/O)${skipNote}`, function () {
  this.timeout(10000);
  for (const test of tests) it(test, () => {
   const result = spawnSync('python3', [path.join(__dirname,'payment_durability.py'), `${suite}.test_${test}`],

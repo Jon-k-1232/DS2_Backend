@@ -526,5 +526,11 @@ Apply it by hand after 055 in one transaction (`psql -X -1 -v ON_ERROR_STOP=1 -f
 
 `060.job_billable.sql` adds `customer_jobs.is_billable`, a non-null boolean that defaults to true for existing and new jobs. It exposes the flag in both `billing_scope.customer_jobs` and `billing_reads.customer_jobs`. The existing job audit trigger captures changes to the flag. The migration does not rewrite work lines or issued statements.
 
-There are 58 forward files through 060 (002–060, excluding 050). The billing increment change uses 061. **The next free number is 062.**
+There are 58 forward files through 060 (002–060, excluding 050). The billing increment change uses 061.
+
+## 062 — customer_transactions index for the current-cycle job totals
+
+`062.customer_transactions_job_cycle_index.sql` adds one covering index, `customer_transactions_account_customer_job_idx` on `(account_id, customer_id, customer_job_id)` including `transaction_id, billing_entity_id, is_transaction_billable, retainer_id, customer_invoice_id, total_transaction`. `GET /jobs/getActiveCustomerJobs/...?currentCycle=true` totals a client's whole ledger by job version; the index lets Postgres answer that from the index alone, already grouped, instead of fetching every historical transaction of the client from the table. Index only: no data change, no backfill, plain idempotent SQL (`IF NOT EXISTS`), no BEGIN/COMMIT. It takes the ordinary index-build write lock on `customer_transactions` (see the file's header for building it `CONCURRENTLY` by hand). Run `VACUUM (ANALYZE) customer_transactions` afterwards so the visibility map allows index-only scans.
+
+**The next free number is 063.**
 
