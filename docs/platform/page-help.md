@@ -17,7 +17,7 @@ Route: `/clients`
 Route: `/work/entries`
 
 - What: Record time and charges for a client and the business doing the work.
-- Use: Choose the client, our business and job before entering work. Use Receive payment for money received.
+- Use: Choose the client, our business and job before entering work. For money received, open Receive payment from the Payments & Credits menu.
 - Business effect: Billable work adds to unbilled work, not billed revenue until finalized. A billing rule can save a line as not billable; the form then says why. Time rounds up once to the business’s billing increment (six minutes unless the business is set to 1, 5, 10 or 15); actual effort and captured staff cost support reports.
 - Who: Managers, admins, super admins and the legacy owner role can use this page. Only admins and super admins may use Bill anyway, with a reason.
 - Correcting mistakes: Edit or delete unissued work. Bill anyway re-saves the same line as billable; save or undo other edits first. Finalized work is locked; an admin uses a credit memo or Void and rebill. Generated recurring fees are changed through their period controls.
@@ -67,7 +67,7 @@ Route: `/work/duplicates`
 Route: `/billing/create`
 
 - What: Prepare and finalize each client’s statement for one of our businesses, for work through a date you choose.
-- Use: Pick the Work through date (default: the last day of last month, never after today); only unbilled work dated on or before it is billed and later work waits for the next statement, so a gap never strands work. Review recurring charges, balances and credit, then preview, create a CSV, finalize, or choose Prepare for approval to freeze the selected statements (one client works for a one-off bill). Changing the date or business reloads the balances, and billing waits until the balances for that date and business have loaded; only the selected business’s balances and checks are shown. Open drafts for the business are listed with their frozen totals, work-through date and status, even when the client is no longer in the balance list; the list is read again when the page opens, the business changes, after prepare, approve, discard or send, and when preparing is refused because of a conflict. Clients with an open draft in that list are marked Waiting for approval. An inactive business can be chosen to review or discard its open drafts; new billing, approval and sending are off for it. A Late work chip means lines dated before the last statement, included by default; a Checks chip lists problems found before billing, and finalize, CSV and send ask you to confirm when a selected client has checks. Before sending, checks are read again for each draft’s own business and work-through date; a draft whose checks cannot be read is not sent. A waiting statement is itself a check, so Send asks you to confirm when it is reported.
+- Use: Pick the Work through date (default: the last day of last month, never after today). Only unbilled work dated on or before the Work through date is billed, except generated recurring charges, which are included if dated on or before today; other later work waits for the next statement, so a gap never strands work. Review recurring charges, balances and credit, then preview, create a CSV, finalize, or choose Prepare for approval to freeze the selected statements (one client works for a one-off bill). Changing the date or business reloads the balances, and billing waits until the balances for that date and business have loaded; only the selected business’s balances and checks are shown. Open drafts for the business are listed with their frozen totals, work-through date and status, even when the client is no longer in the balance list; the list is read again when the page opens, the business changes, after prepare, approve, discard or send, and when preparing is refused because of a conflict. Clients with an open draft in that list are marked Waiting for approval. An inactive business can be chosen to review or discard its open drafts; new billing, approval and sending are off for it. A Late work chip means lines dated before the last statement, included by default; a Checks chip lists problems found before billing, and finalize, CSV and send ask you to confirm when a selected client has checks. Before sending, checks are read again for each draft’s own business and work-through date; a draft whose checks cannot be read is not sent. A waiting statement is itself a check, so Send asks you to confirm when it is reported.
 - Business effect: Finalize means sent and locked. New charges count as billed revenue; old debt carries forward without becoming new revenue or getting a younger age. Held credit is applied once. A draft prepared for approval freezes its lines and totals and writes no statement; while it is open, ordinary finalize and CSV for that client are refused. Sending a draft finalizes exactly the frozen lines; work entered later stays unbilled.
 - Who: Managers, admins, super admins and the legacy owner role can use this page. Only admins and super admins can approve a draft; approval is optional and managers can send prepared or approved drafts.
 - Correcting mistakes: Drafts stay editable. If anything in a draft changed before sending, the server refuses that draft and lists what changed: discard it with a reason and prepare it again. If preparing, approving or discarding cannot be confirmed (no answer or a server error), it may still have been saved: the drafts are re-read, so check them before trying again. If a send cannot be confirmed (no answer, a server error, an answer that does not cover every draft, or the page closed first), choose Retry send: it repeats exactly that request, so nothing is issued twice, and other drafts of that business wait until the server answers for every draft in it. The request is kept in this browser for your login and that business, even after reloading the page; it does not follow you to another browser or computer. If a retry keeps failing, discard the draft concerned and retry again. Finalized invoices and their records cannot be edited; admins use a credit memo, Void and rebill or the specific bounced-check process, and can write off late work. Credit statements require individual selection.
@@ -199,7 +199,7 @@ Route: `/payments/transfers`
 - What: Move available credit between our businesses for the same client.
 - Use: Use an explicit transfer when the client’s funds belong with another business. Do not change the original receipt’s business or use a transfer to record new cash.
 - Business effect: Equal credit-out and credit-in entries preserve total funds. Transfers create no cash or revenue and keep the original source and both businesses in the audit record.
-- Who: Signed-in staff can open this page; financial reads retain their role limits. Only admins and super admins may post a transfer, alone with a reason.
+- Who: Managers and admins can view transfer history. Only admins and super admins may post a transfer, alone with a reason.
 - Correcting mistakes: Transfers are recorded events, not editable replacements. Used, reserved or insufficient funds cannot be moved; correct with a new permitted transfer and retain the original history.
 
 ## Accounts receivable
@@ -218,7 +218,7 @@ Route: `/receivables/write-offs`
 
 - What: Record an amount the firm decides not to collect or an allowed concession on unissued work.
 - Use: Choose the correct client, our business and invoice or work. Use a payment for money received, a credit memo for an issued overcharge, and a refund for money returned.
-- Business effect: A write-off reduces the relevant amount due or unbilled value. It is reported separately from cash and credit memos and leaves its reason and actor in the audit record.
+- Business effect: A write-off reduces an invoice’s amount due or, for unbilled work, the next statement, while unbilled-work reports still show the full work value. It is reported separately from cash and credit memos and leaves its reason and actor in the audit record.
 - Who: Managers and admins may view these records. Only admins and super admins may apply adjustments, acting alone with a reason.
 - Correcting mistakes: Only admins and super admins may create, edit or delete eligible write-offs. Sent write-offs stay locked; use a supported correction rather than changing issued evidence.
 
@@ -228,7 +228,7 @@ Route: `/reports/billing-performance`
 
 - What: Compare work entered, unbilled work, issued revenue, applied receipts and margin.
 - Use: Choose matching dates and businesses. Use AR for unpaid invoice ages; use the cash figures when asking how much money was received or returned.
-- Business effect: Billed revenue counts finalized new charges, less credit memos and voids, without counting balance forward twice. Margin uses captured staff costs; estimated or unknown costs are labeled.
+- Business effect: Billed revenue counts finalized new charges less pre-bill concessions, credit memos and voids, without counting balance forward twice. Margin uses captured staff costs; estimated or unknown costs are labeled.
 - Who: Super admins can use these reports. Opening or exporting a report does not change the ledger.
 - Correcting mistakes: Changing filters changes only the report. Correct source records through their workflow; sent records require an admin correction and historical cost evidence is not overwritten by today’s rate.
 
@@ -247,7 +247,7 @@ Route: `/reports/client-rates`
 Route: `/reports/time-allocation`
 
 - What: Review where staff time went and what it cost across work types, staff, clients, months and businesses, whether or not the time is billed.
-- Use: Choose one business or All businesses, and a year. The effort section counts all tracked time: total hours = billable + non-billable + unposted hours. Billable and non-billable follow the billable choice saved on each posted entry; unposted hours are tracker time not yet posted, so it has no billable choice yet. Tracker time posted as a flat charge counts once; other charges have no hours. The breakdowns by work type, staff, client and month split the same hours and cost, so each adds up to the summary; click a column to sort, and the month view includes unposted time. Staff or clients who share a name show their ID, and tracker time with no matched employee is listed under its recorded name, marked “unmatched tracker name”. Top clients by hours lists up to ten clients with the most time (unassigned tracker work is left out); Top work types by labor cost lists up to ten work types with the highest known cost. For a business that never bills by time, such as Kimmel Financial Advisors, the effort section is the useful view. The posted work and billing figures below it keep their meaning; use billed-revenue reports to assess issued fees.
+- Use: Choose one business or All businesses, and a year. The effort section counts tracked time except for clients removed by the client filter, which by default hides the firm’s own related entities: total hours = billable + non-billable + unposted hours. Billable and non-billable follow the billable choice saved on each posted entry; unposted hours are tracker time not yet posted, so it has no billable choice yet. Tracker time posted as a flat charge counts once; other charges have no hours. The breakdowns by work type, staff, client and month split the same hours and cost, so each adds up to the summary; click a column to sort, and the month view includes unposted time. Staff or clients who share a name show their ID, and tracker time with no matched employee is listed under its recorded name, marked “unmatched tracker name”. Top clients by hours lists up to ten clients with the most time (unassigned tracker work is left out); Top work types by labor cost lists up to ten work types with the highest known cost. For a business that never bills by time, such as Kimmel Financial Advisors, the effort section is the useful view. The posted work and billing figures below it keep their meaning; use billed-revenue reports to assess issued fees.
 - Business effect: Labor cost is actual time at the cost rate recorded with the work when it was entered, rounded to cents per entry; today’s staff rate is never used. Cost is marked Estimated when some of it comes from a historical rate or from hours without actual minutes. If any cost is unknown, the total or the row shows Unknown, and Known labor cost still shows the priced part, marked “incl. estimated” when some of it is estimated. Total hours are rounded once to hundredths, so the same slice can differ by 0.01 between breakdowns. Worked-for business attribution describes effort and does not move historical client balances; rounding up to each business’s billing increment (six minutes by default) is a separate calculation.
 - Who: Super admins can use these reports. Opening or exporting a report does not change the ledger.
 - Correcting mistakes: Correct eligible source time with a reason. Finalized records and captured history remain protected; changing a staff rate does not reprice old labor cost.
@@ -442,25 +442,15 @@ Route: `/dashboard/app`
 - Who: Signed-in staff see destinations allowed by their role.
 - Correcting mistakes: Return to the appropriate page to correct an entry. Finalized records remain locked and only admins can apply adjustments.
 
-## Client overview
-
-Route: `/clients/:customerId`
-
-- What: See a client’s contact details and current balances.
-- Use: Select our business to inspect a single ledger, or all businesses for an overview. Open the relevant tab for detailed activity. Managers, admins and super admins can open Explain this account to see, in plain sentences, how each statement balance came about and what looks wrong.
-- Business effect: Issued balances, unbilled work and held funds are distinct amounts. Viewing the profile posts nothing and does not net funds between businesses.
-- Who: Managers, admins, super admins and the legacy owner role can use this page.
-- Correcting mistakes: Edit contact details through Edit client. Correct money through its own workflow; finalized records stay locked and adjustments are admin-only.
-
 ## Client statements
 
 Route: `/clients/:customerId/statements`
 
-- What: Review this client’s original statements and their later balance history.
-- Use: Open an invoice for line details and correction documents. Use Create invoices to prepare the next statement.
-- Business effect: Original totals stay frozen; later payments and corrections change the current balance. Carry-forward is not a second charge and does not reset aging.
+- What: The client profile opens on Statements. Review issued statements and their balance history beneath the summary card.
+- Use: Select a business in the card to update the balances and every tab. Hover over a tile for its calculation. Use Hide details or Show details for contact, billing and recurring information. Open a statement for line details and correction documents. Set Statement from and to, then choose Download Statement (PDF) for that business.
+- Business effect: Original totals stay frozen. Payments and corrections change the current balance. Carry-forward does not reset aging. Records without a business belong to the default business.
 - Who: Managers, admins, super admins and the legacy owner role can use this page.
-- Correcting mistakes: Reprints change nothing. Admins correct sent invoices with linked documents; original invoices and PDFs cannot be edited.
+- Correcting mistakes: Reprints change nothing. Admins correct sent invoices with linked documents. Use Edit client for contact changes.
 
 ## Client work
 
@@ -487,7 +477,7 @@ Route: `/clients/:customerId/jobs`
 Route: `/clients/:customerId/receipts`
 
 - What: Review this client’s received payments and their applications.
-- Use: Use Receive payment for this client to record a check across invoices. Choose our business before reviewing balances.
+- Use: To record a check across invoices, use Receive payment on the Payments screens. Check the selected business before reviewing balances.
 - Business effect: Cash is received once; invoice applications reduce the original debt, and unapplied excess stays as held credit for that business.
 - Who: Managers, admins, super admins and the legacy owner role can use this page.
 - Correcting mistakes: Only admins correct applications, cancel eligible unissued mistakes or process a whole bounced check with a reason. Finalized history stays locked.
@@ -507,7 +497,7 @@ Route: `/clients/:customerId/credits`
 Route: `/clients/:customerId/explain`
 
 - What: Read, in plain sentences, how every statement balance for this client came about and what looks wrong, with a button to the fix.
-- Use: Choose one business or all businesses above. The timeline lists each issued statement oldest first: what was carried in, new work (and any late lines), payments, write-offs, credits and the balance after. The last line is now: unbilled work, held credit and the current balance, the figure Create invoices shows for the same work-through date. The default cutoff is the last day of the previous month. If Create invoices could not be read, the balance is Account audit’s figure, before held credit, and held credit is marked unavailable or incomplete. Problems are listed as cards, money first, then record history, then information; each gives the amount, says why and offers its fix. Nothing to fix appears only when both the explanation and the integrity flags loaded and neither found a problem. Print gives a copy without the buttons.
+- Use: Choose the business in the summary card above the tabs. The timeline lists each issued statement oldest first: what was carried in, new work (and any late lines), payments, write-offs, credits and the balance after. The last line is now: unbilled work, held credit and the current balance, the figure Create invoices shows for the same work-through date. The default cutoff is the last day of the previous month. If Create invoices could not be read, the balance is Account audit’s figure, before held credit, and held credit is marked unavailable or incomplete. Problems are listed as cards, money first, then record history, then information; each gives the amount, says why and offers its fix. Nothing to fix appears only when both the explanation and the integrity flags loaded and neither found a problem. Print gives a copy without the buttons.
 - Business effect: Explaining reads the ledger and changes nothing. Statement links open the invoice page. When several work lines are listed, you can open each one (an issued line opens locked to its statement, where an admin issues a credit memo or voids and rebills). Lines filed under the wrong tax year can be moved while unbilled; once issued they stay locked and the fix opens the client’s statements instead. For two same-day statements, compare their carried balances, new charges and prior corrections before choosing a correction. Unapplied payments open the client’s receipts with each payment listed. For a waiting draft or pending bill-day write-off, open Create invoices and select the business named on the card. View draft opens the referenced draft PDF. It never runs a business-wide re-check. An open integrity flag blocks finalize, CSV and sending a draft for this client in its business until it is fixed or acknowledged.
 - Who: Managers, admins and super admins can use this tab; employees and the legacy owner role cannot. Fixes marked admin only, and acknowledging an integrity flag, are for admins and super admins; managers can still open the lines behind a tracker-link flag. The Account audit fix is for super admins.
 - Correcting mistakes: Make each correction on the page its fix button opens, then come back and check the card has cleared. An admin can acknowledge an integrity flag with a reason of 3 to 500 characters; each flag shows its business and number, and the confirmation names them, so check you are clearing the right one. The flag opens again if the next check still fails.
@@ -537,7 +527,7 @@ Route: `/clients/:customerId/auditRecord`
 Route: `/clients/:customerId/edit`
 
 - What: Update contact and client configuration details.
-- Use: Use this for names, addresses and other client settings. Use Recurring plans for versioned recurring fees and dates.
+- Use: Choose Edit client in the summary card or tabs. Contact details are shared and recurring settings use the selected business. Use Recurring plans for versioned recurring fees and dates.
 - Business effect: Contact edits do not move money between businesses or rewrite issued letterheads. Changes are audited; recurring settings affect eligible future billing.
 - Who: Managers, admins, super admins and the legacy owner role can use this page.
 - Correcting mistakes: Correct eligible details and save once. Issued financial records remain locked, and removing a client with financial history is guarded.
