@@ -35,7 +35,7 @@ const customerAgingCtes = `
                       MAX(ci.invoice_date) OVER (PARTITION BY ci.customer_id) AS statement_date
                FROM customer_invoices ci
                WHERE ci.account_id = :accountId
-                 AND ci.parent_invoice_id IS NULL
+                 AND (ci.parent_invoice_id IS NULL OR ci.parent_invoice_id = ci.customer_invoice_id)
                  AND ci.customer_id = ANY(CAST(:customerIds AS integer[]))
             ) sp
             LEFT JOIN LATERAL (
@@ -43,6 +43,7 @@ const customerAgingCtes = `
                FROM customer_invoices ch
                WHERE ch.account_id = :accountId
                  AND ch.parent_invoice_id = sp.customer_invoice_id
+                 AND ch.customer_invoice_id <> sp.customer_invoice_id
                ORDER BY ch.created_at DESC, ch.customer_invoice_id DESC
                LIMIT 1
             ) latest_child ON true
@@ -72,19 +73,59 @@ const customerAgingCtes = `
             FROM customer_balance
          )`;
 
-async function readStatementDetails(db, accountId, { customerIds, entity, cutoff }) {
+async function readStatementDetails(db, accountId, { customerIds, entity, cutoff, historical }) {
+   // Stored created_at columns are timestamp WITHOUT time zone, written in the session zone. Cast to timestamptz in that same
+   // zone and compare instant with instant; the UTC cutoff is never reinterpreted as a wall-clock timestamp.
    const visible = (date, saved = 'created_at') => cutoff
-      ? `AND ${date} <= :asOf AND ${saved} <= :recordedThrough`
+      ? `AND ${date} <= :asOf AND ${saved}::timestamptz <= CAST(:recordedThrough AS timestamptz)`
       : '';
+   // A payment is one cash receipt (a split receipt is ONE payment, a fully held one is a payment too). Receipts that were
+   // cancelled or reversed (bounced) are no payment. Legacy customer_payments rows fill in only for money that has no receipt:
+   // the rows a receipt itself writes (applications, credit use, their reversals) and the row of a derived receipt are skipped.
+   // Only a real cash payment counts (a negative, non-retainer row): a bounce posting is positive and a retainer draw spends
+   // money that was received earlier. A legacy payment is bounced once its reversal row is effective and recorded by the cutoff,
+   // and so is the receipt derived from it. A derived receipt replaces its legacy row only once it had been recorded by the cutoff,
+   // so a historical report reads the same payment before and after the client was converted.
+   const legacyBounce = (original) => `EXISTS (
+                 SELECT 1 FROM customer_payments x
+                 WHERE x.account_id = :accountId AND x.payment_amount > 0
+                   AND x.note LIKE '[reversal of payment #' || ${original} || ']%'
+                   ${visible('x.payment_date', 'x.created_at')}
+              )`;
    const lastPaymentCte = `last_payment AS (
-         SELECT DISTINCT ON (customer_id)
-            customer_id,
-            payment_date,
-            ABS(payment_amount) AS payment_amount
-         FROM customer_payments
-         WHERE account_id = :accountId AND customer_id = ANY(CAST(:customerIds AS integer[]))
-           ${visible('payment_date')}
-         ORDER BY customer_id, payment_date DESC, payment_id DESC
+         SELECT DISTINCT ON (customer_id) customer_id, payment_date, payment_amount
+         FROM (
+            SELECT r.customer_id, r.receipt_date AS payment_date, r.amount AS payment_amount, 1 AS source_rank, r.receipt_id AS source_id
+            FROM payment_receipts r
+            WHERE r.account_id = :accountId AND r.billing_entity_id = :entityId
+              AND r.customer_id = ANY(CAST(:customerIds AS integer[]))
+              ${visible('r.receipt_date', 'r.created_at')}
+              AND NOT EXISTS (
+                 SELECT 1 FROM receipt_events e
+                 WHERE e.account_id = r.account_id AND e.receipt_id = r.receipt_id AND e.kind = 'reversed'
+                   ${visible('e.effective_date', 'e.created_at')}
+              )
+              AND NOT (r.source_kind = 'legacy_derived' AND ${legacyBounce("split_part(r.source_key, '/', 2)")})
+            UNION ALL
+            SELECT p.customer_id, p.payment_date, -p.payment_amount AS payment_amount, 0 AS source_rank, p.payment_id AS source_id
+            FROM customer_payments p
+            WHERE p.account_id = :accountId AND p.customer_id = ANY(CAST(:customerIds AS integer[]))
+              AND p.payment_amount < 0 AND p.retainer_id IS NULL
+              AND COALESCE(p.form_of_payment, '') NOT IN ('Retainer', 'Prepayment', 'Receipt application', 'Receipt credit')
+              ${visible('p.payment_date', 'p.created_at')}
+              AND NOT EXISTS (
+                 SELECT 1 FROM ar_applications a
+                 WHERE a.account_id = p.account_id AND a.compatibility_payment_id = p.payment_id
+                   AND (a.receipt_id IS NOT NULL OR a.credit_id IS NOT NULL)
+              )
+              AND NOT EXISTS (
+                 SELECT 1 FROM payment_receipts d
+                 WHERE d.account_id = p.account_id AND d.source_key = 'legacy-payment/' || p.payment_id
+                   ${visible('d.receipt_date', 'd.created_at')}
+              )
+              AND NOT ${legacyBounce('p.payment_id')}
+         ) q
+         ORDER BY customer_id, payment_date DESC, source_rank DESC, source_id DESC
       )`;
    const workSincePayment = `EXISTS (
             SELECT 1 FROM customer_transactions ct
@@ -97,13 +138,13 @@ async function readStatementDetails(db, accountId, { customerIds, entity, cutoff
 
    // Historical row membership, balances and ages come from the obligation
    // ledger. A customer may owe money then even if their balance is zero now.
-   if (cutoff) {
+   if (historical) {
       return db.raw(`
          WITH ${lastPaymentCte},
          statements AS (
             SELECT DISTINCT ON (customer_id) customer_id, invoice_date, COUNT(*)::int AS statement_count
             FROM customer_invoices
-            WHERE account_id = :accountId AND customer_id = ANY(CAST(:customerIds AS integer[])) AND parent_invoice_id IS NULL
+            WHERE account_id = :accountId AND customer_id = ANY(CAST(:customerIds AS integer[])) AND (parent_invoice_id IS NULL OR parent_invoice_id = customer_invoice_id)
               ${visible('invoice_date')}
             GROUP BY customer_id, invoice_date
             ORDER BY customer_id, invoice_date DESC
@@ -117,7 +158,7 @@ async function readStatementDetails(db, accountId, { customerIds, entity, cutoff
          LEFT JOIN statements s ON s.customer_id = c.customer_id
          LEFT JOIN last_payment lp ON lp.customer_id = c.customer_id
          WHERE c.account_id = :accountId AND c.customer_id = ANY(CAST(:customerIds AS integer[]))
-      `, { accountId, customerIds, ...cutoff });
+      `, { accountId, customerIds, entityId: entity.billing_entity_id, ...cutoff });
    }
    const dataSql = `
       WITH ${customerAgingCtes},
@@ -173,13 +214,15 @@ async function readStatementDetails(db, accountId, { customerIds, entity, cutoff
          lp.payment_amount AS last_payment_amount,
          ${workSincePayment} AS has_work_since_last_payment
       FROM customers c
-      JOIN customer_aging ca ON ca.customer_id = c.customer_id
+      -- A client without a nonzero newest statement (for example one that only holds unapplied receipt credit) still has
+      -- payment and work details; its balances and ages come from the obligation ledger.
+      LEFT JOIN customer_aging ca ON ca.customer_id = c.customer_id
       LEFT JOIN oldest_open oo ON oo.customer_id = c.customer_id
       LEFT JOIN last_payment lp ON lp.customer_id = c.customer_id
-      WHERE c.account_id = :accountId
+      WHERE c.account_id = :accountId AND c.customer_id = ANY(CAST(:customerIds AS integer[]))
    `;
 
-   const dataResult = await db.raw(dataSql, { accountId, customerIds });
+   const dataResult = await db.raw(dataSql, { accountId, customerIds, entityId: entity.billing_entity_id, ...cutoff });
    const rows = dataResult.rows.map(r => ({
       ...r,
       billing_entity_id: entity.billing_entity_id,

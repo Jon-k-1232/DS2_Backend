@@ -4,8 +4,8 @@ const transactionsService = require('../../transactions/transactions-service');
 const retainerService = require('../../retainer/retainer-service');
 const writeOffsService = require('../../writeOffs/writeOffs-service');
 const { groupByFunction } = require('../sharedInvoiceFunctions');
-const dayjs = require('dayjs');
-const { billingDateToday } = require('../billingDate');
+const { round2 } = require('../../payments/ledger-helpers');
+const { billingDateToday, toISODateString } = require('../billingDate');
 const paymentsService = require('../../payments/payments-service');
 
 /**
@@ -40,6 +40,7 @@ module.exports = { findCustomersNeedingInvoices };
 
 // Fetch all data needed for the invoice eligibility page
 const fetchData = async (db, accountID, period) => {
+   const { linkedCharges, inPeriodPayments, deferredCharges } = invoiceService.paymentWorkPeriod(db, accountID, [], period);
    return Promise.all([
       customerService.getActiveCustomers(db, accountID),
       invoiceService.getInvoices(db, accountID),
@@ -54,8 +55,12 @@ const fetchData = async (db, accountID, period) => {
          .modify(require('../workPeriod').restrictWork, db, 'customer_transactions', period),
       retainerService.getActiveRetainers(db, accountID),
       writeOffsService.getActiveWriteOffs(db, accountID),
-      paymentsService.getActivePayments(db, accountID),
-      db('retainer_events as e').where('e.account_id',accountID).whereNotExists(db('customer_invoices as p').select(db.raw('1')).whereRaw('p.account_id=e.account_id AND p.customer_id=e.customer_id AND p.parent_invoice_id IS NULL AND p.created_at >= e.created_at'))
+      paymentsService.getActivePayments(db, accountID)
+         .with('linked_charges', linkedCharges)
+         .leftJoin(inPeriodPayments.distinct().as('funded'), 'funded.payment_id', 'customer_payments.payment_id')
+         .select(db.raw('funded.payment_id IS NOT NULL AS funded_work_in_period'))
+         .whereNotExists(deferredCharges),
+      db('retainer_events as e').where('e.account_id',accountID).whereNotExists(db('customer_invoices as p').select(db.raw('1')).whereRaw('p.account_id=e.account_id AND p.customer_id=e.customer_id AND (p.parent_invoice_id IS NULL OR p.parent_invoice_id=p.customer_invoice_id) AND p.created_at >= e.created_at'))
    ]);
 };
 
@@ -65,9 +70,8 @@ const groupDataByCustomerId = data => {
 };
 
 const isParent = invoice => invoice.parent_invoice_id === null || invoice.parent_invoice_id === undefined || Number(invoice.parent_invoice_id) === Number(invoice.customer_invoice_id);
-const dateKey = value => dayjs(value).format('YYYY-MM-DD');
 const byNewest = (a, b) => {
-   const dateDiff = new Date(b.invoice_date) - new Date(a.invoice_date);
+   const dateDiff = toISODateString(b.invoice_date).localeCompare(toISODateString(a.invoice_date));
    if (dateDiff !== 0) return dateDiff;
    const createdDiff = new Date(b.created_at) - new Date(a.created_at);
    if (createdDiff !== 0) return createdDiff;
@@ -86,12 +90,12 @@ const currentChainsSummary = customerInvoices => {
    if (!parents.length) return { newestParent: null, currentParents: [], outstandingTotal: 0, outstandingRecords: [] };
 
    const newestParent = parents[0];
-   const newestDate = dateKey(newestParent.invoice_date);
-   const currentParents = parents.filter(parent => dateKey(parent.invoice_date) === newestDate);
+   const newestDate = toISODateString(newestParent.invoice_date);
+   const currentParents = parents.filter(parent => toISODateString(parent.invoice_date) === newestDate);
 
    const outstandingRecords = currentParents
       .map(parent => {
-         const chainRows = customerInvoices.filter(row => Number(row.customer_invoice_id) === Number(parent.customer_invoice_id) || Number(row.parent_invoice_id) === Number(parent.customer_invoice_id));
+         const chainRows = customerInvoices.filter(row => !isParent(row) && Number(row.parent_invoice_id) === Number(parent.customer_invoice_id));
          // Latest snapshot carries the authoritative remaining (falls back to the parent row).
          return chainRows.sort((a, b) => new Date(b.created_at) - new Date(a.created_at) || Number(b.customer_invoice_id) - Number(a.customer_invoice_id))[0] || parent;
       })
@@ -109,13 +113,8 @@ const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactio
          const { newestParent, outstandingTotal, outstandingRecords } = currentChainsSummary(customerInvoices);
          const newestParentCreatedAt = newestParent ? new Date(newestParent.created_at) : null;
 
-         // Unbilled work = every transaction not yet stamped with a statement,
-         // through the billing date, with no lower bound — the SAME rule the billing engine uses
-         // (getTransactionsByCustomerID). Filtering on transaction_date > the last
-         // statement date hid back-dated or missed work for good: the engine would
-         // have billed it, but the customer never appeared in this list.
-         const customerTransactions = transactionsByCustomer[customer_id] || [];
-         const unbilledTransactions = customerTransactions.filter(transaction => !transaction.customer_invoice_id && dateKey(transaction.transaction_date) <= today);
+         // fetchData applies restrictWork, including the billing-day exception for recurring fees.
+         const unbilledTransactions = transactionsByCustomer[customer_id] || [];
 
          const customerRetainers = retainersByCustomer[customer_id] || [];
          const customerActiveRetainers = customerRetainers.filter(retainer => Number(retainer.current_amount) < 0 && retainer.is_retainer_active !== false);
@@ -126,7 +125,8 @@ const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactio
          const pendingWriteOffs = customerWriteOffs.filter(writeOff => Number(writeOff.writeoff_amount) < 0 && (!newestParentCreatedAt || new Date(writeOff.created_at) > newestParentCreatedAt));
 
          const customerPayments = paymentsByCustomer[customer_id] || [];
-         const pendingPayments = customerPayments.filter(payment => !newestParentCreatedAt || new Date(payment.created_at) > newestParentCreatedAt);
+         const pendingPayments = customerPayments.filter(payment => (!payment.customer_invoice_id && payment.funded_work_in_period) ||
+            !newestParentCreatedAt || new Date(payment.created_at) > newestParentCreatedAt);
 
          const hasOpenBalance = Math.abs(outstandingTotal) >= 0.005;
          if (!hasOpenBalance && !unbilledTransactions.length && !pendingWriteOffs.length && !pendingPayments.length && !(eventsByCustomer[customer_id] || []).length) {
@@ -139,7 +139,7 @@ const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactio
             .filter(t => t.is_transaction_billable)
             .reduce((acc, t) => acc + Number(t.total_transaction || 0), 0);
 
-         const billedToday = Boolean(newestParent) && dateKey(newestParent.invoice_date) === today;
+         const billedToday = Boolean(newestParent) && toISODateString(newestParent.invoice_date) === today;
 
          return {
             ...customer,
@@ -148,10 +148,10 @@ const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactio
             transaction_count: unbilledTransactions.length,
             invoice_count: outstandingRecords.length,
             write_off_count: pendingWriteOffs.length,
-            outstanding_invoice_total: Math.round(outstandingTotal * 100) / 100,
-            billable_transactions_total: Math.round(billableTransactionsTotal * 100) / 100,
+            outstanding_invoice_total: round2(outstandingTotal),
+            billable_transactions_total: round2(billableTransactionsTotal),
             last_invoice_number: newestParent ? newestParent.invoice_number : null,
-            last_invoice_date: newestParent ? dateKey(newestParent.invoice_date) : null,
+            last_invoice_date: newestParent ? toISODateString(newestParent.invoice_date) : null,
             // A statement was already finalized for this customer today. The Create
             // Invoice route skips these unless allowSameDayRebill is set; the grid
             // warns and excludes them from select-all.

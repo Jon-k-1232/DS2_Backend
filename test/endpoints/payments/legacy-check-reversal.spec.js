@@ -37,22 +37,21 @@ function fixture(tables = {}) {
          q.andWhere = (predicate, ...args) => typeof predicate === 'function'
             ? q.whereNull('parent_invoice_id') : andWhere(predicate, ...args);
       }
-      if (table === 'customer_payments') {
-         const andWhere = q.andWhere;
-         q.andWhere = (col, ...args) => args[0] === 'like'
-            ? q.whereIn(col, store.customer_payments.filter(p => p.note?.startsWith(args[1].slice(0, -1))).map(p => p.note))
-            : andWhere(col, ...args);
-      }
-      if (table === 'ar_applications as r') q.whereRaw = () => q;
-      if (table === 'ar_applications') q.whereNotExists = () => {
+      // Both subqueries exclude an entry once a reversal points at its id.
+      if (table === 'ar_applications as r' || table === 'client_credit_events as c') q.whereRaw = () => q;
+      if (table === 'ar_applications' || table === 'ar_applications as a') q.whereNotExists = () => {
          for (const row of store.ar_applications.filter(a => a.reversal_of)) q.whereNot('application_id', row.reversal_of);
+         return q;
+      };
+      if (table === 'client_credit_events as e') q.whereNotExists = () => {
+         for (const event of store.client_credit_events.filter(e => e.reversal_of)) q.whereNot('event_id', event.reversal_of);
          return q;
       };
       if (table === 'payment_receipts') {
          const insert = q.insert;
          q.insert = row => ({ onConflict: () => ({ ignore: () => insert(row) }) });
       }
-      const key = { ar_obligations: 'obligation_id', ar_applications: 'application_id', ar_obligation_carriers: 'carrier_id', customer_payments: 'payment_id' }[table];
+      const key = { ar_obligations: 'obligation_id', ar_applications: 'application_id', ar_obligation_carriers: 'carrier_id', client_credit_events: 'event_id', customer_payments: 'payment_id' }[table];
       if (key) {
          const insert = q.insert;
          const defaults = table === 'ar_applications' ? { direction: 1 } : {};
@@ -166,6 +165,30 @@ describe('legacy check reversal and same-evening reconciliation', () => {
       const [offset] = await db('ar_applications');
       assert.equal(offset.effective_date, reversal.payment_date);
       assert.equal(offset.carrying_invoice_id, carrier.customer_invoice_id);
+   });
+
+   it('reopens only the bounced $100 of a $300 credit use funded by two checks', async () => {
+      const checks = [{ ...original, payment_amount: '-100.00' }, { ...original, payment_id: 8, payment_amount: '-200.00' }];
+      const lot = { ...base, credit_id: 3, kind: 'statement_credit', source_key: 'issue-pending-credit/10',
+         amount: '300.00', effective_date: opening.as_of, created_at: recorded };
+      const debt = { ...base, obligation_id: 4, original_invoice_id: 11, source_key: 'issue/11', source_kind: 'issued_charges',
+         amount: '300.00', obligation_date: opening.as_of, effective_date: opening.as_of, created_at: recorded };
+      const use = { ...base, application_id: 5, obligation_id: debt.obligation_id, carrying_invoice_id: 11, credit_id: lot.credit_id,
+         amount: '300.00', source_kind: 'statement_credit', direction: 1, effective_date: opening.as_of, created_at: recorded };
+      const db = fixture({
+         customer_payments: checks, ar_derivations: [{ ...opening, manifest: { sources: [], paymentSources: checks.map(p => ({ ...p, customer_invoice_id: null })) } }],
+         ar_obligations: [debt], ar_applications: [use], client_credit_lots: [lot], client_credit_events: [
+            { ...base, event_id: 6, credit_id: lot.credit_id, application_id: use.application_id, amount: use.amount,
+               direction: -1, kind: 'application', effective_date: opening.as_of, created_at: recorded }
+         ]
+      });
+      const reversal = { ...original, payment_id: 9, payment_amount: '100.00', payment_date: '2026-11-01' };
+      await sync(db, 'payment', reversal, { reverseOf: checks[0].payment_id, carrierId: 11 });
+      const state = await ledger.read(db, scope);
+      assert.deepEqual(state.obligations.map(o => [o.original_invoice_id, o.openCents]), [[11, 10000]]);
+      assert.equal(state.applications.reduce((sum, a) => sum + Number(a.amount) * a.direction, 0), 200);
+      assert.equal(state.credits[0].availableCents, 0);
+      assert.equal(state.billedCents, 10000);
    });
 
    it('reverses a recorded application once without adding another obligation', async () => {

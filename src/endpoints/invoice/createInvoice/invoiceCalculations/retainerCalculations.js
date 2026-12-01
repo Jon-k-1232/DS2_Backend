@@ -1,8 +1,9 @@
+const { round2 } = require('../../../payments/ledger-helpers');
 const groupAndTotalRetainers = (customer_id, invoiceQueryData, hideRetainers) => {
    const customerRetainerRecords = invoiceQueryData.customerRetainers[customer_id] || [];
    const retainerRecords = groupRetainersByParent(customerRetainerRecords);
 
-   const retainerTotal = customerRetainerRecords ? retainerRecords.reduce((acc, retainerRecord) => acc + Number(retainerRecord.current_amount), 0) : 0;
+   const retainerTotal = round2(retainerRecords.reduce((acc, retainerRecord) => acc + Number(retainerRecord.current_amount), 0));
 
    if (isNaN(retainerTotal)) {
       console.log(`Retainer Total on customerID:${customer_id} is NaN`);

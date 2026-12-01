@@ -2,7 +2,7 @@
 const { createAppDb, closeDbs } = require('./_app-db');
 const fs=require('fs'),knex=require('knex'),jwt=require('jsonwebtoken'),supertest=require('supertest'),{performance}=require('perf_hooks');
 const app=require('../../src/app'),ctx=require('../../src/endpoints/billingEntities/entity-context');
-const original=require('../helpers/h10-original'),{bytes,digest}=require('../helpers/h10-equivalence');
+const original=require('../helpers/h10-original'),{bytes,digest,withoutStatementNumbers}=require('../helpers/h10-equivalence');
 const base='src/endpoints/',evidence={budgets:{},equivalence:[]};
 describe('H10 account-scale budgets and original-reader equivalence',function(){
  this.timeout(180000);let db,appDb,old,token,entities,customers,cutoff;
@@ -23,10 +23,12 @@ describe('H10 account-scale budgets and original-reader equivalence',function(){
   for(const e of entities)await ctx.run(e.billing_entity_id,async()=>{
    const actual=await require('../../'+modulePath).fetchInitialQueryItems(appDb,selection,1,{billingDate:cutoff.asOf});
    const expected=await original(modulePath).fetchInitialQueryItems(db,selection,1,{billingDate:cutoff.asOf});
-   await equal('pricing inputs business '+e.billing_entity_id,actual,expected);
+   await equal('pricing inputs business '+e.billing_entity_id,withoutStatementNumbers(actual),expected);
+   // The engine reads the additive statement numbers from both input sets alike.
+   const expectedInputs={...expected,statementNumbersByCustomerID:actual.statementNumbersByCustomerID};
    for(const showWriteOffs of [false,true]){
     const selected=Object.values(selection).map(c=>({...c,showWriteOffs}));
-    const a=engine.calculateInvoices(selected,actual),b=engine.calculateInvoices(selected,expected);
+    const a=engine.calculateInvoices(selected,actual),b=engine.calculateInvoices(selected,expectedInputs);
     for(let i=0;i<a.length;i++)await equal(`invoice ${a[i].customer_id}/${e.billing_entity_id}, showWriteOffs=${showWriteOffs}`,a[i],b[i]);
    }
    const eligibility=base+'invoice/invoiceEligibility/invoiceEligibility.js';
@@ -44,12 +46,16 @@ describe('H10 account-scale budgets and original-reader equivalence',function(){
  });
  for(const scopeName of ['default','all'])it(`original AR matches exactly in ${scopeName} business scope at current and historical cutoffs`,async()=>{
   const p=base+'accountsReceivable/accounts-receivable-service.js';
+  // a3b-D5 counts a retainer deposit as money received and excludes a retainer draw.
+  // scenario-A2-a3b-D5 exercises those fields. Preserve row order and every other field here.
+  const comparable=report=>({...report,rows:report.rows.map(({last_payment_date,last_payment_amount,has_work_since_last_payment,...row})=>row)});
   await ctx.run(scopeName==='default'?entities[0].billing_entity_id:null,async()=>{
    for(const asOf of [cutoff.asOf,'2025-12-31']){
     const options={...cutoff,asOf,limit:10000};
     const actual=await require('../../'+p).getAging(appDb,1,options),expected=await original(p).getAging(db,1,options);
     // AR's stable sort/pagination is part of its public contract.
-    expect(JSON.stringify(actual)).eq(JSON.stringify(expected));await equal(`AR ${scopeName}/${asOf}`,actual,expected);
+    const current=comparable(actual),frozen=comparable(expected);
+    expect(JSON.stringify(current)).eq(JSON.stringify(frozen));await equal(`AR ${scopeName}/${asOf}`,current,frozen);
    }
   });
  });

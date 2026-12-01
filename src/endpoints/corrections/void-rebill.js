@@ -2,7 +2,7 @@
 const {randomUUID}=require('crypto');
 const service=require('./corrections-service'),ctx=require('../billingEntities/entity-context');
 const v=require('../payments/receipt-values'),ledger=require('../payments/receipt-ledger'),receipts=require('../payments/receipts-service');
-const {id,reason,text,record}=require('../../utils/ledgerAction'),{ruleError}=require('../payments/ledger-helpers');
+const {id,reason,text,record}=require('../../utils/ledgerAction'),{ruleError,ledgerNow}=require('../payments/ledger-helpers');
 const invoices=require('../invoice/invoice-service'),locks=require('../invoice/sentInvoiceLocks');
 const {sha}=require('../billingEntities/entities-service');
 const {availableHeldCents}=require('../payments/receipt-exceptions');
@@ -154,7 +154,9 @@ async function replacement(trx,scope,original,spec,actorId,pending){
  const path=await require('../../pdfCreator/zipOrchestrator').createAndSaveZip([{buffer,metadata:{customerID:scope.customerId,type:'pdf',displayName:'Corrected_invoice'}}],account,'invoicing/invoice_images',`${detail.invoiceNumber}.zip`,{runID:randomUUID(),customerID:scope.customerId});
  const {newInvoiceObject,stampPayments}=require('../invoice/invoiceDataInsertions/dataInsertionOrchestrator');
  const object=newInvoiceObject(detail,{[scope.customerId]:path},actorId,spec.date);
- const parent=await invoices.createInvoice(trx,{...object,billing_entity_id:scope.entityId});
+ // The void snapshot and releases above were stamped clock_timestamp(); the column
+ // default now() is the transaction start and would sort the replacement before them.
+ const parent=await invoices.createInvoice(trx,{...object,billing_entity_id:scope.entityId,created_at:ledgerNow(trx)});
  await invoices.zeroOutAbsorbedInvoices(trx,scope.accountId,scope.customerId,parent,targets.map(t=>t.parent.customer_invoice_id));
  await stampPayments(trx,parent,detail.payments.allPaymentRecords.map(p=>p.payment_id));
  await require('../payments/receipt-finalize').append(trx,scope,parent,detail,actorId);

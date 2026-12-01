@@ -8,6 +8,7 @@ const { canonicalSourceFile, pendingPaymentsService, PAYMENTS_PENDING_PREFIX, PA
 const { validatePendingPaymentExists, validateCanApprove, validateCanDelete } = require('./pendingPayments-logic');
 const { buildCreatePaymentInput, createPaymentCore, buildLedgerTablesPayload } = require('../payments/payment-logic');
 const { appendNoteMarker } = require('../payments/ledger-helpers');
+const { validLedgerDate } = require('../../utils/ledgerInput');
 const { clientSafeMessage } = require('../../utils/clientError');
 const { committedResponse } = require('../../utils/committedResponse');
 const { isSafeBareFilename } = require('../../utils/downloadAuthorization');
@@ -163,6 +164,9 @@ pendingPaymentsRouter.route('/approve/:accountID/:userID').post(jsonParser, asyn
          throw httpError(400, 'payment is required.');
       }
 
+      // The posted date must be a real calendar day exactly as written (the createPayment route checks the same
+      // before it maps the body); a number or other shape would otherwise reach the DATE column re-interpreted.
+      if (!validLedgerDate(payment.transactionDate)) throw httpError(400, 'A valid payment date is required.');
       const input = buildCreatePaymentInput(sanitizeFields(payment), accountID, req.user?.user_id);
 
       const result = await db.transaction(async trx => {

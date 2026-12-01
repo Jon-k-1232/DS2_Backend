@@ -64,7 +64,10 @@ const OPS = {
    '>': _cmp((a, b) => a > b),
    '<': _cmp((a, b) => a < b),
    '>=': _cmp((a, b) => a >= b),
-   '<=': _cmp((a, b) => a <= b)
+   '<=': _cmp((a, b) => a <= b),
+   // SQL LIKE: % is any run of characters, _ is exactly one; everything else matches literally.
+   like: (a, b) => a !== null && a !== undefined && b !== null && b !== undefined
+      && new RegExp(`^${String(b).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '[\\s\\S]*').replace(/_/g, '[\\s\\S]')}$`).test(String(a))
 };
 
 const RAW = Symbol('stubDb.raw');
@@ -167,6 +170,7 @@ const buildStubDb = (tables = {}, rawQuery) => {
          if (sql !== 'lower(btrim(display_name)) = lower(btrim(?))') throw new Error('stubDb: unsupported whereRaw');
          return add('and', row => row.display_name != null && bindings[0] != null && String(row.display_name).trim().toLowerCase() === String(bindings[0]).trim().toLowerCase());
       };
+      b.orWhereColumn = (left, right) => add('or', row => row[_col(left)] != null && _eq(row[_col(left)], row[_col(right)]));
       b.orWhere = (...args) => add('or', predicate(args));
       b.whereNot = (...args) => {
          const p = predicate(args);
@@ -276,8 +280,8 @@ const buildStubDb = (tables = {}, rawQuery) => {
       };
       b.sum = obj => {
          const [alias, field] = Object.entries(obj)[0];
-         const total = rows().reduce((a, r) => a + Number(r[_col(field)] || 0), 0);
-         return Promise.resolve([{ [alias]: total }]);
+         const agg = () => ({ [alias]: rows().reduce((a, r) => a + Number(r[_col(field)] || 0), 0) });
+         return { first: async () => agg(), then: (resolve, reject) => Promise.resolve([agg()]).then(resolve, reject) };
       };
       // `.count({ alias: '*' })[.first()]` → [{ alias: n }] / { alias: n } (statement deletion's re-check).
       b.count = (obj = { count: '*' }) => {

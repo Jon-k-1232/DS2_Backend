@@ -1,12 +1,7 @@
-const { billingDateToday } = require('../invoice/billingDate');
-// Independent audit engine.
-//
-// This intentionally does NOT share code with invoice-service / postInvoiceCreation.
-// The whole point of an audit is to recompute from raw rows and report any
-// disagreement with the values the app already shows. If we reused the app's
-// helpers, the audit could not detect drift caused by those helpers.
-
-const round2 = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+const { billingDateToday, toISODateString } = require('../invoice/billingDate');
+const { round2 } = require('../payments/ledger-helpers');
+// Audit recomputes balances from raw ledger rows so it can detect drift in invoice
+// pricing. Both views use the firm's billing calendar and the same cent-rounding rule.
 const abs = n => Math.abs(Number(n) || 0);
 const num = n => Number(n) || 0;
 
@@ -14,7 +9,8 @@ const fmtDate = d => {
    if (!d) return null;
    const dt = d instanceof Date ? d : new Date(d);
    if (Number.isNaN(dt.getTime())) return null;
-   return dt.toISOString().slice(0, 10);
+   // A PostgreSQL DATE is a calendar value, delivered as a string or local midnight.
+   return toISODateString(typeof d === 'string' && /^\d{4}-\d{2}-\d{2}/.test(d) ? d : dt);
 };
 
 const fmtDateTime = d => {
@@ -23,6 +19,8 @@ const fmtDateTime = d => {
    if (Number.isNaN(dt.getTime())) return null;
    return dt.toISOString();
 };
+
+const timestampDay = d => fmtDateTime(d)?.slice(0, 10) ?? null;
 
 const toMs = d => {
    if (d === null || d === undefined || d === '') return null;
@@ -149,7 +147,7 @@ const buildInvoiceChains = invoices => {
       const rootId = inv.parent_invoice_id || inv.customer_invoice_id;
       if (!chains.has(rootId)) chains.set(rootId, { rootId, parent: null, snapshots: [] });
       const chain = chains.get(rootId);
-      if (!inv.parent_invoice_id) chain.parent = inv;
+      if (isStatementRow(inv)) chain.parent = inv;
       else chain.snapshots.push(inv);
    });
    chains.forEach(chain => {
@@ -323,7 +321,7 @@ const detectDiscrepancies = ({
                severity: 'info',
                invoice_number: linked.invoice_number,
                writeoff_id: w.writeoff_id,
-               detail: `Writeoff of $${amt.toFixed(2)} (entered ${fmtDate(w.created_at)}, reason: "${w.writeoff_reason || '—'}") is linked to ${linked.invoice_number} which is already paid in full. The billing engine treats this as a credit on the customer's next invoice. If that was intentional (refund/credit), no action needed. If it was meant to retroactively adjust a paid invoice, the customer will be under-billed by $${amt.toFixed(2)} on their next statement.`,
+               detail: `Writeoff of $${amt.toFixed(2)} (entered ${timestampDay(w.created_at)}, reason: "${w.writeoff_reason || '—'}") is linked to ${linked.invoice_number} which is already paid in full. The billing engine treats this as a credit on the customer's next invoice. If that was intentional (refund/credit), no action needed. If it was meant to retroactively adjust a paid invoice, the customer will be under-billed by $${amt.toFixed(2)} on their next statement.`,
                diff_amount: amt
             });
          }
@@ -478,7 +476,7 @@ const buildChronologicalLedger = ({ invoices, payments, writeoffs, transactions,
    // document when work was formally billed but do NOT change the running
    // balance, because the underlying transactions already accounted for it.
    invoices
-      .filter(i => !i.parent_invoice_id)
+      .filter(isStatementRow)
       .forEach(i => {
          events.push({
             date: fmtDate(i.invoice_date),
@@ -501,7 +499,7 @@ const buildChronologicalLedger = ({ invoices, payments, writeoffs, transactions,
       .forEach(r => {
          const transferredIn = num(r.credit_transferred_in) > 0;
          events.push({
-            date: fmtDate(r.created_at),
+            date: timestampDay(r.created_at),
             sort_ts: new Date(r.created_at).getTime(),
             type: transferredIn ? 'retainer_credit_transfer_in' : 'retainer_established',
             description: `${transferredIn ? 'Noncash credit transferred in' : 'Retainer established'}: ${r.display_name || r.type_of_hold || 'Retainer'} — $${round2(abs(r.starting_amount)).toFixed(2)}${r.form_of_payment ? ` (${r.form_of_payment})` : ''}`,
@@ -513,7 +511,7 @@ const buildChronologicalLedger = ({ invoices, payments, writeoffs, transactions,
       });
 
    retainers.filter(r => num(r.credit_transferred_out) > 0).forEach(r => events.push({
-      date: fmtDate(r.created_at), sort_ts: new Date(r.created_at).getTime(),
+      date: timestampDay(r.created_at), sort_ts: new Date(r.created_at).getTime(),
       type: 'retainer_credit_transfer_out', reference_id: r.retainer_id,
       description: `Noncash credit transferred out: $${round2(num(r.credit_transferred_out)).toFixed(2)}`,
       charge: 0, credit: 0, note: r.note || null
@@ -736,7 +734,7 @@ const auditCustomerLedger = ({ customer, invoices, payments, writeoffs, transact
       return aD.localeCompare(bD);
    });
 
-   const parentInvoices = invoices.filter(i => !i.parent_invoice_id);
+   const parentInvoices = invoices.filter(isStatementRow);
 
    // The newest statement drives two different gates, mirroring the engine:
    //   lastBillDate (its invoice_date) — which CHAINS are current (rolling
@@ -810,14 +808,23 @@ const auditCustomerLedger = ({ customer, invoices, payments, writeoffs, transact
          return new Date(d).toISOString().slice(0, 10) === new Date(newestDate).toISOString().slice(0, 10);
       };
       const newestGroup = chainsByDateDesc.filter(c => isSameDate(c.invoice_date));
-      outstanding_invoices = round2(
-         newestGroup.reduce((s, c) => s + c.actual_remaining_used, 0)
-      );
+      // a2b-D2, as the engine and AR (absorptionMarkers): a newest chain marked absorbed
+      // by a statement that exists is carried there, not counted again; with no absorber
+      // its remaining stays in the balance.
+      const statementNumbers = new Set(parentInvoices.map(p => p.invoice_number));
+      const carried = c => {
+         const chain = chains.get(c.root_id);
+         return require('../invoice/absorptionMarkers').carriedByAbsorber([chain?.parent, chain?.snapshots[chain.snapshots.length - 1]], statementNumbers);
+      };
+      const counted = newestGroup.filter(c => !carried(c));
+      outstanding_invoices = round2(counted.reduce((s, c) => s + c.actual_remaining_used, 0));
       // A same-day statement that a later run absorbed on purpose (zeroed and
       // stamped absorbed_by — zeroOutAbsorbedInvoices works by chain identity,
       // so an explicitly allowed same-day re-bill absorbs the first run) is not
-      // a duplicate; only live same-day parents are flagged.
-      const liveNewestGroup = newestGroup.filter(g => g.actual_remaining_used !== 0);
+      // a duplicate; only live same-day parents are flagged. The warning reads the
+      // same uncarried group as the total: a carried source with a stale balance
+      // is already inside its carrier and is not a second statement to delete.
+      const liveNewestGroup = counted.filter(g => g.actual_remaining_used !== 0);
       if (liveNewestGroup.length > 1) {
          liveNewestGroup.forEach(g => {
             duplicateSameDayParents.push({
@@ -860,17 +867,22 @@ const auditCustomerLedger = ({ customer, invoices, payments, writeoffs, transact
    // with that entry — only once the entry is inside the work period, and then
    // even if it was created before the newest statement.
    const workCutoff = workThroughDate < billingDate ? workThroughDate : billingDate;
-   const firstUnbilledByDraw = new Map();
-   for (const t of transactions) {
-      if (t.customer_invoice_id || t.retainer_id == null) continue;
-      const id = String(t.retainer_id);
-      if (!firstUnbilledByDraw.has(id)) firstUnbilledByDraw.set(id, t);
+   const inWorkPeriod = t => (t.transaction_day || fmtDate(t.transaction_date)) <= (t.recurring_occurrence_id ? billingDate : workCutoff);
+   const dueDraws = new Set();
+   const deferredDraws = new Set();
+   for (const charge of transactions) {
+      if (charge.customer_invoice_id || charge.retainer_id == null || !charge.transaction_date) continue;
+      const draws = inWorkPeriod(charge) ? dueDraws : deferredDraws;
+      draws.add(String(charge.retainer_id));
    }
    const isNextBillPayment = p => {
-      const drawId = /\[retainer_draw:(\d+)\]/.exec(p.note || '')?.[1];
-      const charge = firstUnbilledByDraw.get(drawId);
-      if (!charge || !charge.transaction_date) return isPendingNextBill(p);
-      return (charge.transaction_day || fmtDate(charge.transaction_date)) <= (charge.recurring_occurrence_id ? billingDate : workCutoff);
+      // One outside charge vetoes the whole draw, even if a different marker qualifies.
+      let hasChargeInPeriod = false;
+      for (const [, id] of (p.note || '').matchAll(/\[retainer_draw:(-?\d+)\]/g)) {
+         if (deferredDraws.has(id)) return false;
+         if (dueDraws.has(id)) hasChargeInPeriod = true;
+      }
+      return hasChargeInPeriod || isPendingNextBill(p);
    };
    const unbilled_payments = round2(
       payments
@@ -906,8 +918,8 @@ const auditCustomerLedger = ({ customer, invoices, payments, writeoffs, transact
    const unbilledByJob = {};
    let unbilled_billable_on_jobs = 0;
    transactions
-      .filter(t => !t.customer_invoice_id && (t.customer_job_id || t.recurring_occurrence_id) && (!t.transaction_date ||
-         (t.transaction_day || fmtDate(t.transaction_date)) <= (t.recurring_occurrence_id ? billingDate : (workThroughDate < billingDate ? workThroughDate : billingDate))))
+      .filter(t => !t.customer_invoice_id && t.billable_on_statement !== false && (t.customer_job_id || t.recurring_occurrence_id) &&
+         (!t.transaction_date || inWorkPeriod(t)))
       .forEach(t => {
          if (!(t.customer_job_id in unbilledByJob)) unbilledByJob[t.customer_job_id] = 0;
          if (t.is_transaction_billable) {

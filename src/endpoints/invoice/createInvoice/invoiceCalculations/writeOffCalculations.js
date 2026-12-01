@@ -1,3 +1,5 @@
+const { round2 } = require('../../../payments/ledger-helpers');
+const { toISODateString } = require('../../billingDate');
 const groupAndTotalWriteOffs = (customer_id, invoiceQueryData, showWriteOffs) => {
    // Fetch the transactions and write-offs related to the customer_id
    const customerWriteOffRecords = invoiceQueryData.customerWriteOffs[customer_id] || [];
@@ -23,14 +25,14 @@ const groupAndTotalWriteOffs = (customer_id, invoiceQueryData, showWriteOffs) =>
    const isAbsorbedChainCredit = writeOff => {
       if (!writeOff.customer_invoice_id) return true; // job-level: not chain-linked
       if (!lastBillDate || !writeOff.linked_chain_invoice_date) return true;
-      return new Date(writeOff.linked_chain_invoice_date) < new Date(lastBillDate);
+      return toISODateString(writeOff.linked_chain_invoice_date) < toISODateString(lastBillDate);
    };
 
    // Calculate the write-off total (engine math — excludes current-chain
    // write-offs already reflected in the outstanding balance)
-   const writeOffTotal = showWriteOffs
-      ? customerWriteOffRecords.filter(isAbsorbedChainCredit).reduce((acc, writeOffRecord) => acc + Number(writeOffRecord.writeoff_amount), 0)
-      : writeOffsByInvoice.filter(isAbsorbedChainCredit).reduce((acc, writeOffRecord) => acc + Number(writeOffRecord.writeoff_amount), 0);
+   const listed = showWriteOffs ? customerWriteOffRecords : writeOffsByInvoice;
+   const sumWriteOffs = rows => round2(rows.reduce((sum, row) => sum + Number(row.writeoff_amount), 0));
+   const writeOffTotal = sumWriteOffs(listed.filter(isAbsorbedChainCredit));
 
    // Validation checks
    if (isNaN(writeOffTotal)) {
@@ -50,13 +52,7 @@ const groupAndTotalWriteOffs = (customer_id, invoiceQueryData, showWriteOffs) =>
    // writeOffsListedTotal sums the records the bill actually lists so the
    // printed total always matches the printed rows (current-chain write-offs
    // are listed but excluded from the engine total above).
-   if (!showWriteOffs) {
-      const writeOffsListedTotal = writeOffsByInvoice.reduce((acc, writeOffRecord) => acc + Number(writeOffRecord.writeoff_amount), 0);
-      return { writeOffTotal, writeOffsListedTotal, writeOffRecords: writeOffsByInvoice, allWriteOffRecords: writeOffsByJob };
-   }
-
-   const writeOffsListedTotal = customerWriteOffRecords.reduce((acc, writeOffRecord) => acc + Number(writeOffRecord.writeoff_amount), 0);
-   return { writeOffTotal, writeOffsListedTotal, writeOffRecords: customerWriteOffRecords, allWriteOffRecords: customerWriteOffRecords };
+   return { writeOffTotal, writeOffsListedTotal: sumWriteOffs(listed), writeOffRecords: listed, allWriteOffRecords: showWriteOffs ? customerWriteOffRecords : writeOffsByJob };
 };
 
 module.exports = { groupAndTotalWriteOffs };

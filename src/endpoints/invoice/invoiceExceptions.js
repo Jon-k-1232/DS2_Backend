@@ -64,6 +64,10 @@ async function flag(db, { accountId, invoiceId, actor, body }) {
    if (new Set(paymentIds).size !== paymentIds.length) throw ruleError('Select each payment only once.', 400);
    return db.transaction(async trx => {
       const parent = await parentFor(trx, accountId, invoiceId, true);
+      // Flagging records history on an issued statement (legacy issuance evidence
+      // included), so the validated reason is its ledger reason before any write,
+      // as for the reversal: the inactive-business guard (migration 058) accepts it.
+      await require('../../utils/ledgerAction').actionContext(trx, actor, body.reason.trim());
       const issue = await issueFor(trx, parent, actor);
       const history = await readHistory(trx, accountId, invoiceId);
       const selected = [];
@@ -109,6 +113,13 @@ async function transition(db, { accountId, invoiceId, exceptionId, actor, action
       const selected = await trx('invoice_exception_payments').where({ exception_id: exceptionId }).orderBy('payment_id');
       let state, detail = { reason: exception.reason }, artifactKey;
       if (action === 'reverse') {
+         // Recording a bounced check is history on an issued statement, not new
+         // business. The exception's reason is the ledger reason of the reversal and
+         // the child snapshot it appends, so the audit records it and the
+         // inactive-business guard (migration 058) accepts them. New statements and
+         // new payments are still refused for an inactive business by the route
+         // selection (entity-context requireEntity).
+         await require('../../utils/ledgerAction').actionContext(trx, actor, exception.reason);
          const before = await payments.getCurrentChainTargets(trx, accountId, parent.customer_id);
          const reversalIds = [];
          const retainerCancellations = [];

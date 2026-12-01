@@ -1,3 +1,4 @@
+const { round2 } = require('../../../payments/ledger-helpers');
 const groupAndTotalTransactions = (customer_id, invoiceQueryData, showWriteOffs) => {
    const customerTransactions = invoiceQueryData.customerTransactions[customer_id] || [];
    const customerWriteOffRecords = invoiceQueryData.customerWriteOffs[customer_id] || [];
@@ -22,7 +23,7 @@ const addAdjustmentOnlyJobGroups = (transactionsGroupedByJob, groupedWriteOffs) 
       if (transactionsGroupedByJob[jobID]) return;
       const creditRows = records.filter(writeOff => !writeOff.customer_invoice_id);
       if (!creditRows.length) return;
-      const total = creditRows.reduce((acc, writeOff) => acc + Number(writeOff.writeoff_amount), 0);
+      const total = round2(creditRows.reduce((acc, writeOff) => acc + Number(writeOff.writeoff_amount), 0));
       transactionsGroupedByJob[jobID] = {
          jobDescription: creditRows[0].job_description || (jobID === UNASSIGNED_JOB_KEY ? 'General credit' : 'Adjustment'),
          customerID: creditRows[0].customer_id,
@@ -74,7 +75,7 @@ const groupAndTotalTransactionsByJob = (customerTransactions, groupedWriteOffs) 
          // Access the write off records for the current job, if they exist
          const jobWriteOffRecords = groupedWriteOffs[currentJobKey] || [];
          // Total the jobs write offs
-         const jobWriteOffTotal = jobWriteOffRecords.length ? jobWriteOffRecords.reduce((acc, curr) => acc + Number(curr.writeoff_amount), 0) : 0;
+         const jobWriteOffTotal = round2(jobWriteOffRecords.reduce((acc, curr) => acc + Number(curr.writeoff_amount), 0));
          // Create Job Object
          prev[currentJobKey] = { jobDescription, customerID, jobID: transaction.customer_job_id, jobTotal: 0 + jobWriteOffTotal, jobWriteOffTotal, jobWriteOffRecords, transactionRecords: [] };
       }
@@ -101,8 +102,9 @@ const totalGroupedJobsByCustomer = (transactionsGroupedByJob, customerTransactio
    return Object.values(transactionsGroupedByJob).reduce((acc, curr) => {
       if (!acc.transactionRecords) acc = { transactionsTotal: 0, transactionRecords: [], allTransactionRecords: customerTransactions };
 
+      curr.jobTotal = round2(curr.jobTotal);
       acc.transactionRecords.push(curr);
-      acc.transactionsTotal += Number(curr.jobTotal);
+      acc.transactionsTotal = round2(acc.transactionsTotal + curr.jobTotal);
 
       if (isNaN(acc.transactionsTotal)) {
          console.log('Transaction Total is NaN');

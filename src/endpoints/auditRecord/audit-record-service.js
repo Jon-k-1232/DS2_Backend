@@ -37,9 +37,23 @@ function balance(state, customerId, billingDate, entityId=null, legacy=new Map()
       return exact({...row,billing_entity_id:row.billing_entity_id ?? openingScopes.get(`${table}:${row[key]}`) ?? legacy.get(`${table}:${row[key]}`) ?? null});
    }).filter(row=>!entityId || ['customers','customer_invoices'].includes(table) || Number(row.billing_entity_id)===Number(entityId));
    const invoices=require('../billingEntities/cutover-projection').project(rows('customer_invoices'),[...(state.billing_cutover_allocations?.values() || [])],entityId);
+   const occurrences = new Map();
+   for (const occurrence of state.recurring_charge_occurrences?.values() || []) {
+      occurrences.set(occurrence.transaction_id, occurrence);
+   }
+   const transactions = rows('customer_transactions').map(t => {
+      const occurrence = occurrences.get(t.transaction_id);
+      // Live Audit reads the raw job assignment: a null business is shared even
+      // when a legacy attribution assigns the job to a business for reporting.
+      const job = state.customer_jobs?.get(String(t.customer_job_id));
+      const visibleJob = Boolean(job && job.account_id === t.account_id &&
+         (job.billing_entity_id == null || job.billing_entity_id === t.billing_entity_id));
+      return { ...t, recurring_occurrence_id: occurrence?.occurrence_id,
+         billable_on_statement: occurrence ? occurrence.state !== 'skipped' : visibleJob };
+   });
    const result = auditCustomerLedger({ customer: rows('customers')[0] || { customer_id: customerId },
       invoices, payments: rows('customer_payments'), writeoffs: rows('customer_writeoffs'),
-      transactions: rows('customer_transactions').map(t=>({...t,recurring_occurrence_id:rows('recurring_charge_occurrences').find(o=>o.transaction_id===t.transaction_id)?.occurrence_id})), retainers: rows('customer_retainers_and_prepayments'),
+      transactions, retainers: rows('customer_retainers_and_prepayments'),
       retainerEvents: rows('retainer_events'), corrections:rows('correction_postings'), billingDate });
    const lots=rows('client_credit_lots'),creditEvents=rows('client_credit_events');
    const heldCredit=money(lots.filter(l=>l.kind==='held_receipt').reduce((n,l)=>n+Number(l.amount)+creditEvents.filter(e=>e.credit_id===l.credit_id).reduce((m,e)=>m+Number(e.amount)*e.direction,0),0));

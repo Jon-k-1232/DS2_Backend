@@ -108,8 +108,9 @@ describe('report CSV builders', () => {
             is_customer_active: false
          }
       ]);
-      expect(lines[0]).to.equal('Customer,0-30,31-60,61-90,>90,Total Owed,Most Recent Invoice,Last Payment,Oldest Open Charge,Days Since Oldest Open Charge,Active Customer');
-      expect(lines[1]).to.equal('"Estate, Joe",0,0,0,150.00,150.00,2025-04-14,2025-02-26,2025-03-05,567,No');
+      // a3b-D3: "Unknown age" is appended after the original columns, which keep their positions.
+      expect(lines[0]).to.equal('Customer,0-30,31-60,61-90,>90,Total Owed,Most Recent Invoice,Last Payment,Oldest Open Charge,Days Since Oldest Open Charge,Active Customer,Unknown age');
+      expect(lines[1]).to.equal('"Estate, Joe",0,0,0,150.00,150.00,2025-04-14,2025-02-26,2025-03-05,567,No,0');
    });
 
    it('client-rates CSV keeps negative margins numeric and neutralises names', () => {

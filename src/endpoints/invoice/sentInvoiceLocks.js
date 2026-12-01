@@ -32,15 +32,24 @@ async function captureIssue(trx, parent, payload, actor) {
       issue.issued_by = parent.created_by_user_id || actor;
    }
    const [saved] = await trx('invoice_issues').insert(issue).returning('*');
+   // Locks are per business: only rows of the statement's own business become
+   // members. A selected business already reads through its views; a caller with
+   // no selection (a legacy issue recorded by an exception flag) would otherwise
+   // lock the client's rows in every other business. The issuer is the business
+   // the guard trigger saved on the issue row (selection, else the statement's
+   // effective business): an unscoped read of a reviewed split root returns one
+   // row per business allocation, so it cannot name the issuer.
+   const sameBusiness = (q, table, key) => saved.billing_entity_id == null ? q
+      : q.whereRaw('ds2_effective_entity(account_id, ?, ??, billing_entity_id) IS NOT DISTINCT FROM ?::integer', [table, key, saved.billing_entity_id]);
    // The statement includes this customer's ledger basis through the issuance
    // boundary, plus stamped work. Pending, unbilled work remains editable, and
    // so does the unstamped auto 'Retainer' payment of such work: it bills with
    // its entry on a later statement (invoice-service.getPaymentsByCustomerID).
    for (const [table, key] of Object.entries(COMPATIBILITY_KEYS)) {
-      const q = trx(table).where({ account_id: parent.account_id, customer_id: parent.customer_id });
+      const q = sameBusiness(trx(table).where({ account_id: parent.account_id, customer_id: parent.customer_id }), table, key);
       if (table === 'customer_transactions') q.whereNotNull('customer_invoice_id');
       else if (payload) q.whereRaw('created_at <= (SELECT issued_at FROM invoice_issues WHERE account_id=? AND invoice_id=?)', [parent.account_id, parent.customer_invoice_id]);
-      else q.whereRaw('created_at <= (SELECT created_at FROM customer_invoices WHERE customer_invoice_id=?)', [parent.customer_invoice_id]);
+      else q.whereRaw('created_at <= (SELECT created_at FROM public.customer_invoices WHERE customer_invoice_id=?)', [parent.customer_invoice_id]);
       if (table === 'customer_payments') q.whereNot(held => held.whereNull('customer_payments.customer_invoice_id')
          .whereIn('customer_payments.payment_id', require('./invoice-service').unbilledLinkedCharges(trx, parent.account_id, [parent.customer_id])
             .select('draw_payment.payment_id')));
@@ -48,14 +57,17 @@ async function captureIssue(trx, parent, payload, actor) {
       if (rows.length) await trx('invoice_statement_members').insert(rows.map(row => ({ account_id: parent.account_id,
          invoice_id: parent.customer_invoice_id, table_name: table, record_id: row[key], snapshot: JSON.stringify(row) })));
    }
-   const events = await trx('retainer_events').where({account_id:parent.account_id,customer_id:parent.customer_id})
+   const events = await sameBusiness(trx('retainer_events').where({account_id:parent.account_id,customer_id:parent.customer_id}), 'retainer_events', 'event_id')
       .whereRaw('created_at <= (SELECT issued_at FROM invoice_issues WHERE account_id=? AND invoice_id=?)',[parent.account_id,parent.customer_invoice_id]);
    if(events.length) await trx('invoice_statement_members').insert(events.map(row=>({account_id:parent.account_id,invoice_id:parent.customer_invoice_id,table_name:'retainer_events',record_id:row.event_id,snapshot:JSON.stringify(row)})));
+   // These tables store their business directly; the issuer is the saved one, never the
+   // (possibly other allocation's) business of the parent row the caller read.
+   const issuer = saved.billing_entity_id ?? parent.billing_entity_id;
    for(const [table,key] of Object.entries({...SUBLEDGER_KEYS,...CORRECTION_KEYS})){
-      const rows=await trx(table).where({account_id:parent.account_id,customer_id:parent.customer_id,billing_entity_id:parent.billing_entity_id});
+      const rows=await trx(table).where({account_id:parent.account_id,customer_id:parent.customer_id,billing_entity_id:issuer});
       if(rows.length)await trx('invoice_statement_members').insert(rows.map(row=>({account_id:parent.account_id,invoice_id:parent.customer_invoice_id,table_name:table,record_id:row[key],snapshot:JSON.stringify(row)})));
    }
-   const recurring = await trx('recurring_charge_occurrences').where({account_id:parent.account_id,customer_id:parent.customer_id,billing_entity_id:parent.billing_entity_id,state:'issued'});
+   const recurring = await trx('recurring_charge_occurrences').where({account_id:parent.account_id,customer_id:parent.customer_id,billing_entity_id:issuer,state:'issued'});
    const recurringEvents = recurring.length ? await trx('recurring_occurrence_events').whereIn('occurrence_id',recurring.map(o=>o.occurrence_id)) : [];
    for(const [table,rows] of [['recurring_charge_occurrences',recurring],['recurring_occurrence_events',recurringEvents]]) if(rows.length)
       await trx('invoice_statement_members').insert(rows.map(row=>({account_id:parent.account_id,invoice_id:parent.customer_invoice_id,table_name:table,record_id:row[RECURRING_KEYS[table]],snapshot:JSON.stringify(row)})));

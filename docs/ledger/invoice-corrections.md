@@ -45,7 +45,7 @@ All routes are authenticated, scoped from the session account, and use real HTTP
 | GET | `/credit-memos/:recordID/pdf` | Verified original memo PDF |
 | POST | `/credit-memos/:memoID/reversals` | `entityId,reason,date?,ledgerFingerprint`; immutable reversal |
 | GET | `/credit-memos/reversals/:recordID/pdf` | Verified compensating PDF |
-| GET | `/credits/:creditID/refundable` | Source credit, remaining amount and fingerprint |
+| GET | `/credits/:creditID/refundable` | Source credit, `refundableCents` and fingerprint. Optional `?date=YYYY-MM-DD` previews a backdated refund. Issued statement credit is refundable only up to the negative billed balance, on that date and today (never more than the lot); credit from a check flagged as bounced is not refundable (0) while `credit.availableCents` still shows the held balance |
 | POST | `/credits/:creditID/refunds` | `entityId,amount,date,method,reference?,reason,ledgerFingerprint` |
 | GET | `/refunds` | Same register pagination/filter contract |
 | GET | `/refunds/:recordID` | Immutable refund/source metadata |

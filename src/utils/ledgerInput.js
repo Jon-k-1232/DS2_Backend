@@ -33,6 +33,28 @@ function validateWriteOffDate(value) {
    if (value.slice(0, 10) > billingDateToday()) invalid("A write-off can't be dated after today.");
 }
 
+// customer_payments.payment_reference_number (and the retainer column that receives the same reference) is
+// varchar(50): migrations/tables.sql, CREATE TABLE customer_payments / customer_retainers_and_prepayments.
+const PAYMENT_REFERENCE_MAX = 50;
+
+// Every writer that stores a payment or receipt reference in those columns calls this first, so an
+// over-long value is a 400 with the limit named and never a Postgres 22001 (HTTP 500).
+function assertPaymentReference(value, label = 'Payment reference') {
+   if (value == null) return;
+   if ([...String(value)].length > PAYMENT_REFERENCE_MAX) invalid(`${label} supports at most ${PAYMENT_REFERENCE_MAX} characters.`);
+}
+
+// A payment records money that has already arrived: its date is a SQL DATE and may not be after today on the
+// firm's billing calendar (America/Phoenix; the same "today" the receipt cutoffs use). The submitted calendar
+// day counts, including for an ISO timestamp with an offset.
+function assertPaymentDateNotFuture(value) {
+   // A number would be read as milliseconds since 1970 here but handed to the DATE column as written, so only a
+   // written calendar day (string) or a Date is a payment date.
+   if (!(typeof value === 'string' && validLedgerDate(value)) && !(value instanceof Date && !Number.isNaN(value.getTime()))) invalid('A valid payment date is required.');
+   const day = typeof value === 'string' ? value.slice(0, 10) : dayjs(value).format('YYYY-MM-DD');
+   if (day > billingDateToday()) invalid("A payment can't be dated in the future. Enter the day the money was received.");
+}
+
 // A retainer refund/adjustment records something that already happened, so its
 // event_date follows the write-off rule: a real calendar day, never after today.
 function validateRetainerEventDate(value) {
@@ -64,6 +86,8 @@ function validateLedgerInput(data, kind, { update = false } = {}) {
 
    if (kind === 'writeoff' && (!update || data.selectedDate !== undefined)) validateWriteOffDate(data.selectedDate);
    if (kind === 'payment' && (!update || data.transactionDate !== undefined) && !validLedgerDate(data.transactionDate)) invalid('A valid payment date is required.');
+   // On update the stored date may legitimately already be later than today; updatePaymentCore refuses only a changed date.
+   if (kind === 'payment' && !update) assertPaymentDateNotFuture(data.transactionDate);
 
    const reasonKey = data.writeoffReason == null && data.writeOffReason !== undefined ? 'writeOffReason' : 'writeoffReason';
    const required = kind === 'writeoff' ? reasonKey : kind === 'retainer' ? 'typeOfHold' : null;
@@ -71,7 +95,7 @@ function validateLedgerInput(data, kind, { update = false } = {}) {
       const value = data[required];
       if (typeof value !== 'string' || !value.trim() || ['null', 'undefined'].includes(value)) invalid(kind === 'writeoff' ? 'A write-off reason is required.' : 'Select a type of hold (Retainer or Prepayment).');
    }
-   const textFields = kind === 'writeoff' ? [[reasonKey, 50]] : [['formOfPayment', 50], ['paymentReferenceNumber', 50], ...(kind === 'retainer' ? [['displayName', 100], ['typeOfHold', 50]] : [])];
+   const textFields = kind === 'writeoff' ? [[reasonKey, 50]] : [['formOfPayment', 50], ['paymentReferenceNumber', PAYMENT_REFERENCE_MAX], ...(kind === 'retainer' ? [['displayName', 100], ['typeOfHold', 50]] : [])];
    for (const [field, max] of [...textFields, ['note', null]]) {
       const value = data[field];
       if (value == null) continue;
@@ -81,4 +105,4 @@ function validateLedgerInput(data, kind, { update = false } = {}) {
    return data;
 }
 
-module.exports = { validateLedgerInput, validLedgerDate, validateWriteOffDate, validateRetainerEventDate };
+module.exports = { validateLedgerInput, validLedgerDate, validateWriteOffDate, validateRetainerEventDate, assertPaymentDateNotFuture, assertPaymentReference, PAYMENT_REFERENCE_MAX };

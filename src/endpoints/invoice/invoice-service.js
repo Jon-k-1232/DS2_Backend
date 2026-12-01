@@ -1,4 +1,4 @@
-const { billingDateToday } = require('./billingDate');
+const { billingDateToday, toISODateString } = require('./billingDate');
 const { lastBillGate } = require('./lastBillGates');
 /**
  * Restrict a payments / write-offs sub-query to rows NOT yet reflected on the
@@ -35,7 +35,7 @@ const hasLastBillGate = marker =>
 // An older parent's balance rolled into the next bill, even if its children were
 // written later. Keep every parent on the last bill date and those without a gate.
 const rolledIntoLastBill = (parent, lastBillDate) =>
-   lastBillDate && new Date(parent.invoice_date) < new Date(lastBillDate);
+   lastBillDate && toISODateString(parent.invoice_date) < toISODateString(lastBillDate);
 
 /**
  * Match every literal draw marker in the batch's notes. Compare as text so a
@@ -56,11 +56,17 @@ const unbilledLinkedCharges = (db, accountID, customerIDs) => db('customer_payme
    .whereNull('linked_charge.customer_invoice_id')
    .whereNotNull('linked_charge.retainer_id');
 
-const toISODateString = value => {
-   if (value instanceof Date && !Number.isNaN(value.getTime())) {
-      return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
-   }
-   return String(value).slice(0, 10);
+// Eligibility and pricing must test every still-unbilled charge linked to the payment.
+const paymentWorkPeriod = (db, accountID, customerIDs, options) => {
+   const work = { workThroughDate: options.billingDate || billingDateToday(), ...options };
+   const inPeriod = query => require('./workPeriod').restrictWork(query, db, 'linked_charge', work);
+   const paymentIDs = () => db('linked_charges as linked_charge').select('payment_id');
+   return {
+      linkedCharges: unbilledLinkedCharges(db, accountID, customerIDs)
+         .select('draw_payment.payment_id', 'linked_charge.transaction_id', 'linked_charge.transaction_date'),
+      inPeriodPayments: paymentIDs().where(inPeriod),
+      deferredCharges: paymentIDs().whereColumn('linked_charge.payment_id', 'customer_payments.payment_id').whereNot(inPeriod)
+   };
 };
 
 const buildActiveInvoicesQuery = (db, accountID) =>
@@ -179,7 +185,7 @@ const invoiceService = {
          .select('invoice_number')
          .from('customer_invoices')
          .where('account_id', accountID)
-         .whereNull('parent_invoice_id')
+         .andWhere(q => q.whereNull('parent_invoice_id').orWhereColumn('parent_invoice_id', 'customer_invoice_id'))
          .whereRaw('invoice_number ~ ?', [`^${safePrefix}-${safeYear}-[0-9]{5}$`])
          .orderByRaw("substring(invoice_number from '-([0-9]{5})$')::int DESC")
          .first();
@@ -355,15 +361,11 @@ const invoiceService = {
    // before that later statement's marker. Every other payment keeps the
    // created_at statement gate.
    async getPaymentsByCustomerID(db, accountID, customerIDs, lastBillDateLookup, options = {}) {
-      const { restrictWork } = require('./workPeriod');
-      const work = { workThroughDate: options.billingDate || billingDateToday(), ...options };
-      const chargeInPeriod = query => restrictWork(query, db, 'linked_charge', work);
-      const linkedPaymentIDs = () => db('linked_charges as linked_charge').select('payment_id');
+      const { linkedCharges, inPeriodPayments, deferredCharges } = paymentWorkPeriod(db, accountID, customerIDs, options);
       // One statement: the per-client statement gates (applyLastBillGate) join as a relation.
       const gate = lastBillGate(customerIDs, lastBillDateLookup, 'customer_payments');
       const data = await db('customer_payments')
-         .with('linked_charges', unbilledLinkedCharges(db, accountID, customerIDs)
-            .select('draw_payment.payment_id', 'linked_charge.transaction_id', 'linked_charge.transaction_date'))
+         .with('linked_charges', linkedCharges)
          // switched to left join to include payments that are not attached to an invoice through a transaction. was just a 'join'.
          .leftJoin('customer_invoices', 'customer_invoices.customer_invoice_id', '=', 'customer_payments.customer_invoice_id')
          .modify(gate.join)
@@ -378,11 +380,10 @@ const invoiceService = {
             builder.whereRaw(gate.predicate);
             if (customerIDs.some(id => hasLastBillGate(lastBillDateLookup[id]))) {
                builder.orWhere(deferred => deferred.whereNull('customer_payments.customer_invoice_id')
-                  .whereIn('customer_payments.payment_id', linkedPaymentIDs().where(chargeInPeriod)));
+                  .whereIn('customer_payments.payment_id', inPeriodPayments));
             }
          })
-         .whereNotExists(linkedPaymentIDs()
-            .whereColumn('linked_charge.payment_id', 'customer_payments.payment_id').whereNot(chargeInPeriod))
+         .whereNotExists(deferredCharges)
          // The old statement had no ORDER BY; every consumer now sees one stable order.
          .orderBy(['customer_payments.customer_id', 'customer_payments.created_at', 'customer_payments.payment_id']);
 
@@ -462,8 +463,12 @@ const invoiceService = {
     * Include parent invoices that do not have children and have a remaining balance.
     * Include parent invoices along with all their children where at least one of the children still has a remaining balance.
     * Include parent invoices along with all their children where a payment has been made after the last invoice date, regardless of the remaining balance.
+    *
+    * statementNumbersByCustomerID (optional, filled in place): every parent statement
+    * number per customer, before any chain is pruned (a2b-D2: a fully paid absorber
+    * is pruned here, yet it still carries the chains it absorbed).
     */
-   async getOutstandingInvoices(db, accountID, customerIDs, lastBillDateLookup, { gridOnly = false } = {}) {
+   async getOutstandingInvoices(db, accountID, customerIDs, lastBillDateLookup, { gridOnly = false, statementNumbersByCustomerID } = {}) {
       const outstandingInvoices = {};
 
       // Fetch all parent invoices
@@ -472,8 +477,11 @@ const invoiceService = {
          .from('customer_invoices')
          .where('account_id', accountID)
          .whereIn('customer_id', customerIDs)
-         .andWhere('parent_invoice_id', null)
+         .andWhere(q => q.whereNull('parent_invoice_id').orWhereColumn('parent_invoice_id', 'customer_invoice_id'))
          .orderBy([{ column: 'created_at', order: 'desc' }, { column: 'customer_invoice_id', order: 'desc' }]);
+      if (statementNumbersByCustomerID) for (const parent of parentInvoices) {
+         (statementNumbersByCustomerID[parent.customer_id] = statementNumbersByCustomerID[parent.customer_id] || []).push(parent.invoice_number);
+      }
 
       // One query for every child snapshot, grouped in memory. This used to be
       // one query per parent — N+1 across each billed customer's full history
@@ -484,7 +492,9 @@ const invoiceService = {
          : parentInvoices;
       const parentIDs = parentsForChildren.map(parent => parent.customer_invoice_id);
       const allChildren = parentIDs.length
-         ? await db.select('*').from('customer_invoices').whereIn('parent_invoice_id', parentIDs).orderBy([{ column: 'created_at', order: 'desc' }, { column: 'customer_invoice_id', order: 'desc' }])
+         ? await db.select('*').from('customer_invoices').whereIn('parent_invoice_id', parentIDs)
+            .whereColumn('parent_invoice_id', '<>', 'customer_invoice_id')
+            .orderBy([{ column: 'created_at', order: 'desc' }, { column: 'customer_invoice_id', order: 'desc' }])
          : [];
       const childrenByParent = allChildren.reduce((acc, child) => {
          (acc[child.parent_invoice_id] = acc[child.parent_invoice_id] || []).push(child);
@@ -591,41 +601,69 @@ const invoiceService = {
       // invoice_date arrives as a JS Date from `returning('*')` (node-postgres parses
       // DATE to local midnight) or as 'YYYY-MM-DD' from a plain object.
       const marker = `[absorbed_by:${invoice_number}@${toISODateString(invoice_date)}]`;
-      const query = db('customer_invoices')
-         .where('account_id', accountID)
-         .andWhere('customer_id', customerID)
-         .andWhere('customer_invoice_id', '<>', newParentID)
-         .andWhereRaw('COALESCE(parent_invoice_id, customer_invoice_id) <> ?', [newParentID]);
+      const fallback = !Array.isArray(absorbedRootIDs);
+      // The new parent's effective business; the fallback reads and writes only it.
+      const newBusiness = "(SELECT ds2_effective_entity(ci_new.account_id, 'customer_invoices', ci_new.customer_invoice_id, ci_new.billing_entity_id) FROM public.customer_invoices ci_new WHERE ci_new.customer_invoice_id = ?)";
+      const ownBusiness = `ds2_effective_entity(account_id, 'customer_invoices', customer_invoice_id, billing_entity_id) IS NOT DISTINCT FROM ${newBusiness}`;
+      // Preferred: exactly the chains whose remaining the calculation rolled
+      // into beginning_balance — every row of those chains, whatever its
+      // remaining, so the chain is closed as a unit. Nothing else is touched.
+      if (!fallback && !absorbedRootIDs.length) return Promise.resolve(0);
+      const scoped = q => {
+         q.where('account_id', accountID)
+            .andWhere('customer_id', customerID)
+            .andWhere('customer_invoice_id', '<>', newParentID)
+            .andWhereRaw('COALESCE(parent_invoice_id, customer_invoice_id) <> ?', [newParentID]);
+         if (!fallback) return q.whereIn(db.raw('COALESCE(parent_invoice_id, customer_invoice_id)'), absorbedRootIDs.map(Number));
+         // Fallback (no calculation context): older positive rows, using the
+         // parent's timestamp inside Postgres for microsecond-exact comparison, of
+         // chains whose latest snapshot is still positive (checked per root below).
+         // Only rows of the new statement's own business: the UPDATE runs under the
+         // public search path, so the entity views never scope it.
+         return q
+            .andWhereRaw('created_at < (SELECT ci_new.created_at FROM public.customer_invoices ci_new WHERE ci_new.customer_invoice_id = ?)', [newParentID])
+            .andWhere('remaining_balance_on_invoice', '>', 0)
+            .andWhereRaw(ownBusiness, [newParentID]);
+      };
+      const query = scoped(db('customer_invoices'));
+      // The fallback reads through the allocation-aware view (migration 032): a reviewed
+      // split keeps its public root in the original business, and each business sees
+      // its own opening slice there, even before it has a child snapshot.
+      const reads = fallback ? 'billing_scope.customer_invoices' : 'customer_invoices';
 
-      if (Array.isArray(absorbedRootIDs)) {
-         // Preferred: exactly the chains whose remaining the calculation rolled
-         // into beginning_balance — every row of those chains, whatever its
-         // remaining, so the chain is closed as a unit. Nothing else is touched.
-         if (!absorbedRootIDs.length) return Promise.resolve(0);
-         query.whereIn(db.raw('COALESCE(parent_invoice_id, customer_invoice_id)'), absorbedRootIDs.map(Number));
-      } else {
-         // Fallback (no calculation context): every older positive row, using the
-         // parent's timestamp inside Postgres for microsecond-exact comparison.
-         query
-            .andWhereRaw('created_at < (SELECT ci_new.created_at FROM customer_invoices ci_new WHERE ci_new.customer_invoice_id = ?)', [newParentID])
-            .andWhere('remaining_balance_on_invoice', '>', 0);
-      }
-
-      const candidates = await query.clone().select('*');
+      const candidates = await (fallback ? scoped(db(reads)) : query.clone()).select('*');
       const roots = [...new Set(candidates.map(r => r.parent_invoice_id || r.customer_invoice_id))];
-      const frozen = [];
+      // A reviewed split shares one frozen root across businesses: the fallback
+      // reads only the new parent's business, so this is that business's latest snapshot.
+      const latestOf = root => {
+         const latestQuery = db(reads).where({ account_id: accountID }).where(q => q.where('customer_invoice_id', root).orWhere('parent_invoice_id', root));
+         if (fallback) latestQuery.andWhereRaw(ownBusiness, [newParentID]);
+         return latestQuery.orderBy('created_at', 'desc').orderBy('customer_invoice_id', 'desc').first();
+      };
+      const untouched = [];
+      let appended = 0;
       for (const root of roots) {
+         // a2a-DEF-07: the fallback decides from the chain's latest snapshot (the parent
+         // when it has none), never from an older positive row. A chain whose latest is a
+         // credit or already zero is not absorbed: its credit survives, and a closed
+         // chain gets no second marker.
+         let latest = fallback ? await latestOf(root) : undefined;
+         if (fallback && !(Number(latest?.remaining_balance_on_invoice) > 0)) {
+            untouched.push(root);
+            continue;
+         }
          if (await require('./sentInvoiceLocks').lockNumber(db, accountID, 'customer_invoices', root) || (db.client && await db('billing_cutover_positions').where({account_id:accountID,source_root_id:root}).first())) {
-            frozen.push(root);
-            const latest = await db('customer_invoices').where({ account_id: accountID }).where(q => q.where('customer_invoice_id', root).orWhere('parent_invoice_id', root))
-               .orderBy('created_at', 'desc').orderBy('customer_invoice_id', 'desc').first();
+            untouched.push(root);
+            latest = latest || await latestOf(root);
             const { customer_invoice_id, created_at, ...copy } = latest;
+            if (fallback) copy.billing_entity_id = db.raw(newBusiness, [newParentID]);
             await db('customer_invoices').insert({ ...copy, parent_invoice_id: root, remaining_balance_on_invoice: 0,
                is_invoice_paid_in_full: true, fully_paid_date: newParent.invoice_date, notes: marker, created_at: db.raw('clock_timestamp()') });
+            appended++;
          }
       }
-      if (frozen.length) query.whereNotIn(db.raw('COALESCE(parent_invoice_id, customer_invoice_id)'), frozen);
-      return frozen.length + await query.update({
+      if (untouched.length) query.whereNotIn(db.raw('COALESCE(parent_invoice_id, customer_invoice_id)'), untouched);
+      return appended + await query.update({
          remaining_balance_on_invoice: 0,
          notes: db.raw(`CASE WHEN notes IS NULL OR notes = '' THEN ? ELSE notes || ' ' || ? END`, [marker, marker])
       });
@@ -720,11 +758,12 @@ const invoiceService = {
          .from('customer_invoices')
          .where('account_id', accountID)
          .whereIn('customer_id', customerIDs)
-         .whereNull('parent_invoice_id')
+         .andWhere(q => q.whereNull('parent_invoice_id').orWhereColumn('parent_invoice_id', 'customer_invoice_id'))
          .andWhereRaw('invoice_date = ?::date', [dateYYYYMMDD]);
    }
 };
 
 invoiceService.applyLastBillGate = applyLastBillGate;
+invoiceService.paymentWorkPeriod = paymentWorkPeriod;
 invoiceService.unbilledLinkedCharges = unbilledLinkedCharges;
 module.exports = invoiceService;

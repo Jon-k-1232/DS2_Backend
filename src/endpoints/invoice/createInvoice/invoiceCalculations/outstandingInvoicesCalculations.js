@@ -1,14 +1,13 @@
-const dayjs = require('dayjs');
+const { round2 } = require('../../../payments/ledger-helpers');
+const { toISODateString } = require('../../billingDate');
+const { carriedByAbsorber } = require('../../absorptionMarkers');
 
 const groupAndTotalOutstandingInvoices = (customer_id, invoiceQueryData) => {
    const customerOutstandingInvoices = invoiceQueryData.customerOutstandingInvoices[customer_id] || [];
-   const customersLastInvoiceDate = invoiceQueryData.lastInvoiceDateByCustomerID[customer_id] || [];
-   const customerPayments = invoiceQueryData.customerPayments[customer_id] || [];
-
-   const customerWriteOffRecords = invoiceQueryData.customerWriteOffs[customer_id] || [];
-
-   const outstandingInvoiceRecords = filterInvoices(customerOutstandingInvoices, customerPayments, customersLastInvoiceDate, customerWriteOffRecords);
-   const outstandingInvoiceTotal = outstandingInvoiceRecords.reduce((prev, invoice) => (prev += Number(invoice.remaining_balance_on_invoice)), 0);
+   const customersLastInvoiceDate = invoiceQueryData.lastInvoiceDateByCustomerID[customer_id];
+   const outstandingInvoiceRecords = filterInvoices(customerOutstandingInvoices, customersLastInvoiceDate, invoiceQueryData.lastInvoiceMarkerByCustomerID?.[customer_id],
+      invoiceQueryData.statementNumbersByCustomerID?.[customer_id]);
+   const outstandingInvoiceTotal = round2(outstandingInvoiceRecords.reduce((sum, invoice) => sum + Number(invoice.remaining_balance_on_invoice), 0));
 
    if (isNaN(outstandingInvoiceTotal)) {
       console.log(`Outstanding Invoice Total on customerID:${customer_id} is NaN`);
@@ -28,33 +27,29 @@ const groupAndTotalOutstandingInvoices = (customer_id, invoiceQueryData) => {
 
 module.exports = { groupAndTotalOutstandingInvoices };
 
-const isSameOrBefore = (date1, date2) => dayjs(date1).isBefore(dayjs(date2)) || dayjs(date1).isSame(dayjs(date2));
-
-/**
- * This function will filter the invoices into one invoice record per invoice number.
- *    - The invoice should be the most recent invoice for the customer, upto the last invoice date.
- * Calculating invoice this way to avoid matching payments to most recent invoices.
- * Requirements of the invoice group coming in:
- * Include parent invoices that do not have children and have a remaining balance.
- * Include parent invoices along with all their children where at least one of the children still has a remaining balance.
- * Include parent invoices along with all their children where a payment has been made after the last invoice date, regardless of the remaining balance.
- * Added conditional check for writeoffs tied to invoices.
- * @param {*} customerOutstandingInvoices
- * @param {*} customerPayments
- * @param {*} customersLastInvoiceDate
- * @param {*} customerWriteOffRecords
- * @returns [{object}]
- */
-const filterInvoices = (rows, customerPayments, lastInvoiceDate) => {
+// lastInvoiceMarker: the client's newest statement (getLastInvoiceMarkersByCustomerID), a possible absorber.
+// statementNumbers: every parent statement number of the client in the business, read
+// before getOutstandingInvoices pruned paid chains (createInvoiceQueries).
+const filterInvoices = (rows, lastInvoiceDate, lastInvoiceMarker, statementNumbers = []) => {
+   if (!lastInvoiceDate) return [];
+   const lastDay = toISODateString(lastInvoiceDate);
    // Service orders each chain latest snapshot first, then older snapshots and
    // its parent. Historical paid flags must never discard a reopened/credit
    // latest snapshot. The latest row alone is authoritative, for either sign.
    const latest = new Map();
    for (const row of rows) {
-      if (!latest.has(row.invoice_number)) latest.set(row.invoice_number, row);
+      const rootId = row.parent_invoice_id ?? row.customer_invoice_id;
+      if (!latest.has(rootId)) latest.set(rootId, row);
    }
+   // a2b-D2, as Account Audit and AR (absorptionMarkers): a chain marked absorbed
+   // by a statement that exists is carried there and never counted twice, even
+   // with a stale balance. A marked chain whose absorber is missing stays billed
+   // debt instead of silently dropping to $0. The absorber may be any statement of
+   // the client in the business, including a fully paid one pruned from these rows.
+   const parents = new Map(rows.filter(row => !row.parent_invoice_id).map(row => [row.invoice_number, row]));
+   const statements = new Set([...parents.keys(), lastInvoiceMarker?.invoice_number, ...statementNumbers].filter(Boolean));
    return [...latest.values()].filter(row =>
-      isSameOrBefore(row.invoice_date, lastInvoiceDate) &&
+      row.invoice_date && toISODateString(row.invoice_date) <= lastDay &&
       Number(row.remaining_balance_on_invoice) !== 0 &&
-      !/absorbed_by:/.test(row.notes || ''));
+      !carriedByAbsorber([parents.get(row.invoice_number), row], statements));
 };

@@ -15,7 +15,9 @@ router.get('/',route(async req=>{
 }));
 router.get('/transfers',route(async req=>{
  const accountId=Number(req.user.account_id);
- const transfers=await req.app.get('db')('client_credit_events as ev').join('client_credit_lots as target',function(){this.on('target.account_id','ev.account_id').andOn('target.source_key',req.app.get('db').raw("'transfer/' || ev.transfer_key::text"));}).join('billing_entities as a','a.billing_entity_id','ev.billing_entity_id').join('billing_entities as b','b.billing_entity_id','target.billing_entity_id').join('customers as c','c.customer_id','ev.customer_id').where({'ev.account_id':accountId,'ev.kind':'transfer'}).select('ev.event_id','ev.amount','ev.reason','ev.effective_date','a.name as source_name','b.name as destination_name','c.display_name as client_name','target.origin_receipt_id').orderBy('ev.event_id','desc');
+ const db=req.app.get('db');
+ // A receipt reversal appends a compensating kind='reversal' event (reversal_of the transfer debit); the transfer row stays as history but is marked reversed.
+ const transfers=await db('client_credit_events as ev').join('client_credit_lots as target',function(){this.on('target.account_id','ev.account_id').andOn('target.source_key',db.raw("'transfer/' || ev.transfer_key::text"));}).join('billing_entities as a','a.billing_entity_id','ev.billing_entity_id').join('billing_entities as b','b.billing_entity_id','target.billing_entity_id').join('customers as c',function(){this.on('c.customer_id','ev.customer_id').andOn('c.account_id','ev.account_id');}).where({'ev.account_id':accountId,'ev.kind':'transfer'}).select('ev.event_id','ev.amount','ev.reason','ev.effective_date','a.name as source_name','b.name as destination_name','c.display_name as client_name','target.origin_receipt_id',db.raw('EXISTS(SELECT 1 FROM client_credit_events rv WHERE rv.account_id=ev.account_id AND rv.reversal_of=ev.event_id) AS reversed')).orderBy('ev.event_id','desc');
  return {transfers};
 }));
 router.post('/transfers',requireAdmin,route(async req=>{

@@ -8,7 +8,14 @@
  * are plain knex against the ledger tables.
  */
 
-const round2 = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+// Shift the decimal before rounding so a half cent such as 10.075 stays a tie.
+const round2 = value => {
+   const n = Number(value);
+   if (!Number.isFinite(n)) return n;
+   const [digits, exponent = 0] = Math.abs(n).toString().split('e');
+   const cents = Math.round(Number(`${digits}e${Number(exponent) + 2}`));
+   return cents === 0 ? 0 : Math.sign(n) * cents / 100;
+};
 
 const RETAINERS_TABLE = 'customer_retainers_and_prepayments';
 const PAYMENTS_TABLE = 'customer_payments';

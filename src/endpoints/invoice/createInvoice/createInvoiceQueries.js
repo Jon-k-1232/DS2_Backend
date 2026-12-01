@@ -1,4 +1,5 @@
 const invoiceService = require('../invoice-service');
+const { billingDateToday } = require('../billingDate');
 
 /**
  * Load statement inputs for the selected clients. gridOnly supplies the pricing
@@ -9,7 +10,7 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, option
    try {
       const customerIDs = Object.keys(invoicesToCreateMap);
       const entity = await require('../../billingEntities/invoice-entity').selected(db, accountID);
-      const billingYear = billingDate ? Number(String(billingDate).slice(0, 4)) : new Date().getFullYear();
+      const billingYear = Number(String(billingDate || billingDateToday()).slice(0, 4));
 
       // All other data fetching depends on this returning the correct date of the last invoice per customer.
       // The DATE lookup drives the outstanding-invoice (rolling balance) logic; the MARKER lookup
@@ -20,6 +21,9 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, option
          invoiceService.getLastInvoiceMarkersByCustomerID(db, accountID, customerIDs)
       ]);
 
+      // Filled by getOutstandingInvoices from its parent read, before pruning: the
+      // engine resolves `[absorbed_by:]` markers against every statement in the business.
+      const statementNumbersByCustomerID = {};
       const [lastInvoiceNumber, accountPayToInfo, customerInformation, customerTransactions, customerPayments, customerWriteOffs, customerRetainers, customerOutstandingInvoices, customerRetainerEvents] = await Promise.all([
          invoiceService.getLastInvoiceNumber(db, accountID, { year: billingYear, prefix:entity?.invoice_prefix || 'INV' }),
          gridOnly ? undefined : invoiceService.getAccountPayToInfo(db, accountID),
@@ -28,7 +32,7 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, option
          invoiceService.getPaymentsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID, options),
          invoiceService.getWriteOffsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID),
          invoiceService.getRetainersByCustomerID(db, accountID, customerIDs, lastInvoiceDateByCustomerID),
-         invoiceService.getOutstandingInvoices(db, accountID, customerIDs, lastInvoiceDateByCustomerID, options),
+         invoiceService.getOutstandingInvoices(db, accountID, customerIDs, lastInvoiceDateByCustomerID, { ...options, statementNumbersByCustomerID }),
          gridOnly ? undefined : invoiceService.getRetainerEventsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID)
       ]);
 
@@ -54,7 +58,8 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, option
          customerWriteOffs,
          customerRetainers,
          customerOutstandingInvoices,
-         customerRetainerEvents
+         customerRetainerEvents,
+         statementNumbersByCustomerID
       };
    } catch (error) {
       console.log(`Error fetching initial query items: ${error.message}`);

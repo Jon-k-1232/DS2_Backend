@@ -161,7 +161,9 @@ const buildArAgingCsvLines = rows => {
          'Last Payment',
          'Oldest Open Charge',
          'Days Since Oldest Open Charge',
-         'Active Customer'
+         'Active Customer',
+         // Appended last so every existing column keeps its position. A balance of unknown age is dated in no other bucket.
+         'Unknown age'
       ])
    ];
    rows.forEach(r =>
@@ -177,7 +179,8 @@ const buildArAgingCsvLines = rows => {
             csvDate(r.last_payment_date),
             csvDate(r.oldest_open_charge_date),
             r.oldest_open_charge_days ?? '',
-            r.is_customer_active === false ? 'No' : 'Yes'
+            r.is_customer_active === false ? 'No' : 'Yes',
+            r.bucket_unknown ?? 0
          ])
       )
    );

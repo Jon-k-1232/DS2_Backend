@@ -20,6 +20,10 @@ async function read(db,scope,markers,billingDate,{gridOnly=false}={}){
   .whereIn('r.customer_id',customerIds).joinRaw(`JOIN jsonb_to_recordset(?::jsonb) AS gate(customer_id integer, invoice_id integer) ON gate.customer_id=r.customer_id`,[JSON.stringify(markerPairs.map(([customer_id,invoice_id])=>({customer_id,invoice_id})))])
   .whereRaw("(gate.invoice_id IS NULL OR r.created_at > (SELECT created_at AT TIME ZONE 'UTC' FROM public.customer_invoices WHERE customer_invoice_id=gate.invoice_id))").orderBy('r.receipt_id');
  if(billingDate)q.where('r.receipt_date','<=',billingDate);
+ // A cancelled or bounced receipt (a 'reversed' event effective by the statement date) is not cash received,
+ // the same rule as the receivables report (audit 2, a3a-D4).
+ q.whereNotExists(db('receipt_events as e').select(db.raw('1')).whereRaw('e.account_id=r.account_id AND e.receipt_id=r.receipt_id').where('e.kind','reversed')
+  .modify(ev=>{if(billingDate)ev.where('e.effective_date','<=',billingDate);}));
  for(const r of await q)customerReceipts[r.customer_id].push(r);
  return {customerCreditLots,customerCorrections,customerReceipts};
 }

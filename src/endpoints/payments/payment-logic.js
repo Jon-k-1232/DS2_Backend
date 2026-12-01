@@ -6,6 +6,7 @@ const invoiceService = require('../invoice/invoice-service');
 const retainersService = require('../retainer/retainer-service');
 const { findMatchingRetainer } = require('../retainer/retainer-logic');
 const { restoreDataTypesPaymentsTableOnCreate } = require('./paymentsObjects');
+const { assertPaymentDateNotFuture, assertPaymentReference } = require('../../utils/ledgerInput');
 const { createGrid, generateTreeGridData } = require('../../utils/gridFunctions');
 const {
    round2,
@@ -421,6 +422,9 @@ const createPaymentCore = (db, { paymentFields, holdAsPrepayment = false, captur
       if (!paymentTableFields.payment_date || !dayjs(paymentTableFields.payment_date).isValid()) {
          throw ruleError('A valid payment date is required.', 400);
       }
+      // The pending-payment approval route reaches this core without the router's input validation.
+      assertPaymentDateNotFuture(paymentTableFields.payment_date);
+      assertPaymentReference(paymentTableFields.payment_reference_number);
 
       await lockCustomerLedger(trx, account_id, customer_id);
       await assertPaymentJobOwner(trx, account_id, customer_id, paymentTableFields.customer_job_id);
@@ -914,6 +918,9 @@ const updatePaymentCore = (db, { accountId, paymentFields }) =>
       const validDate = date && dayjs(date).isValid();
       // PostgreSQL DATE uses the submitted calendar day, including for ISO strings with an offset.
       const dateChanged = validDate && !dayjs(typeof date === 'string' ? date.split('T')[0] : date).isSame(paymentRecord.payment_date, 'day');
+      // Only a changed date is refused: an untouched stored date (even one saved before this rule) must not block other edits.
+      if (dateChanged) assertPaymentDateNotFuture(date);
+      assertPaymentReference(paymentFields.payment_reference_number);
       if (Number(paymentRecord.payment_amount) < 0 && (amountDelta !== 0 || invoiceChanged || customerChanged || jobChanged || dateChanged)
          && await findOverpaymentPrepayment(trx, accountId, paymentRecord)) {
          throw ruleError('This payment was split into an invoice payment and a prepayment retainer. Delete it and enter it again.', 409, 'SPLIT_PAYMENT');

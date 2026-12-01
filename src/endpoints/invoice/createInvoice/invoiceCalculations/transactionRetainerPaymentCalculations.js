@@ -1,3 +1,4 @@
+const { round2 } = require('../../../payments/ledger-helpers');
 const groupAndTotalTransactionRetainerPayments = (customer_id, invoiceQueryData) => {
    const customerTransactions = invoiceQueryData.customerTransactions[customer_id] || [];
    const customerRetainerRecords = invoiceQueryData.customerRetainers[customer_id] || [];
@@ -10,7 +11,7 @@ const groupAndTotalTransactionRetainerPayments = (customer_id, invoiceQueryData)
 
    const groupedByRetainer = groupByRetainer(customerTransactions, retainerLookupMap);
    const transactionRetainerPaymentRecords = calculateGroupTotal(groupedByRetainer);
-   const transactionRetainerPaymentTotal = transactionRetainerPaymentRecords.reduce((acc, group) => acc + -Math.abs(group.retainerTotal), 0);
+   const transactionRetainerPaymentTotal = round2(transactionRetainerPaymentRecords.reduce((acc, group) => acc + -Math.abs(group.retainerTotal), 0));
 
    if (isNaN(transactionRetainerPaymentTotal)) {
       console.log(`Transaction Retainer Payment Total on customerID:${customer_id} is NaN`);
@@ -44,7 +45,7 @@ const groupByRetainer = (transactions, retainerLookupMap) => {
 const calculateGroupTotal = groupedTransactions => {
    return Object.keys(groupedTransactions).map(retainerID => {
       const records = groupedTransactions[retainerID];
-      const retainerTotal = records.reduce((acc, transaction) => acc + Number(transaction.total_transaction), 0);
+      const retainerTotal = round2(records.reduce((acc, transaction) => acc + Number(transaction.total_transaction), 0));
       return {
          retainer_id: Number(retainerID),
          records,

@@ -50,6 +50,18 @@ const accountAuditService = {
    getTransactions(db, accountId, customerId) {
       return db('customer_transactions')
          .select('customer_transactions.*', db.raw('(SELECT occurrence_id FROM public.recurring_charge_occurrences o WHERE o.transaction_id=customer_transactions.transaction_id) AS recurring_occurrence_id'))
+         // Keep the full ledger history; only next-statement pricing needs job visibility.
+         // Jobs with no assigned business are shared, including legacy attributed jobs.
+         .select(db.raw(`COALESCE(
+            (SELECT o.state <> 'skipped' FROM public.recurring_charge_occurrences o
+             WHERE o.transaction_id = customer_transactions.transaction_id),
+            EXISTS (
+               SELECT 1 FROM public.customer_jobs j
+               JOIN public.customer_job_types jt ON jt.job_type_id = j.job_type_id
+               WHERE j.customer_job_id = customer_transactions.customer_job_id
+                 AND j.account_id = customer_transactions.account_id
+                 AND (j.billing_entity_id IS NULL OR j.billing_entity_id = customer_transactions.billing_entity_id)
+            )) AS billable_on_statement`))
          // The calendar date as stored: node-postgres turns a date into local midnight, which toISOString shifts a day in positive-offset zones.
          .select(db.raw('customer_transactions.transaction_date::text AS transaction_day'))
          .where({ account_id: accountId, customer_id: customerId })

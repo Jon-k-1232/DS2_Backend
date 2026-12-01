@@ -45,7 +45,17 @@ Prepared recurring Charges enter unbilled work by business; finalized fees use t
 
 AR reads derivations, original obligations, applications, carriers and credits in batches per business within its existing repeatable-read snapshot. Unconverted empty clients use batched legacy sources; nonempty legacy chains retain the existing absorption/inconsistency validation. Effective-date and recorded-through boundaries, original ages, FIFO reconstruction, negative issued credit and held receipt credit are unchanged.
 
-The projection does not compute mutation fingerprints that AR never returns. Receive payment and correction commands still use the original full fingerprint reader, including all financial tables. Audit remains independently calculated from raw ledger rows; AR does not take its answer from the invoice engine. All clients/businesses at current and historical cutoffs have exact ordered-report equivalence. [H10 evidence](../decisions/2026-09-26-run-H10-results.md).
+The projection does not compute mutation fingerprints that AR never returns. Receive payment and correction commands still use the original full fingerprint reader, including all financial tables. Audit remains independently calculated from raw ledger rows; AR does not take its answer from the invoice engine. The H10 comparison checks ordered rows and totals at current and historical cutoffs. Audit 2 gives last-payment date, amount and subsequent work their own receipt-based assertions. [H10 evidence](../decisions/2026-09-26-run-H10-results.md).
+
+## Audit 2 corrections
+
+Issued statement credit reduces the oldest open obligations first, with unknown-age debt last. The five buckets sum to `max(0, total_outstanding)`. The `gross_obligations` field shows debt before issued credit. The year-end AR CSV includes the **Unknown age** bucket.
+
+The `unapplied_credit` field counts spendable held receipt credit. A bounced-check flag blocks the associated credit. A client with a ledger inconsistency appears even at zero balance, with the code and affected invoice numbers in `ledger_inconsistent`.
+
+Last payment uses the newest standing receipt, including a fully held receipt. A split receipt counts once. Legacy payment rows supply cash payments without a receipt. Payment and reversal visibility uses both the effective date and the recording cutoff. Date sorting is chronological, with missing values last in client and business order.
+
+Historical AR recognizes a backdated payment from its effective date once it has been recorded. It reconstructs absorbed debt for report dates before the carrying statement takes effect. Legacy recording cutoffs retain PostgreSQL microsecond precision under the shared session time zone.
 
 ## H8 presentation
 

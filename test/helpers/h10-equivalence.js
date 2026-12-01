@@ -10,4 +10,10 @@ const digest=value=>crypto.createHash('sha256').update(bytes(value)).digest('hex
 // Time Allocation gained an additive `effort` block after the original readers
 // were frozen. Drop only that key; every earlier field still compares exactly.
 const withoutEffort=report=>{if(!report?.effort)return report;const {effort,...original}=report;return original;};
-module.exports={canonical,bytes,digest,withoutEffort};
+// Pricing inputs gained an additive `statementNumbersByCustomerID` (a2b-D2: every statement
+// number before pruning) after the original readers were frozen. Drop only that key.
+const withoutStatementNumbers=inputs=>{const {statementNumbersByCustomerID,...original}=inputs;return original;};
+// Receipt balance states gained an additive `legacy.writeOffSources` (audit 2, a3b-D1: dated write-offs are
+// replayed in historical AR) after the original readers were frozen. Drop only that key.
+const withoutWriteOffSources=state=>{if(!state?.legacy || !('writeOffSources' in state.legacy))return state;const {writeOffSources,...legacy}=state.legacy;return {...state,legacy};};
+module.exports={canonical,bytes,digest,withoutEffort,withoutStatementNumbers,withoutWriteOffSources};

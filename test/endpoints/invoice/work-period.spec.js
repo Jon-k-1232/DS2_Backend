@@ -244,7 +244,7 @@ describe('Billing period / approval', () => {
       expect(Object.keys(data)).to.deep.equal(['customerReceipts', 'customerCorrections', 'customerCreditLots', 'lastInvoiceNumber',
          'billingYear', 'billingEntity', 'lastInvoiceDateByCustomerID', 'lastInvoiceMarkerByCustomerID', 'accountPayToInfo',
          'customerInformation', 'customerTransactions', 'customerPayments', 'customerWriteOffs', 'customerRetainers',
-         'customerOutstandingInvoices', 'customerRetainerEvents']);
+         'customerOutstandingInvoices', 'customerRetainerEvents', 'statementNumbersByCustomerID']);
       expect(markers).to.equal(1);
       expect(data.lastInvoiceMarkerByCustomerID[7]).to.deep.equal(marker);
    });

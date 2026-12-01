@@ -1,6 +1,6 @@
 'use strict';
 const {PathScenario,expect,ok}=require('./_path-matrix'),{today}=require('./_scenario'),{randomUUID}=require('crypto'),{performance}=require('perf_hooks');
-const ctx=require('../../src/endpoints/billingEntities/entity-context'),original=require('../helpers/h10-original'),{bytes}=require('../helpers/h10-equivalence'),{deferSeedPlan}=require('../helpers/recurring-seed');
+const ctx=require('../../src/endpoints/billingEntities/entity-context'),original=require('../helpers/h10-original'),{bytes,withoutStatementNumbers,withoutWriteOffSources}=require('../helpers/h10-equivalence'),{deferSeedPlan}=require('../helpers/recurring-seed');
 // The seeded monthly plan (bill_on_date 1) is due today when the run day is the 1st, and the bulk prepare below
 // would generate it as a ninth fee. deferSeedPlan starts its automation next month; the eight plans created
 // in the test are due today by construction (start = end = today, billDay = today's day).
@@ -17,11 +17,11 @@ describe('H10 unchanged balances through synthetic ledger writes',function(){
   for(const [entity,B,N,H] of expected)await ctx.run(entity,async()=>{
    const p='src/endpoints/invoice/createInvoice/createInvoiceQueries.js';
    const actual=await require('../../'+p).fetchInitialQueryItems(s.db,selection,1,{billingDate:today()}),prior=await original(p).fetchInitialQueryItems(s.db,selection,1,{billingDate:today()});
-   expect(bytes(actual)).eq(bytes(prior));
+   expect(bytes(withoutStatementNumbers(actual))).eq(bytes(prior));
    const invoices=require('../../src/endpoints/invoice/createInvoice/invoiceCalculations/calculateInvoices').calculateInvoices(Object.values(selection),actual),inv=invoices.find(r=>r.customer_id===c.id);
    expect(inv.invoiceTotal).eq(N);expect(inv.outstandingInvoices.outstandingInvoiceTotal).eq(B);expect(inv.heldCreditAvailable).eq(H);
    const states=await require('../../src/endpoints/payments/receipt-balances').readMany(s.db,{accountId:1,entityId:entity,customerIds:ids},cutoff);
-   for(const customerId of ids){const {ledgerFingerprint,...oldState}=await original('src/endpoints/payments/receipt-ledger.js').read(s.db,{accountId:1,entityId:entity,customerId},cutoff);expect(bytes(states[customerId])).eq(bytes(oldState));}
+   for(const customerId of ids){const {ledgerFingerprint,...oldState}=await original('src/endpoints/payments/receipt-ledger.js').read(s.db,{accountId:1,entityId:entity,customerId},cutoff);expect(bytes(withoutWriteOffSources(states[customerId]))).eq(bytes(oldState));}
    const aging=await require('../../src/endpoints/accountsReceivable/accounts-receivable-service').getAging(s.db,1,{...cutoff,limit:10000});
    expect(aging.rows.find(r=>r.customer_id===c.id)?.total_outstanding || 0).eq(B);
   });

@@ -9,8 +9,129 @@ async function protect(trx,accountId,paymentId){
  if(linked)throw ruleError(`Receipt #${linked.receipt_id} owns this application. Use its application correction or reverse the complete receipt.`,409,'RECEIPT_APPLICATION_LOCKED');
 }
 const legacyReversalKey = (id, kind) => `legacy-payment-reversal/${id}/${kind}`;
+// A reversed-payment obligation restored from a pending payment's issuance application carries that application's id.
+const pendingRestoreKey = (reversalId, applicationId) => `${legacyReversalKey(reversalId, 'legacy_reconstructed')}/${applicationId}`;
+const restorationLabel = paymentId => `Reversal of legacy payment #${paymentId} from opening manifest`;
+// Payments that were still pending when the client was converted are applied together to the statement they are stamped on, at
+// issuance (receipt-finalize `issue-pending/<statement>/<obligation>`, oldest debt first), with no payment id of their own. Each
+// payment owns its own slice of that application stream: the stamped payments in payment-id order take consecutive slices, so
+// which debt a bounce restores never depends on the order the checks bounce in. What the same payment already restored through
+// its slice counts only while that restoration is still standing; one cancelled by deleting the NSF is offset and does not count.
+// The stream continues past the applications into the statement credit the same issuance created for the excess
+// (`issue-pending-credit/<statement>`): a payment's slice beyond the applications is credit, not debt (see reversePendingCredit).
+const pendingCreditReason = paymentId => `Reversal of legacy pending payment #${paymentId}`;
+const creditUseReason = reversalId => `Credit use reversed after bounced legacy payment (NSF #${reversalId})`;
+async function pendingIssuance(trx, base, paymentId) {
+   const stamped = (await trx('customer_payments').where({ account_id: base.account_id, payment_id: Number(paymentId) }).first('customer_invoice_id'))?.customer_invoice_id;
+   if (!stamped) return { applications: [], credit: null };
+   const applications = await trx('ar_applications as a').join('ar_obligations as o', 'o.obligation_id', 'a.obligation_id')
+      .where({ 'a.account_id': base.account_id, 'a.customer_id': base.customer_id, 'a.billing_entity_id': base.billing_entity_id, 'a.source_kind': 'legacy_pending_payment', 'a.direction': 1 })
+      .where('a.source_key', 'like', `issue-pending/${stamped}/%`)
+      .whereNotExists(trx('ar_applications as r').select(trx.raw('1')).whereRaw('r.reversal_of=a.application_id'))
+      .select('a.application_id', 'a.amount', 'o.original_invoice_id', trx.raw('o.obligation_date::text AS obligation_date'), trx.raw('o.due_date::text AS due_date'))
+      .orderBy([{ column: 'o.obligation_date', nulls: 'last' }, { column: 'a.application_id' }]);
+   const peers = await trx('customer_payments')
+      .where({ account_id: base.account_id, customer_id: base.customer_id, billing_entity_id: base.billing_entity_id, customer_invoice_id: stamped })
+      .where('payment_amount', '<', 0).orderBy('payment_id').select('payment_id', 'payment_amount');
+   const mine = peers.findIndex(p => p.payment_id === Number(paymentId));
+   const from = mine < 0 ? 0 : peers.slice(0, mine).reduce((n, p) => n + v.cents(-p.payment_amount), 0);
+   const to = mine < 0 ? Infinity : from + v.cents(-peers[mine].payment_amount);
+   const slices = [];
+   let offset = 0;
+   for (const application of applications) {
+      const size = v.cents(application.amount), start = Math.max(from, offset), end = Math.min(to, offset + size);
+      offset += size;
+      if (end <= start) continue;
+      const restored = await trx('ar_obligations as o')
+         .where({ 'o.account_id': base.account_id, 'o.customer_id': base.customer_id, 'o.billing_entity_id': base.billing_entity_id })
+         .where('o.source_key', 'like', pendingRestoreKey('%', application.application_id))
+         .where('o.derivation_label', restorationLabel(paymentId))
+         .whereNotExists(trx('ar_applications as c').select(trx.raw('1')).whereRaw("c.obligation_id=o.obligation_id AND c.source_kind='legacy_reversal_cancellation'"))
+         .sum({ amount: 'o.amount' }).first();
+      application.remainingCents = end - start - v.cents(restored?.amount || 0, { zero: true });
+      slices.push(application);
+   }
+   const lot = await trx('client_credit_lots').where({ account_id: base.account_id, customer_id: base.customer_id, billing_entity_id: base.billing_entity_id, source_key: `issue-pending-credit/${stamped}` }).first();
+   const start = lot ? Math.max(from, offset) : 0, end = lot ? Math.min(to, offset + v.cents(lot.amount)) : 0;
+   return { applications: slices.filter(a => a.remainingCents > 0), credit: end > start ? { lot, cents: end - start } : null };
+}
+const retainedUseKey = reversalId => `retain-use/${reversalId}`;
+async function reapplyCredit(trx, base, use, amount, date, sourceKey, reason) {
+   const [application] = await trx('ar_applications').insert({
+      ...base, obligation_id: use.obligation_id, credit_id: use.credit_id, amount, source_kind: use.source_kind,
+      source_key: sourceKey, carrying_invoice_id: use.carrying_invoice_id, effective_date: date, reason
+   }).returning('application_id');
+   await trx('client_credit_events').insert({
+      ...base, credit_id: use.credit_id, amount, direction: -1, kind: 'application',
+      application_id: application.application_id, effective_date: date, reason
+   });
+}
+// A bounced pending payment's excess was issued as statement credit. That credit goes away with the check: first undo what later
+// statements used from the lot (each use is reversed on its own obligation, which reopens with its original age and its own
+// statement), then remove the payment's share of the lot. Returns the cents removed; what cannot be traced (credit already
+// transferred or refunded) is left to the caller, so the signed total still reconciles.
+async function reversePendingCredit(trx, base, paymentId, reversal, credit, date) {
+   const { lot } = credit;
+   const scope = { accountId: base.account_id, customerId: base.customer_id, entityId: base.billing_entity_id };
+   const when = date < v.day(lot.effective_date) ? v.day(lot.effective_date) : date;
+   const standing = await trx('client_credit_events as e')
+      .where({ 'e.account_id': base.account_id, 'e.credit_id': lot.credit_id, 'e.kind': 'legacy_pending_reversal', 'e.direction': -1, 'e.reason': pendingCreditReason(paymentId) })
+      .whereNotExists(trx('client_credit_events as c').select(trx.raw('1')).whereRaw('c.reversal_of=e.event_id'))
+      .sum({ amount: 'e.amount' }).first();
+   const need = credit.cents - v.cents(standing?.amount || 0, { zero: true });
+   if (need <= 0) return 0;
+   let available = v.cents(lot.amount) + (await trx('client_credit_events').where({ account_id: base.account_id, credit_id: lot.credit_id }).select('amount', 'direction'))
+      .reduce((n, e) => n + v.cents(e.amount) * e.direction, 0);
+   if (available < need) {
+      const uses = await trx('ar_applications as a')
+         .where({ 'a.account_id': base.account_id, 'a.credit_id': lot.credit_id, 'a.direction': 1 })
+         .whereNotExists(trx('ar_applications as r').select(trx.raw('1')).whereRaw('r.reversal_of=a.application_id'))
+         .select('a.*').orderBy('a.application_id', 'desc');
+      for (const use of uses) {
+         if (available >= need) break;
+         const useDate = when < v.day(use.effective_date) ? v.day(use.effective_date) : when;
+         const consumed = await trx('client_credit_events').where({ account_id: base.account_id, credit_id: lot.credit_id, application_id: use.application_id, direction: -1 }).first();
+         const undone = await ledger.reverseApplication(trx, scope, use, { date: useDate, actorId: reversal.created_by_user_id, reason: creditUseReason(reversal.payment_id), compatibility: false });
+         await trx('client_credit_events').insert({ ...base, credit_id: lot.credit_id, amount: use.amount, direction: 1, kind: 'application_reversal', application_id: undone.application_id, reversal_of: consumed?.event_id || null, effective_date: useDate, reason: creditUseReason(reversal.payment_id) });
+         // The ledger requires a complete reversal. Immediately put the other checks' share back on the same debt.
+         const released = Math.min(v.cents(use.amount), need - available);
+         const retained = v.cents(use.amount) - released;
+         if (retained) await reapplyCredit(trx, base, use, v.dollars(retained), useDate,
+            retainedUseKey(undone.application_id), `Credit still funded after NSF #${reversal.payment_id}`);
+         available += released;
+      }
+   }
+   const amount = Math.min(need, available);
+   if (amount <= 0) return 0;
+   await trx('client_credit_events').insert({ ...base, credit_id: lot.credit_id, amount: v.dollars(amount), direction: -1, kind: 'legacy_pending_reversal', effective_date: when, reason: pendingCreditReason(paymentId) });
+   return amount;
+}
+// Deleting the NSF puts the check back: the credit comes back first, then the uses that its removal undid are applied again.
+async function cancelPendingCreditReversal(trx, base, paymentId, reversalId) {
+   if (!await trx('client_credit_events').where({ ...base, kind: 'legacy_pending_reversal', reason: pendingCreditReason(paymentId) }).first()) return false;
+   const events = await trx('client_credit_events as e')
+      .where({ 'e.account_id': base.account_id, 'e.kind': 'legacy_pending_reversal', 'e.direction': -1, 'e.reason': pendingCreditReason(paymentId) })
+      .whereNotExists(trx('client_credit_events as c').select(trx.raw('1')).whereRaw('c.reversal_of=e.event_id'))
+      .select('e.*').orderBy('e.event_id');
+   for (const e of events) {
+      await trx('client_credit_events').insert({ ...base, credit_id: e.credit_id, amount: e.amount, direction: 1, kind: 'legacy_pending_reversal_cancel', reversal_of: e.event_id, effective_date: v.day(e.effective_date), reason: `Cancel reversal of legacy pending payment #${paymentId} after deleting NSF #${reversalId}` });
+   }
+   const undone = await trx('ar_applications as r').join('ar_applications as a', 'a.application_id', 'r.reversal_of')
+      .where({ 'r.account_id': base.account_id, 'r.direction': -1, 'r.reason': creditUseReason(reversalId) })
+      .whereNotExists(trx('ar_applications as n').select(trx.raw('1')).whereRaw("n.source_key='restore-use/' || r.application_id"))
+      .select('r.application_id as reversal_id', 'r.obligation_id', 'r.credit_id', 'r.amount', 'r.carrying_invoice_id', 'r.effective_date', 'a.source_kind').orderBy('r.application_id');
+   for (const r of undone) {
+      const date = v.day(r.effective_date);
+      const kept = await trx('ar_applications').where({ ...base, source_key: retainedUseKey(r.reversal_id) }).first('amount');
+      const released = v.cents(r.amount) - (kept ? v.cents(kept.amount) : 0);
+      await reapplyCredit(trx, base, r, v.dollars(released), date, `restore-use/${r.reversal_id}`,
+         `Restore credit use after deleting NSF #${reversalId}`);
+   }
+   return events.length > 0 || undone.length > 0;
+}
 // The opening stored net balances. Only an exact reduction in its manifest
-// identifies the original charge. Keep any other restored debt in unknown age.
+// identifies the original charge. A pending payment's debt returns to the original statement obligation it was applied to,
+// keeping its age. Keep any other restored debt in unknown age.
 async function reopenLegacyPayment(trx, base, manifest, paymentId, reversal, carrierId, date) {
    const original = manifest.paymentSources?.find(p => p.payment_id === Number(paymentId));
    if (!original || Number(original.payment_amount) >= 0) return;
@@ -19,27 +140,48 @@ async function reopenLegacyPayment(trx, base, manifest, paymentId, reversal, car
    const invoice = exact && manifest.sources.find(i => i.customer_invoice_id === exact.invoiceId);
    const total = v.cents(reversal.payment_amount);
    const known = invoice ? Math.min(exact.amountCents, total) : 0;
-   for (const [amount, source] of [[known, invoice], [total - known, null]]) {
-      if (!amount) continue;
-      const kind = source ? 'legacy_reconstructed' : 'legacy_unresolved';
+   const pieces = [];
+   if (known) pieces.push({
+      amount: known, kind: 'legacy_reconstructed', key: legacyReversalKey(reversal.payment_id, 'legacy_reconstructed'),
+      invoiceId: invoice.customer_invoice_id, obligationDate: v.day(invoice.invoice_date), dueDate: invoice.due_date ? v.day(invoice.due_date) : null
+   });
+   let left = total - known;
+   if (left && !invoice) {
+      const issuance = await pendingIssuance(trx, base, paymentId);
+      for (const application of issuance.applications) {
+         const amount = Math.min(left, application.remainingCents);
+         pieces.push({
+            amount, kind: 'legacy_reconstructed', key: pendingRestoreKey(reversal.payment_id, application.application_id),
+            invoiceId: application.original_invoice_id, obligationDate: application.obligation_date ? v.day(application.obligation_date) : null,
+            dueDate: application.due_date ? v.day(application.due_date) : null
+         });
+         left -= amount;
+         if (!left) break;
+      }
+      // The rest of the payment was issued as credit, not debt: take that credit back instead of inventing unknown-age debt.
+      if (left && issuance.credit) left -= Math.min(left, await reversePendingCredit(trx, base, paymentId, reversal, issuance.credit, date));
+   }
+   if (left) pieces.push({
+      amount: left, kind: 'legacy_unresolved', key: legacyReversalKey(reversal.payment_id, 'legacy_unresolved'),
+      invoiceId: null, obligationDate: null, dueDate: null
+   });
+   for (const piece of pieces) {
       const [obligation] = await trx('ar_obligations').insert({
-         ...base, original_invoice_id: source?.customer_invoice_id ?? null,
-         source_key: legacyReversalKey(reversal.payment_id, kind),
-         source_kind: kind, amount: v.dollars(amount), effective_date: date,
-         obligation_date: source ? v.day(source.invoice_date) : null,
-         due_date: source?.due_date ? v.day(source.due_date) : null,
-         derivation_label: `Reversal of legacy payment #${paymentId} from opening manifest`
+         ...base, original_invoice_id: piece.invoiceId, source_key: piece.key,
+         source_kind: piece.kind, amount: v.dollars(piece.amount), effective_date: date,
+         obligation_date: piece.obligationDate, due_date: piece.dueDate,
+         derivation_label: restorationLabel(paymentId)
       }).returning('obligation_id');
       await trx('ar_obligation_carriers').insert({
          ...base, obligation_id: obligation.obligation_id, invoice_id: carrierId, effective_date: date
       });
    }
 }
-async function cancelReopenedObligations(trx, scope, reversalId) {
+async function cancelReopenedObligations(trx, scope, reversalId, paymentId) {
    const base = ledger.base(scope);
-   const obligations = await trx('ar_obligations').where(base).whereIn('source_key', [
+   const obligations = await trx('ar_obligations').where(base).where(q => q.whereIn('source_key', [
       legacyReversalKey(reversalId, 'legacy_reconstructed'), legacyReversalKey(reversalId, 'legacy_unresolved')
-   ]);
+   ]).orWhere('source_key', 'like', pendingRestoreKey(reversalId, '%')));
    for (const obligation of obligations) {
       const carrier = await trx('ar_obligation_carriers').where({ ...base, obligation_id: obligation.obligation_id })
          .orderBy('carrier_id', 'desc').first();
@@ -51,7 +193,8 @@ async function cancelReopenedObligations(trx, scope, reversalId) {
          reason: `Cancel reopened debt after deleting NSF #${reversalId}`
       });
    }
-   return obligations.length > 0;
+   const credit = paymentId ? await cancelPendingCreditReversal(trx, base, paymentId, reversalId) : false;
+   return obligations.length > 0 || credit;
 }
 const reversalReason=(kind,id)=>`Legacy ${kind} reversal #${id}`;
 async function restorePaymentApplications(trx,base,paymentId,reversalId){
@@ -79,7 +222,7 @@ async function sync(trx,kind,row,{removed=false,reverseOf=null,carrierId=null,de
  const derivation=await trx('ar_derivations').where(base).first();
  if(!derivation)return;
  const key=kind==='payment'?'compatibility_payment_id':'compatibility_writeoff_id',recordId=kind==='payment'?row.payment_id:row.writeoff_id;
- if(deletedReversal && await cancelReopenedObligations(trx,scope,deletedReversal.payment_id))return;
+ if(deletedReversal && await cancelReopenedObligations(trx,scope,deletedReversal.payment_id,recordId))return;
  if(!row.customer_invoice_id)return;
  if(deletedReversal && await restorePaymentApplications(trx,base,recordId,deletedReversal.payment_id))return;
  const signed=Math.round(Number(kind==='payment'?row.payment_amount:row.writeoff_amount)*100);

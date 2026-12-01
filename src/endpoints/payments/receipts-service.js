@@ -1,7 +1,8 @@
 'use strict';
 const {randomUUID}=require('crypto');
 const ctx=require('../billingEntities/entity-context');
-const {id,text,reason,record}=require('../../utils/ledgerAction');
+const {id,reason,record}=require('../../utils/ledgerAction');
+const {assertPaymentReference,PAYMENT_REFERENCE_MAX}=require('../../utils/ledgerInput');
 const {ruleError,lockCustomerLedger}=require('./ledger-helpers');
 const {lockAccount,sha}=require('../billingEntities/entities-service');
 const v=require('./receipt-values'),ledger=require('./receipt-ledger'),legacy=require('./legacy-obligations');
@@ -77,18 +78,33 @@ async function checkAllocationHistory(trx,scope,state,lines,date){
       }
    }
 }
+// The one receipt-reference check: trimmed, required unless cash, and at most 50 characters (as PostgreSQL counts
+// them) because the compatibility payment row and the retainer column hold it in a varchar(50). A receipt that
+// holds everything as credit writes no such row and could be saved with up to 100 characters before this limit,
+// so for 51-100 the limit is applied after the idempotent-replay lookup (create() passes it on to the write
+// callback); anything longer was never accepted and is refused straight away with the same message.
+function receiptReference(body){
+ const value=body.reference;
+ if(value==null && body.method==='cash')return null;
+ if(typeof value!=='string' || value.includes('\0') || !value.trim() && body.method!=='cash')throw ruleError(`Reference is required and must be at most ${PAYMENT_REFERENCE_MAX} characters.`,400);
+ const reference=value.trim() || null;
+ if(reference && reference.length>100)assertPaymentReference(reference,'Reference');
+ return reference;
+}
 async function create(db,args){
  const {accountId,actorId,body}=args;
  const scope={accountId,customerId:id(body.customerId),entityId:id(body.entityId)};
  const amount=v.cents(body.amount),date=v.date(body.date);
  if(!['check','cash','other'].includes(body.method))throw ruleError('Choose check, cash or other.',400);
- const reference=text(body.reference,'Reference',100,body.method!=='cash');
+ const reference=receiptReference(body);
  if(!Array.isArray(body.allocations) || body.allocations.length>500)throw ruleError('Supply up to 500 invoice allocations.',400);
  const lines=body.allocations.map(record).map(line=>({obligationId:typeof line.obligationId==='string'?line.obligationId:String(id(line.obligationId)),cents:v.cents(line.amount)}));
  if(lines.some(l=>!/^([1-9]\d*|legacy-\d+)$/.test(l.obligationId)))throw ruleError('Choose a valid open invoice.',400);
  if(new Set(lines.map(l=>l.obligationId)).size!==lines.length)throw ruleError('Select each invoice only once.',400);
  const applied=lines.reduce((n,l)=>n+l.cents,0);if(applied>amount)throw ruleError('Applied total exceeds the received amount.',400);
  return write(db,args,'receive_payment',scope,async trx=>{
+  // A new receipt only: write() has already answered an exact retry of a saved one.
+  assertPaymentReference(reference,'Reference');
   const before=await ledger.read(trx,scope);fingerprint(body,before);
   const ordered=before.obligations.filter(o=>o.openCents>0);
   for(const line of lines){const o=ordered.find(o=>String(o.obligation_id)===line.obligationId);if(!o)throw ruleError('Selected invoice is not open for this client and business.',404);if(line.cents>o.openCents)throw ruleError('An allocation exceeds the invoice remaining amount.',409);if(o.obligation_date && date<v.day(o.obligation_date))throw ruleError('A payment cannot be applied before the invoice date. Hold it as credit instead.',400);}

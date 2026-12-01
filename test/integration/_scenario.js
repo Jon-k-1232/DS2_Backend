@@ -198,7 +198,8 @@ class Scenario {
       if (e.b === 0) expect(ar, 'AR omits zero balances').to.equal(undefined);
       if (ar) {
          const fields = ['bucket_0_30', 'bucket_31_60', 'bucket_61_90', 'bucket_over_90','bucket_unknown'];
-         expect(money(fields.reduce((n,k)=>n+Number(ar[k] || 0),0)-Number(ar.statement_credit || 0)),`${c.name} aged obligations less issued credit`).to.equal(e.b);
+         expect(money(Number(ar.gross_obligations) - Number(ar.statement_credit)), `${c.name} gross obligations less issued credit`).to.equal(e.b);
+         expect(money(fields.reduce((n,k)=>n+Number(ar[k]),0)), `${c.name} net age buckets`).to.equal(Math.max(0, e.b));
          if(e.bucket || e.buckets)for (const field of fields) expect(money(ar[field]), `${c.name} ${field}`).to.equal(e.buckets?e.buckets[field] || 0:field===e.bucket?e.b:0);
       }
       return { preview: p, audit: a, ar };

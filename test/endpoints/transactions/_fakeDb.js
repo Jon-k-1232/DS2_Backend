@@ -93,6 +93,11 @@ const buildFakeDb = (initialTables = {}) => {
       if (clause.op === 'notnull') return row[unqualify(clause.field)] != null;
       const { field, value } = clause;
       const actual = row[unqualify(field)];
+      if (clause.op === 'like') {
+         if (actual == null || value == null) return false;
+         const pattern = String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/%/g, '.*').replace(/_/g, '.');
+         return new RegExp(`^${pattern}$`, 's').test(String(actual));
+      }
       if (clause.op === '!=') return actual != null && String(actual) !== String(value);
       if (value && typeof value === 'object' && value[REF]) return false; // column-ref comparisons are unused by tested code paths
       if (Array.isArray(value) && clause.op === 'in') return value.some(v => String(v) === String(actual));
@@ -105,11 +110,12 @@ const buildFakeDb = (initialTables = {}) => {
    const buildOrGroup = fn => {
       const terms = [];
       const sub = {};
-      sub.where = (field, value) => {
-         terms.push({ field, value });
+      sub.where = (field, op, value) => {
+         terms.push(value === undefined ? { field, value: op } : { field, op, value });
          return sub;
       };
       sub.orWhere = sub.where;
+      sub.whereIn = (field, values) => sub.where(field, 'in', values);
       sub.whereNull = field => sub.where(field, null);
       sub.orWhereNull = sub.whereNull;
       // A raw predicate cannot be evaluated here; it never matches on its own.

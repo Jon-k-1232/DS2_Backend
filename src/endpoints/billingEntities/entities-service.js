@@ -3,6 +3,7 @@ const crypto=require('crypto');
 const { id, text, reason, actionContext }=require('../../utils/ledgerAction');
 const { ruleError, lockCustomerLedger }=require('../payments/ledger-helpers');
 const context=require('./entity-context');
+const {unresolvedReceiptIds}=require('../payments/receipt-exceptions');
 const sha=value=>crypto.createHash('sha256').update(value).digest('hex');
 const fields=['name','legal_name','contact_name','email','phone','address_line1','address_line2','city','state','postal_code','country','invoice_prefix'];
 function validate(body,create=false) {
@@ -50,12 +51,22 @@ async function heldClientCredit(trx,accountId,entityId) {
    const events=await trx('public.client_credit_events').where({account_id:accountId,billing_entity_id:entityId});
    const deltas=new Map();
    for(const e of events)deltas.set(String(e.credit_id),(deltas.get(String(e.credit_id)) || 0)+cents(e.amount)*Number(e.direction));
+   // Credit from a check flagged as bounced can be neither transferred nor refunded until the flag is resolved
+   // (credits-router.js transfers, corrections-service.js refund), so the guidance for it differs.
+   const availableOf=lot=>cents(lot.amount)+(deltas.get(String(lot.credit_id)) || 0);
+   // Only lots that still hold credit can be flagged for this purpose; look their receipts up in bounded batches so a
+   // business with a long history cannot exceed PostgreSQL's bind-parameter limit.
+   const receiptIds=[...new Set(lots.filter(lot=>lot.kind!=='statement_credit' && lot.origin_receipt_id!=null && availableOf(lot)>0).map(lot=>lot.origin_receipt_id))];
+   const flagged=new Set();
+   for(let i=0;i<receiptIds.length;i+=1000)for(const receiptId of await unresolvedReceiptIds(trx,accountId,receiptIds.slice(i,i+1000)))flagged.add(receiptId);
    const byClient=new Map();
    for(const lot of lots){
-      const available=cents(lot.amount)+(deltas.get(String(lot.credit_id)) || 0);
+      const available=availableOf(lot);
       if(available<=0)continue;
       const row=byClient.get(Number(lot.customer_id)) || {customerId:Number(lot.customer_id),heldReceiptCents:0,statementCreditCents:0};
-      if(lot.kind==='statement_credit')row.statementCreditCents+=available;else row.heldReceiptCents+=available;
+      if(lot.kind==='statement_credit')row.statementCreditCents+=available;
+      else if(lot.origin_receipt_id!=null && flagged.has(lot.origin_receipt_id))row.flaggedReceiptCents=(row.flaggedReceiptCents || 0)+available;
+      else row.heldReceiptCents+=available;
       byClient.set(row.customerId,row);
    }
    if(!byClient.size)return [];
@@ -64,12 +75,14 @@ async function heldClientCredit(trx,accountId,entityId) {
    return [...byClient.values()].map(r=>({...r,name:names.get(r.customerId) || `Client #${r.customerId}`}));
 }
 function heldCreditMessage(rows) {
-   const held=rows.reduce((n,r)=>n+r.heldReceiptCents,0),issued=rows.reduce((n,r)=>n+r.statementCreditCents,0);
-   const describe=r=>`${r.name} ${[r.heldReceiptCents?`${money(r.heldReceiptCents)} held receipt credit`:null,r.statementCreditCents?`${money(r.statementCreditCents)} issued statement credit`:null].filter(Boolean).join(' and ')}`;
+   const held=rows.reduce((n,r)=>n+r.heldReceiptCents,0),issued=rows.reduce((n,r)=>n+r.statementCreditCents,0),flagged=rows.reduce((n,r)=>n+(r.flaggedReceiptCents || 0),0);
+   const describe=r=>`${r.name} ${[r.heldReceiptCents?`${money(r.heldReceiptCents)} held receipt credit`:null,r.flaggedReceiptCents?`${money(r.flaggedReceiptCents)} held credit from a check flagged as bounced`:null,r.statementCreditCents?`${money(r.statementCreditCents)} issued statement credit`:null].filter(Boolean).join(' and ')}`;
    const listed=rows.slice(0,10).map(describe).join('; ')+(rows.length>10?`; and ${rows.length-10} more client(s)`:'');
-   const steps=[held?'transfer held receipt credit to another business (Payments & Credits → Credit transfers) or refund it to the client':null,
+   // Flagged credit can be neither transferred nor refunded (both answer 409), so it must not be sent down those paths.
+   const steps=[flagged?'resolve the bounced check first (reverse the flagged receipt and finish its resolution), because credit from a bounced check cannot be transferred or refunded until then':null,
+      held?'transfer held receipt credit to another business (Payments & Credits → Credit transfers) or refund it to the client':null,
       issued?'refund issued statement credit or correct the invoice that created it':null].filter(Boolean).join(', and ');
-   return `This business still holds ${money(held+issued)} of client credit: ${listed}. Before deactivating, ${steps}. An inactive business cannot transfer or receive this credit.`;
+   return `This business still holds ${money(held+issued+flagged)} of client credit: ${listed}. Before deactivating, ${steps}. An inactive business cannot transfer or receive this credit.`;
 }
 // Work that has not reached a sent statement yet. Finalize refuses an inactive business and the
 // database guards refuse edits to its rows, so deactivating would strand it. Counts only, no client names.

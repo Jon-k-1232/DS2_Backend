@@ -121,10 +121,30 @@ async function reverseMemo(db,args){
   return {reversal:r,message:'Memo reversed with a linked compensating document.'};
  });
 }
+// Issued statement credit already lowers the billed balance, so refunding it raises that balance by the same amount.
+// It may only move a NEGATIVE billed balance toward zero (docs/invoicing/accounts-receivable.md:36), never make the
+// client owe more. Held receipt credit is not part of the billed balance and keeps its whole available amount.
+// Credit from a check flagged as bounced cannot be returned at all until the flag is resolved (refund() answers 409),
+// so none of it is refundable; its held balance stays visible as credit.availableCents.
+function refundableCents(state,lot){
+ if(lot.receiptBlocked)return 0;
+ if(lot.kind!=='statement_credit')return lot.availableCents;
+ return Math.max(0,Math.min(lot.availableCents,-state.billedCents));
+}
+// A backdated refund also changes the history from its effective date onward, so statement credit must fit the
+// billed balance on that day as well as today's (the later of the two limits wins).
+async function refundableOn(trx,scope,state,lot,date){
+ const today=refundableCents(state,lot);
+ if(!today || lot.kind!=='statement_credit' || !date || date>=v.today())return today;
+ const past=await ledger.read(trx,scope,{asOf:date});
+ const pastLot=past.credits.find(c=>c.credit_id===lot.credit_id);
+ return Math.min(today,pastLot?refundableCents(past,pastLot):0);
+}
 async function refundable(db,args){
  const credit=await db('client_credit_lots').where({account_id:args.accountId,credit_id:id(args.creditId)}).first();if(!credit)throw ruleError('Credit not found.',404);
  const scope={accountId:args.accountId,customerId:credit.customer_id,entityId:credit.billing_entity_id};
- return ctx.run(scope.entityId,()=>db.transaction(async trx=>{await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');const state=await ledger.read(trx,scope);return {credit:state.credits.find(c=>c.credit_id===credit.credit_id),ledgerFingerprint:state.ledgerFingerprint};}));
+ const date=args.query?.date===undefined?null:v.date(args.query.date);
+ return ctx.run(scope.entityId,()=>db.transaction(async trx=>{await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');const state=await ledger.read(trx,scope);const lot=state.credits.find(c=>c.credit_id===credit.credit_id);return {credit:lot,refundableCents:lot?await refundableOn(trx,scope,state,lot,date):0,ledgerFingerprint:state.ledgerFingerprint};}));
 }
 async function refund(db,args){
  const {body,accountId,actorId}=args,amount=v.cents(body.amount),why=reason(body.reason),date=v.date(body.date),method=text(body.method,'Method',50),reference=text(body.reference,'Reference',100,method!=='cash');
@@ -136,6 +156,8 @@ async function refund(db,args){
   if(!lot || amount>lot.availableCents)throw ruleError('Refund exceeds available client credit.',409);
   if(lot.receiptBlocked)throw ruleError('Resolve the bounced-check exception before returning its credit.',409);
   if(date<v.day(lot.effective_date))throw ruleError('Refund cannot precede the source credit.',400);
+  const cap=await refundableOn(trx,scope,state,lot,date);
+  if(amount>cap)throw ruleError(`Issued statement credit can only be returned while the client's billed balance is negative${date<v.today()?` on the refund date and today`:''}. This client's billed balance today is ${state.billedCents<0?'-':''}$${v.dollars(Math.abs(state.billedCents))}, so at most $${v.dollars(cap)} can be returned${date<v.today()?` with this date`:''}.`,409);
   const rid=await nextId(trx,'client_refunds','refund_id');
   const artifact=await document(trx,scope,{title:'Money returned to client',number:`RF-${rid}`,amount:amount/100,date,why,details:[`Credit #${lot.credit_id}; ${method}; ${reference || ''}`,`Available credit after refund: ${v.dollars(lot.availableCents-amount)}`]});
   const [saved]=await trx('client_refunds').insert({...base(scope),refund_id:rid,credit_id:lot.credit_id,amount:v.dollars(amount),method,reference,reason:why,actor_id:actorId,effective_date:date,...artifact}).returning('*');
@@ -167,4 +189,4 @@ async function statementItems(db,scope){
  }
  return items;
 }
-module.exports={statementItems,context,memo,reverseMemo,refundable,refund,list,detail,artifact,source,position,usable,document,post,assertReconciled,nextId};
+module.exports={statementItems,context,memo,reverseMemo,refundable,refundableCents,refundableOn,refund,list,detail,artifact,source,position,usable,document,post,assertReconciled,nextId};
