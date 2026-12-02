@@ -29,7 +29,8 @@ const CLIENT_NAME_MESSAGE = "Enter the client's name (first and last name, or co
 
 // A client must end up with a visible display name. Throws a 400 rule error otherwise.
 const requireClientName = customerFields => {
-   if (String(customerFields?.display_name ?? '').trim()) return;
+   const name = customerFields?.display_name;
+   if (typeof name === 'string' && name.trim()) return;
    const err = new Error(CLIENT_NAME_MESSAGE);
    err.statusCode = 400;
    err.isLedgerRule = true;

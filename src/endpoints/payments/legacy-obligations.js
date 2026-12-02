@@ -2,6 +2,16 @@
 const {day,today,cents,dollars}=require('./receipt-values');
 const {sha}=require('../billingEntities/entities-service');
 const money=n=>Math.round(Number(n || 0)*100);
+// Maps the legacy free-text form_of_payment onto the payment method codes (payment-methods.js); anything unrecognised is 'other'.
+const legacyReceiptMethod=text=>{
+ const form=String(text ?? '');
+ if(/check/i.test(form))return 'check';
+ if(/cash/i.test(form))return 'cash';
+ if(/\bach\b/i.test(form))return 'ach';
+ if(/credit[\s_-]*card/i.test(form))return 'credit_card';
+ if(/debit[\s_-]*card/i.test(form))return 'debit_card';
+ return 'other';
+};
 const recorded=row=>new Date(at(row));
 // A JavaScript Date keeps only milliseconds, PostgreSQL keeps microseconds. Instants are compared as fixed-width UTC text with six
 // fractional digits, so two rows written inside one millisecond still order and cut off exactly as the database orders them.
@@ -192,7 +202,7 @@ async function ensure(trx,scope){
  await trx('ar_derivations').insert({...base,manifest,manifest_sha256:sha(JSON.stringify(manifest)),as_of:manifest.asOf});
  for(const [i,o] of manifest.obligations.entries())await trx('ar_obligations').insert({...base,original_invoice_id:o.original_invoice_id,source_key:`legacy/${scope.customerId}/${scope.entityId}/${i}`,amount:(o.openCents/100).toFixed(2),gross_charges:(o.faceCents/100).toFixed(2),price_adjustments:0,obligation_date:o.obligation_date,due_date:o.due_date,effective_date:o.obligation_date || manifest.asOf,source_kind:o.source_kind,derivation_label:o.derivation_label});
  if(manifest.statementCreditCents)await trx('client_credit_lots').insert({...base,amount:(manifest.statementCreditCents/100).toFixed(2),kind:'statement_credit',source_key:`legacy-credit/${scope.customerId}/${scope.entityId}`,effective_date:manifest.asOf,derivation_label:'Reconstructed signed legacy opening; already included in billed balance'});
- for(const row of manifest.paymentSources.filter(p=>Number(p.payment_amount)<0 && !p.retainer_id && !['Retainer','Prepayment','Receipt application','Receipt credit'].includes(p.form_of_payment)))await trx('payment_receipts').insert({...base,amount:(-Number(row.payment_amount)).toFixed(2),receipt_date:day(row.payment_date),method:/check/i.test(row.form_of_payment)?'check':/cash/i.test(row.form_of_payment)?'cash':'other',reference:row.payment_reference_number,source_kind:'legacy_derived',source_key:`legacy-payment/${row.payment_id}`,created_by:row.created_by_user_id,reason:'Reconstructed one receipt per existing standalone payment; opening already includes its effect'}).onConflict(['account_id','source_key']).ignore();
+ for(const row of manifest.paymentSources.filter(p=>Number(p.payment_amount)<0 && !p.retainer_id && !['Retainer','Prepayment','Receipt application','Receipt credit'].includes(p.form_of_payment)))await trx('payment_receipts').insert({...base,amount:(-Number(row.payment_amount)).toFixed(2),receipt_date:day(row.payment_date),method:legacyReceiptMethod(row.form_of_payment),reference:row.payment_reference_number,source_kind:'legacy_derived',source_key:`legacy-payment/${row.payment_id}`,created_by:row.created_by_user_id,reason:'Reconstructed one receipt per existing standalone payment; opening already includes its effect'}).onConflict(['account_id','source_key']).ignore();
  // A transfer creates a new root for the destination business, but represents
  // the same money already received by the source business.
  for(const row of manifest.retainerSources.filter(r=>Number(r.starting_amount)<0 && String(r.form_of_payment || '').trim().toLowerCase()!=='transfer'))await trx('payment_receipts').insert({...base,amount:(-Number(row.starting_amount)).toFixed(2),receipt_date:today(row.created_at),method:'other',source_kind:'legacy_retainer',source_key:`legacy-retainer/${row.retainer_id}`,created_by:row.created_by_user_id,reason:'Reconstructed deposit represented by the existing retainer; no new spendable credit'}).onConflict(['account_id','source_key']).ignore();
@@ -213,4 +223,4 @@ async function subledgerInconsistencies(trx,accountId,customerIds,cutoff){
  }
  return out;
 }
-module.exports={recorded,instant,createdAtExact,derive,plan,ensure,historicalBalance,openingAt,openingKey,projectHistory,newestChains,ledgerInconsistency,subledgerInconsistencies};
+module.exports={legacyReceiptMethod,recorded,instant,createdAtExact,derive,plan,ensure,historicalBalance,openingAt,openingKey,projectHistory,newestChains,ledgerInconsistency,subledgerInconsistencies};

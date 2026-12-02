@@ -119,27 +119,29 @@ describe('integration: customer CRUD defects (fixes 4 & 5)', function () {
 
    describe('POST /customer/createCustomer — atomic transaction (fix 4)', () => {
       it('rolls back the customers row when the recurring_customers insert fails (no orphan left behind)', async () => {
+         const uniqueEmail = `rollback-${Date.now()}-${Math.random().toString(36).slice(2, 7)}@example.com`;
          const body = uniqueCustomerBody({
             entityId:(await db('billing_entities').where({account_id:A,is_default:true}).first()).billing_entity_id,
+            customerEmail: uniqueEmail,
             isCustomerRecurring: true,
             subscriptionFrequency: 'Monthly',
-            // billingCycle deliberately omitted -> Number(undefined) = NaN ->
-            // recurring_customers.bill_on_date (integer NOT NULL) insert fails.
+            // billingCycle deliberately omitted -> the recurring-plan validator rejects the
+            // missing bill-on day ("Bill-on day must be 1 through 31.", 400). That happens
+            // after the customers and customer_information inserts but before the
+            // recurring_customers insert, so both earlier rows must be rolled back.
             recurringAmount: 100
          });
 
          const res = await post(`/customer/createCustomer/${A}/${ADMIN_ID}`, { customer: body });
          expect(res.status).to.equal(200); // this app always answers HTTP 200 with {status:4xx/5xx} in the body on failure
-         // The missing bill day is a rule failure, answered 400 since the client-name validation change;
-         // what matters here is that nothing was left behind.
-         expect(res.body.status).to.be.oneOf([400, 500]);
+         expect(res.body.status).to.equal(400);
+         expect(res.body.message).to.equal('Bill-on day must be 1 through 31.');
 
          const orphanCustomer = await db('customers').where({ account_id: A, display_name: body.customerName }).first();
          expect(orphanCustomer, 'customers row must NOT exist after a failed atomic create').to.not.exist;
-         const orphanInfo = await db('customer_information')
-            .join('customers', 'customers.customer_id', 'customer_information.customer_id')
-            .where({ 'customers.account_id': A, 'customers.display_name': body.customerName })
-            .first();
+         // Query the contact table directly: a join to customers could not see a surviving contact row
+         // whose customers parent was rolled back.
+         const orphanInfo = await db('customer_information').where({ account_id: A, customer_email: uniqueEmail }).first();
          expect(orphanInfo, 'customer_information row must NOT exist either').to.not.exist;
       });
    });

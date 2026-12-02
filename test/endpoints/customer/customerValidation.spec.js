@@ -1,7 +1,7 @@
 const customerRouter = require('../../../src/endpoints/customer/customer-router');
 const customerService = require('../../../src/endpoints/customer/customer-service');
 const sentInvoiceLocks = require('../../../src/endpoints/invoice/sentInvoiceLocks');
-const { restoreDataTypesCustomersOnCreate } = require('../../../src/endpoints/customer/customerObjects');
+const { restoreDataTypesCustomersOnCreate, restoreDataTypesCustomersOnUpdate } = require('../../../src/endpoints/customer/customerObjects');
 
 const NAME_MESSAGE = "Enter the client's name (first and last name, or company name).";
 
@@ -53,6 +53,61 @@ describe('client name validation', () => {
    it('a client with every name field blank maps to a blank display name', () => {
       const fields = restoreDataTypesCustomersOnCreate({ accountID: 1, customerName: '', customerBusinessName: '' });
       expect(() => customerService.requireClientName(fields)).to.throw(NAME_MESSAGE);
+   });
+
+   it('requireClientName rejects a non-string display name with a 400', () => {
+      for (const display_name of [{}, { toString: () => 'Ada' }, ['Ada'], 42, true]) {
+         let caught;
+         try { customerService.requireClientName({ display_name }); } catch (e) { caught = e; }
+         expect(caught, JSON.stringify(display_name)).to.exist;
+         expect(caught.statusCode).to.equal(400);
+      }
+   });
+
+   it('create mapper: a whitespace-only company name does not mask a valid personal name', () => {
+      const fields = restoreDataTypesCustomersOnCreate({ accountID: 1, customerBusinessName: '   ', customerName: ' Ada Lovelace ' });
+      expect(fields.display_name).to.equal('Ada Lovelace');
+      customerService.requireClientName(fields);
+   });
+
+   it('update mapper: a whitespace-only company name does not mask a valid personal name', () => {
+      const fields = restoreDataTypesCustomersOnUpdate({ customerID: 7, accountID: 1, customerBusinessName: '\t ', customerName: 'Ada Lovelace' });
+      expect(fields.display_name).to.equal('Ada Lovelace');
+      customerService.requireClientName(fields);
+   });
+
+   it('mappers prefer a non-blank company name, trimmed', () => {
+      const body = { accountID: 1, customerID: 7, customerBusinessName: ' Analytical Engines LLC ', customerName: 'Ada Lovelace' };
+      expect(restoreDataTypesCustomersOnCreate(body).display_name).to.equal('Analytical Engines LLC');
+      expect(restoreDataTypesCustomersOnUpdate(body).display_name).to.equal('Analytical Engines LLC');
+   });
+
+   it('an object name is not turned into "[object Object]" by either mapper', () => {
+      const body = { accountID: 1, customerID: 7, customerBusinessName: {}, customerName: {} };
+      for (const fields of [restoreDataTypesCustomersOnCreate(body), restoreDataTypesCustomersOnUpdate(body)]) {
+         expect(fields.display_name).to.equal(undefined);
+         expect(() => customerService.requireClientName(fields)).to.throw(NAME_MESSAGE);
+      }
+   });
+
+   it('createCustomer route answers status 400 for an object name and never touches the database', async () => {
+      const db = fakeDb();
+      const sent = await callRoute('/createCustomer/:accountID/:userID', 'post', {
+         app: { get: () => db }, params: { accountID: '1', userID: '2' }, user: { user_id: 2 },
+         body: { customer: { customerName: { first: 'Ada' }, customerBusinessName: '' } }
+      });
+      expect(sent).to.deep.equal({ message: NAME_MESSAGE, status: 400 });
+      expect(db.calls).to.deep.equal([]);
+   });
+
+   it('updateCustomer route answers status 400 for an object name and never touches the database', async () => {
+      const db = fakeDb();
+      const sent = await callRoute('/updateCustomer/:accountID/:userID', 'put', {
+         app: { get: () => db }, params: { accountID: '1', userID: '2' }, user: { user_id: 2 },
+         body: { customer: { customerID: 7, customerName: { first: 'Ada' }, customerBusinessName: '   ' } }
+      });
+      expect(sent).to.deep.equal({ message: NAME_MESSAGE, status: 400 });
+      expect(db.calls).to.deep.equal([]);
    });
 
    it('createCustomer route answers status 400 and never touches the database for a blank client', async () => {

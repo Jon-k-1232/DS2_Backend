@@ -1,8 +1,16 @@
+// First non-blank string among the candidates, trimmed; non-strings never count as a name.
+const firstNonBlankName = (...names) => {
+  for (const name of names) {
+    if (typeof name === 'string' && name.trim()) return name.trim();
+  }
+  return undefined;
+};
+
 const restoreDataTypesCustomersOnCreate = customer => ({
   account_id: Number(customer.accountID),
   business_name: customer.customerBusinessName || null,
   customer_name: customer.customerName || null,
-  display_name: customer.customerBusinessName || customer.customerName,
+  display_name: firstNonBlankName(customer.customerBusinessName, customer.customerName),
   is_commercial_customer: Boolean(customer.isCommercialCustomer),
   is_customer_active: Boolean(customer.isCustomerActive),
   is_billable: Boolean(customer.isCustomerBillable),
@@ -30,7 +38,7 @@ const restoreDataTypesCustomersOnUpdate = customer => ({
   account_id: Number(customer.accountID),
   business_name: customer.customerBusinessName || null,
   customer_name: customer.customerName || null,
-  display_name: customer.customerBusinessName || customer.customerName,
+  display_name: firstNonBlankName(customer.customerBusinessName, customer.customerName),
   is_commercial_customer: Boolean(customer.isCommercialCustomer),
   is_customer_active: Boolean(customer.isCustomerActive),
   is_billable: Boolean(customer.isCustomerBillable),
