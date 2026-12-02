@@ -7,6 +7,7 @@ const {ruleError,lockCustomerLedger}=require('./ledger-helpers');
 const {lockAccount,sha}=require('../billingEntities/entities-service');
 const v=require('./receipt-values'),ledger=require('./receipt-ledger'),legacy=require('./legacy-obligations');
 const {linkStatements}=require('./receipt-statement-exceptions');
+const {isPaymentMethod,PAYMENT_METHOD_MESSAGE}=require('./payment-methods');
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const canonical=value=>Array.isArray(value)?value.map(canonical):value && typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
 async function customer(trx,scope){if(!await trx('customers').where({account_id:scope.accountId,customer_id:scope.customerId}).first())throw ruleError('Client not found.',404);}
@@ -95,7 +96,7 @@ async function create(db,args){
  const {accountId,actorId,body}=args;
  const scope={accountId,customerId:id(body.customerId),entityId:id(body.entityId)};
  const amount=v.cents(body.amount),date=v.date(body.date);
- if(!['check','cash','other'].includes(body.method))throw ruleError('Choose check, cash or other.',400);
+ if(!isPaymentMethod(body.method))throw ruleError(PAYMENT_METHOD_MESSAGE,400);
  const reference=receiptReference(body);
  if(!Array.isArray(body.allocations) || body.allocations.length>500)throw ruleError('Supply up to 500 invoice allocations.',400);
  const lines=body.allocations.map(record).map(line=>({obligationId:typeof line.obligationId==='string'?line.obligationId:String(id(line.obligationId)),cents:v.cents(line.amount)}));

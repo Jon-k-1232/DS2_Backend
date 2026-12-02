@@ -9,6 +9,7 @@ const dayjs = require('dayjs');
 const auditService = require('../accountAudit/account-audit-service');
 const invoiceService = require('../invoice/invoice-service');
 const { auditCustomerLedger } = require('../accountAudit/account-audit-logic');
+const { label: methodLabel } = require('../payments/payment-methods');
 
 const fmtMoney = n => `$${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
@@ -174,7 +175,7 @@ const renderStatementPdf = (data, accountInfo = {}, targetDocument = null) => {
          line(`${section.business}: billed balance ${fmtMoney(section.billed_balance)}; issued credit ${fmtMoney(section.issued_statement_credit)}; held receipt credit ${fmtMoney(section.held_receipt_credit)}`,true);
          const a=section.aging;line(`Original invoice ages: 0–30 ${fmtMoney(a.bucket_0_30)} / 31–60 ${fmtMoney(a.bucket_31_60)} / 61–90 ${fmtMoney(a.bucket_61_90)} / over 90 ${fmtMoney(a.bucket_over_90)} / unknown ${fmtMoney(a.bucket_unknown)}`);
          line('Cash received (each receipt once; allocations are already included in activity above)',true);
-         for(const r of section.receipts)line(`Receipt #${r.receipt_id} · ${require('../payments/receipt-values').day(r.receipt_date)} · ${r.method} ${r.reference || ''} · ${fmtMoney(r.amount)}${r.source_kind==='manual'?'':' · historical/legacy source'}`);
+         for(const r of section.receipts)line(`Receipt #${r.receipt_id} · ${require('../payments/receipt-values').day(r.receipt_date)} · ${methodLabel(r.method)} ${r.reference || ''} · ${fmtMoney(r.amount)}${r.source_kind==='manual'?'':' · historical/legacy source'}`);
          for(const o of section.obligations)line(`${o.invoice_number || 'Original invoice #'+o.original_invoice_id} · ${o.obligation_date?require('../payments/receipt-values').day(o.obligation_date):'Unknown legacy age'} · remaining ${fmtMoney(o.openCents/100)}`);
       }
    }

@@ -1,5 +1,6 @@
 const dayjs = require('dayjs');
 const { renderTableSection } = require('./pdfLayoutHelpers');
+const { label: methodLabel } = require('../../../endpoints/payments/payment-methods');
 
 const createPaymentsSection = (doc, invoiceDetails, preferenceSettings) => {
    const { payments } = invoiceDetails;
@@ -10,7 +11,7 @@ const createPaymentsSection = (doc, invoiceDetails, preferenceSettings) => {
    if(receipts.length)renderTableSection(doc,invoiceDetails,preferenceSettings,{
       title:'Payments received (each receipt once)',
       columns:[{header:'Date',x:leftMargin+10,width:110,cell:r=>dayjs(r.receipt_date).format('MM/DD/YYYY')},
-       {header:'Receipt / method',x:200,width:220,cell:r=>`#${r.receipt_id} / ${r.method}`},
+       {header:'Receipt / method',x:200,width:220,cell:r=>`#${r.receipt_id} / ${methodLabel(r.method)}`},
        {header:'Reference',x:430,width:amountX-442,cell:r=>r.reference || ''},
        {header:'Received',x:amountX,width:100,align:'right',cell:r=>Number(r.amount).toFixed(2)}],
       rows:receipts,subtotalLines:[`Cash received: ${receipts.reduce((n,r)=>n+Number(r.amount),0).toFixed(2)}. Applications below are allocations, not additional cash.`],describeRow:r=>`receipt ${r.receipt_id}`

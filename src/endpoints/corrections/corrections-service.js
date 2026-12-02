@@ -8,6 +8,7 @@ const ledger=require('../payments/receipt-ledger'),v=require('../payments/receip
 const invoices=require('../invoice/invoice-service'),locks=require('../invoice/sentInvoiceLocks');
 const {sha}=require('../billingEntities/entities-service');
 const {unresolvedReceiptIds}=require('../payments/receipt-exceptions');
+const {isPaymentMethod,PAYMENT_METHOD_MESSAGE,label:methodLabel}=require('../payments/payment-methods');
 const base=ledger.base;
 const TABLES={memos:['credit_memos','memo_id'],refunds:['client_refunds','refund_id'],reversals:['credit_memo_reversals','reversal_id']};
 async function source(db,accountId,invoiceId){
@@ -148,7 +149,7 @@ async function refundable(db,args){
 }
 async function refund(db,args){
  const {body,accountId,actorId}=args,amount=v.cents(body.amount),why=reason(body.reason),date=v.date(body.date),method=text(body.method,'Method',50),reference=text(body.reference,'Reference',100,method!=='cash');
- if(!['check','cash','other'].includes(method))throw ruleError('Choose check, cash or other.',400);
+ if(!isPaymentMethod(method))throw ruleError(PAYMENT_METHOD_MESSAGE,400);
  const credit=await db('client_credit_lots').where({account_id:accountId,credit_id:id(args.creditId)}).first();if(!credit)throw ruleError('Credit not found.',404);
  const scope={accountId,customerId:credit.customer_id,entityId:credit.billing_entity_id};if(id(body.entityId)!==scope.entityId)throw ruleError('Credit belongs to a different business.',409);
  return receipts.write(db,args,`credit_refund/${credit.credit_id}`,scope,async trx=>{
@@ -159,7 +160,7 @@ async function refund(db,args){
   const cap=await refundableOn(trx,scope,state,lot,date);
   if(amount>cap)throw ruleError(`Issued statement credit can only be returned while the client's billed balance is negative${date<v.today()?` on the refund date and today`:''}. This client's billed balance today is ${state.billedCents<0?'-':''}$${v.dollars(Math.abs(state.billedCents))}, so at most $${v.dollars(cap)} can be returned${date<v.today()?` with this date`:''}.`,409);
   const rid=await nextId(trx,'client_refunds','refund_id');
-  const artifact=await document(trx,scope,{title:'Money returned to client',number:`RF-${rid}`,amount:amount/100,date,why,details:[`Credit #${lot.credit_id}; ${method}; ${reference || ''}`,`Available credit after refund: ${v.dollars(lot.availableCents-amount)}`]});
+  const artifact=await document(trx,scope,{title:'Money returned to client',number:`RF-${rid}`,amount:amount/100,date,why,details:[`Credit #${lot.credit_id}; ${methodLabel(method)}; ${reference || ''}`,`Available credit after refund: ${v.dollars(lot.availableCents-amount)}`]});
   const [saved]=await trx('client_refunds').insert({...base(scope),refund_id:rid,credit_id:lot.credit_id,amount:v.dollars(amount),method,reference,reason:why,actor_id:actorId,effective_date:date,...artifact}).returning('*');
   await trx('client_credit_events').insert({...base(scope),credit_id:lot.credit_id,amount:v.dollars(amount),direction:-1,kind:'refund',effective_date:date,reason:why});
   if(lot.kind==='statement_credit')await post(trx,scope,amount,actorId,why,'credit_refund',rid,date);

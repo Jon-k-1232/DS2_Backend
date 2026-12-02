@@ -61,6 +61,7 @@ customerRouter
       // Create new object with sanitized fields
       const customerTableFields = restoreDataTypesCustomersOnCreate(sanitizedNewCustomer);
       customerTableFields.account_id = trustedAccountId;
+      customerService.requireClientName(customerTableFields);
 
       // Check for duplicate customer
       const duplicateCustomerDisplay = await db('customers').where({account_id:trustedAccountId,display_name:customerTableFields.display_name,is_customer_active:true}).first();
@@ -108,7 +109,7 @@ customerRouter
       console.log(err);
       res.send({
          message: err.isLedgerRule ? err.message : 'An error occurred while creating the client.',
-         status: 500
+         status: err.isLedgerRule && err.statusCode === 400 ? 400 : 500
       });
    }
 });
@@ -253,6 +254,7 @@ customerRouter
       // Trust the account from the (guard-verified) URL, never the request body.
       const trustedAccountId = Number(req.params.accountID);
       customerTableFields.account_id = trustedAccountId;
+      customerService.requireClientName(customerTableFields);
       customerInfoTableFields.account_id = trustedAccountId;
       const createRecurringCustomerTableFields = restoreDataTypesRecurringCustomerTableOnCreate(sanitizedUpdatedCustomer, customerID);
       const updateRecurringCustomerTableFields = restoreDataTypesRecurringCustomerTableOnUpdate(sanitizedUpdatedCustomer, customerID);
@@ -322,9 +324,6 @@ customerRouter
             const existing = await trx('customers').select('customer_id')
                .where({ account_id: Number(accountID), customer_id: customerId }).forNoKeyUpdate().first();
             if (!existing) return false;
-            const issued = await trx('customer_invoices').where({ account_id: Number(accountID), customer_id: customerId }).whereNull('parent_invoice_id');
-            for (const i of issued) await require('../invoice/sentInvoiceLocks').assertUnlocked(trx, accountID, 'customer_invoices', i.customer_invoice_id);
-
             // Raw existence checks include inactive/history rows and malformed
             // legacy relations that a joined list would hide. Hold the same
             // customer lock as job and ledger writers until deletion commits.
@@ -335,6 +334,8 @@ customerRouter
                   throw new Error('Cannot delete client with associated jobs, retainers, invoices, payments, write-offs, transactions, recurring clients, or quotes. Please disable client instead.');
                }
             }
+            const issued = await trx('customer_invoices').where({ account_id: Number(accountID), customer_id: customerId }).whereNull('parent_invoice_id');
+            for (const i of issued) await require('../invoice/sentInvoiceLocks').assertUnlocked(trx, accountID, 'customer_invoices', i.customer_invoice_id);
             await trx('customer_information').where({ account_id: Number(accountID), customer_id: customerId }).del();
             await customerService.deleteCustomer(trx, customerId, accountID);
             return true;

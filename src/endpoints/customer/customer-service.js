@@ -25,7 +25,20 @@ const applyCustomersSearchFilter = (query, searchTerm) => {
    });
 };
 
+const CLIENT_NAME_MESSAGE = "Enter the client's name (first and last name, or company name).";
+
+// A client must end up with a visible display name. Throws a 400 rule error otherwise.
+const requireClientName = customerFields => {
+   if (String(customerFields?.display_name ?? '').trim()) return;
+   const err = new Error(CLIENT_NAME_MESSAGE);
+   err.statusCode = 400;
+   err.isLedgerRule = true;
+   throw err;
+};
+
 const customerService = {
+   requireClientName,
+   CLIENT_NAME_MESSAGE,
    async getCustomerDirectory(db, accountID) {
       const [{count}] = await db('customers').where({account_id:Number(accountID),is_customer_active:true}).count('*');
       const totalCount=Number(count), threshold=1000;
