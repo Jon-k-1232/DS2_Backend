@@ -1,6 +1,7 @@
 const customerRouter = require('../../../src/endpoints/customer/customer-router');
 const customerService = require('../../../src/endpoints/customer/customer-service');
 const sentInvoiceLocks = require('../../../src/endpoints/invoice/sentInvoiceLocks');
+const { ruleError } = require('../../../src/endpoints/payments/ledger-helpers');
 const { restoreDataTypesCustomersOnCreate, restoreDataTypesCustomersOnUpdate } = require('../../../src/endpoints/customer/customerObjects');
 
 const NAME_MESSAGE = "Enter the client's name (first and last name, or company name).";
@@ -147,12 +148,24 @@ describe('deleteCustomer check order', () => {
       app: { get: () => db }, params: { customerID: '7', accountID: '1', userID: '2' }, body: {}
    });
 
-   it('a client with history gets the friendly disable message, not the sent-invoice lock', async () => {
+   it('a client with a sent invoice is refused by the sent-invoice lock before the history message', async () => {
+      sentInvoiceLocks.assertUnlocked = async () => {
+         lockChecks += 1;
+         throw ruleError('locked: part of sent invoice INV-1', 409);
+      };
       const db = fakeDb({ tables: { customer_invoices: [{ customer_invoice_id: 3 }] } });
       const sent = await remove(db);
-      expect(sent.status).to.equal(500);
+      expect(sent.status).to.equal(409);
+      expect(sent.message).to.match(/locked: part of sent invoice INV-/);
+      expect(lockChecks).to.equal(1);
+   });
+
+   it('a client with unlocked history gets the friendly disable message as a 409', async () => {
+      sentInvoiceLocks.assertUnlocked = async () => { lockChecks += 1; };
+      const db = fakeDb({ tables: { customer_jobs: [{ customer_job_id: 3 }] } });
+      const sent = await remove(db);
+      expect(sent.status).to.equal(409);
       expect(sent.message).to.match(/^Cannot delete client with associated jobs, .* Please disable client instead\.$/);
-      expect(lockChecks).to.equal(0);
    });
 
    it('a client without history is deleted exactly as before', async () => {

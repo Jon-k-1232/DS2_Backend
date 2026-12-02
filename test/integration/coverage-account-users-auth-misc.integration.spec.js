@@ -1789,7 +1789,7 @@ describe('integration: coverage — account / user / auth / notifications / heal
       it('happy path: refuses to delete a customer with a linked job, customer survives', async () => {
          const res = await h.as('admin').delete(`/customer/deleteCustomer/${customerId}/${A}/${ADMIN_ID}`);
          expect(res.status).to.equal(200); // body-level failure convention
-         expect(res.body.status).to.equal(500);
+         expect(res.body.status).to.equal(409);
          expect(res.body.message).to.match(/jobs/i);
          const row = await db('customers').where({ customer_id: customerId }).first();
          expect(row, 'customer must not have been deleted').to.exist;
@@ -1816,7 +1816,7 @@ describe('integration: coverage — account / user / auth / notifications / heal
          expect(recurring.recurring_customer_id).to.not.equal(cust.customer_id);
 
          const refused = await h.as('admin').delete(`/customer/deleteCustomer/${cust.customer_id}/${A}/${ADMIN_ID}`);
-         expect(refused.body.status).to.equal(500);
+         expect(refused.body.status).to.equal(409);
          expect(refused.body.message).to.match(/recurring/i);
          expect(await db('customers').where({ customer_id: cust.customer_id }).first(), 'customer must survive').to.exist;
 

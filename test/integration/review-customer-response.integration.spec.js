@@ -42,7 +42,7 @@ describe('F1 customer update response account isolation', function () {
    it('does not return foreign lists when an update fails', async () => {
       const res = await h.as('admin').put('/customer/updateCustomer/9001/90013')
          .send({ customer: body({ customerName: null }) });
-      expect(res.body.status).to.equal(500);
+      expect(res.body.status).to.equal(400);
       expect(res.body).not.to.have.property('customersList');
       expect(res.body).not.to.have.property('recurringCustomersList');
    });

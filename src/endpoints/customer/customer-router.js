@@ -327,15 +327,15 @@ customerRouter
             // Raw existence checks include inactive/history rows and malformed
             // legacy relations that a joined list would hide. Hold the same
             // customer lock as job and ledger writers until deletion commits.
+            const issued = await trx('customer_invoices').where({ account_id: Number(accountID), customer_id: customerId }).whereNull('parent_invoice_id');
+            for (const i of issued) await require('../invoice/sentInvoiceLocks').assertUnlocked(trx, accountID, 'customer_invoices', i.customer_invoice_id);
             for (const table of ['customer_jobs', 'customer_retainers_and_prepayments',
                'customer_invoices', 'customer_payments', 'customer_writeoffs',
                'customer_transactions', 'recurring_customers', 'customer_quotes']) {
                if (await trx(table).where({ account_id: Number(accountID), customer_id: customerId }).first()) {
-                  throw new Error('Cannot delete client with associated jobs, retainers, invoices, payments, write-offs, transactions, recurring clients, or quotes. Please disable client instead.');
+                  throw ruleError('Cannot delete client with associated jobs, retainers, invoices, payments, write-offs, transactions, recurring clients, or quotes. Please disable client instead.', 409);
                }
             }
-            const issued = await trx('customer_invoices').where({ account_id: Number(accountID), customer_id: customerId }).whereNull('parent_invoice_id');
-            for (const i of issued) await require('../invoice/sentInvoiceLocks').assertUnlocked(trx, accountID, 'customer_invoices', i.customer_invoice_id);
             await trx('customer_information').where({ account_id: Number(accountID), customer_id: customerId }).del();
             await customerService.deleteCustomer(trx, customerId, accountID);
             return true;
@@ -349,7 +349,7 @@ customerRouter
          console.log(err);
          res.send({
             message: err.message || 'An error occurred while deleting the Client.',
-            status: 500
+            status: err.isLedgerRule && err.statusCode ? err.statusCode : 500
          });
       }
    });
