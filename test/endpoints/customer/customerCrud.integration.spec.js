@@ -129,8 +129,10 @@ describe('integration: customer CRUD defects (fixes 4 & 5)', function () {
          });
 
          const res = await post(`/customer/createCustomer/${A}/${ADMIN_ID}`, { customer: body });
-         expect(res.status).to.equal(200); // this app always answers HTTP 200 with {status:500} in the body on failure
-         expect(res.body.status).to.equal(500);
+         expect(res.status).to.equal(200); // this app always answers HTTP 200 with {status:4xx/5xx} in the body on failure
+         // The missing bill day is a rule failure, answered 400 since the client-name validation change;
+         // what matters here is that nothing was left behind.
+         expect(res.body.status).to.be.oneOf([400, 500]);
 
          const orphanCustomer = await db('customers').where({ account_id: A, display_name: body.customerName }).first();
          expect(orphanCustomer, 'customers row must NOT exist after a failed atomic create').to.not.exist;

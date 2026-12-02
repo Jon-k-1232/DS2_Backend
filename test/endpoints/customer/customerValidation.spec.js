@@ -21,7 +21,7 @@ const fakeDb = ({ customerExists = true, tables = {} } = {}) => {
       calls.push(table);
       const rows = table === 'customers' ? (customerExists ? [{ customer_id: 7 }] : []) : (tables[table] || []);
       const q = {
-         select: () => q, where: () => q, whereNull: () => q, forNoKeyUpdate: () => q,
+         select: () => q, where: () => q, andWhere: () => q, whereNull: () => q, forNoKeyUpdate: () => q,
          first: async () => rows[0],
          del: async () => 1,
          then: (ok, bad) => Promise.resolve(rows).then(ok, bad)
