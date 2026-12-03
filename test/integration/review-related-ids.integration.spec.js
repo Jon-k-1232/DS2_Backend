@@ -148,6 +148,7 @@ describe('F2 related IDs and creator attribution', function () {
          bill_on_date: 1, recurring_bill_amount: 25, start_date: '2026-01-01', is_recurring_customer_active: true, created_by_user_id: 90013 });
       const before = await h.db('customers').where({ account_id: 9001, customer_id: c.customer_id }).first();
       const res = await h.as('admin').put('/customer/updateCustomer/9001/21').send({ customer: customerBody({ recurringCustomerID: row.recurring_customer_id, customerName: `${tag}-tampered` }) });
+      expect(res.status).to.equal(409);
       expectEnvelopeRefused(res, /belong.*client/i);
       expect(await h.db('customers').where({ account_id: 9001, customer_id: c.customer_id }).first()).to.deep.equal(before);
       expect(await h.db('recurring_customers').where({ account_id: 9001, recurring_customer_id: row.recurring_customer_id }).first()).to.deep.equal(row);

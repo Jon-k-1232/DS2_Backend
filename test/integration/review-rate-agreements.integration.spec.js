@@ -32,7 +32,7 @@ describe('F32 rate agreement ownership and attribution', function () {
    for (const body of [{ customerId: -1 }, { customerId: 1.5 }, { year: 2026.5 }, { year: 1999 }, { agreedRate: 'Infinity' }, { agreedRate: 0 }, { agreedRate: 100000000 }, { agreedRate: 125.555 }]) {
       it(`validates ${JSON.stringify(body)} before writing`, async () => {
          const before = await h.db('customer_rate_agreements').where({ account_id: 9001, customer_id: customer.customer_id, notes: note });
-         expectEnvelopeRefused(await save(body), /client|year|rate/i);
+         expectEnvelopeRefused(await save(body), /record ID|year|amount/i);
          expect(await h.db('customer_rate_agreements').where({ account_id: 9001, customer_id: customer.customer_id, notes: note })).to.deep.equal(before);
       });
    }

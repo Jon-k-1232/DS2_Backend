@@ -1752,7 +1752,7 @@ describe('integration: coverage — account / user / auth / notifications / heal
          const res = await h.as('admin').put(`/customer/updateCustomer/${A}/${ADMIN_ID}`).send({
             customer: { ...deactivateBody(), customerID: 999999999, customerInfoID: 999999999 }
          });
-         expect(res.status).to.equal(200);
+         expect(res.status).to.equal(404);
          expect(res.body.status).to.equal(404);
          expect(res.body.message).to.equal('Client not found for this account.');
          expect(res.body).not.to.have.property('customersList');
@@ -1796,7 +1796,7 @@ describe('integration: coverage — account / user / auth / notifications / heal
 
       it('happy path: refuses to delete a customer with a linked job, customer survives', async () => {
          const res = await h.as('admin').delete(`/customer/deleteCustomer/${customerId}/${A}/${ADMIN_ID}`);
-         expect(res.status).to.equal(200); // body-level failure convention
+         expect(res.status).to.equal(409);
          expect(res.body.status).to.equal(409);
          expect(res.body.message).to.match(/jobs/i);
          const row = await db('customers').where({ customer_id: customerId }).first();
@@ -1805,7 +1805,7 @@ describe('integration: coverage — account / user / auth / notifications / heal
 
       it('not-found: a nonexistent customerID returns a clean 404 envelope', async () => {
          const res = await h.as('admin').delete(`/customer/deleteCustomer/999999999/${A}/${ADMIN_ID}`);
-         expect(res.status).to.equal(200);
+         expect(res.status).to.equal(404);
          expect(res.body.status).to.equal(404);
          expect(res.body.message).to.equal('No matching client record found.');
       });

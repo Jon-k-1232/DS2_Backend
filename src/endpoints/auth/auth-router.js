@@ -5,6 +5,7 @@ const { setAuthCookie, clearAuthCookie } = require('./auth-cookie');
 const asyncHandler = require('../../utils/asyncHandler');
 const authentication = express.Router();
 const jsonParser = express.json();
+const loginError = (res, status, message) => res.status(status).json({ status, message, error: message });
 
 // Google OAuth login - accepts a Google ID token, verifies it, returns DS2 JWT + user info
 authentication.post(
@@ -12,25 +13,19 @@ authentication.post(
    jsonParser,
    asyncHandler(async (req, res) => {
       const db = req.app.get('db');
-      const { credential } = req.body;
+      const credential = req.body?.credential;
       const login_ip = req.ip || 'unknown';
 
-      if (!credential) {
-         return res.status(400).json({
-            error: 'Missing Google credential',
-            status: 400
-         });
+      if (typeof credential !== 'string' || !credential.trim()) {
+         return loginError(res, 400, 'Missing Google credential');
       }
 
       let googlePayload;
       try {
          googlePayload = await authService.verifyGoogleIdToken(credential);
-      } catch (err) {
-         console.error('Google ID token verification failed:', err.message);
-         return res.status(401).json({
-            error: err.message || 'Invalid Google credential',
-            status: 401
-         });
+      } catch {
+         console.error('Google ID token verification failed.');
+         return loginError(res, 401, 'Invalid Google credential');
       }
 
       const email = googlePayload.email;
@@ -38,10 +33,7 @@ authentication.post(
 
       if (!user) {
          console.log(`[${new Date().toISOString()}] Login attempt by non-provisioned user: ${email}`);
-         return res.status(403).json({
-            error: 'Your account is not provisioned in DS2. Contact your administrator.',
-            status: 403
-         });
+         return loginError(res, 403, 'Your account is not provisioned in DS2. Contact your administrator.');
       }
 
       const { user_id, account_id } = user;

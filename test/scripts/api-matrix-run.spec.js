@@ -31,6 +31,26 @@ describe('API matrix runner (offline)', function () {
       }
    });
 
+   it('initializes the audit activation row before loading business fixtures from a schema-only dump', () => {
+      const launcher = require('fs').readFileSync(require.resolve('../../scripts/api-matrix/local.sh'), 'utf8');
+      const activation = launcher.search(/pg psql [^\n]*INSERT INTO audit_policy \(singleton\) VALUES \(true\)/);
+      assert.ok(activation >= 0 && activation < launcher.indexOf('for seed in '));
+   });
+
+   it('configures expiring sessions and checks the documented sign-in and renewal outcomes', () => {
+      const launcher = require('fs').readFileSync(require.resolve('../../scripts/api-matrix/local.sh'), 'utf8');
+      assert.match(launcher, /\bJWT_EXPIRATION=[1-9]\d*[smhd]\b/);
+      const login = route('POST', '/auth/google');
+      const spec = requestFor(login, fixtures);
+      assert.equal(spec.expected || '2xx', '2xx');
+      const expected = new Map([...invalidCases(login, spec, fixtures)].map(([name, , status]) => [name, status]));
+      assert.equal(expected.get('missing credential'), 400);
+      assert.equal(expected.get('unrecognized fixture credential'), 401);
+      const renew = route('POST', '/auth/renew');
+      assert.ok(renew.auth.includes('requireAuth'));
+      assert.equal(requestFor(renew, fixtures).expected || '2xx', '2xx');
+   });
+
    it('accepts the default origin and the launcher private database', function () {
       assert.equal(target({}).origin, 'http://127.0.0.1:8003');
       assert.equal(target({ API_BASE: 'http://127.0.0.1:8123/', PGHOST: '/tmp/ds2-api-matrix.ABC123',

@@ -69,9 +69,8 @@ describe('D4 ending a recurring plan from the delete route and the client form',
  it('keeps a 4xx status, never 500, when the form names a plan that is not there', async () => {
   const c = await s.customer('D4 missing plan');
   const res = await s.put('/customer/updateCustomer/1/1', { customer: { ...c.payload, customerName: c.name + ' edited', recurringCustomerID: 2147483646, isCustomerRecurring: false } });
-  // The client save contract is an HTTP 200 envelope whose body status carries the real error code.
-  expect(res.status, JSON.stringify(res.body)).to.equal(200);
-  expect(res.body.status, JSON.stringify(res.body)).to.equal(422);
+  expect(res.status, JSON.stringify(res.body)).to.equal(404);
+  expect(res.body.status, JSON.stringify(res.body)).to.equal(404);
   expect((await s.db('customers').where({ account_id: 1, customer_id: c.id }).first()).customer_name).to.equal(c.name);
  });
  it('ending an already ended plan changes nothing', async () => {

@@ -20,6 +20,7 @@ describe('F21 atomic customer and recurring saves', function () {
       const before = await h.db('customers').where({ account_id: 9001, customer_id: c.customer_id }).first();
       const contact = await h.db('customer_information').where({ account_id: 9001, customer_id: c.customer_id }).first();
       const res = await h.as('admin').put('/customer/updateCustomer/9001/90013').send({ customer: body(c, { customerName: `${c.customer_name}-changed`, customerCity: 'changed', ...fields }) });
+      if (name === 'missing owned contact') expect(res.status).to.equal(404);
       expectEnvelopeRefused(res);
       expect(await h.db('customers').where({ account_id: 9001, customer_id: c.customer_id }).first()).to.deep.equal(before);
       expect(await h.db('customer_information').where({ account_id: 9001, customer_id: c.customer_id }).first()).to.deep.equal(contact);

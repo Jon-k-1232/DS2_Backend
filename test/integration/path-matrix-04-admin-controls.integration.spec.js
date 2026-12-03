@@ -61,7 +61,7 @@ describe('Path matrix: account, authentication and defensive save controls',func
  });
  it('PUT /customer/updateCustomer | lost update target rolls back with no contact/evidence writes',async()=>{
   const c=await s.customer('PM suppressed customer update');
-  await s.stub(customer,'updateCustomer',async()=>undefined,()=>s.refused(()=>s.put('/customer/updateCustomer/1/1',{customer:c.payload}),200,500,/Client was not found/));
+  await s.stub(customer,'updateCustomer',async()=>undefined,()=>s.refused(()=>s.put('/customer/updateCustomer/1/1',{customer:c.payload}),404,404,/Client was not found/));
  });
  it('PUT /jobTypes/updateJobType | target disappears after preflight: 404 without writes',async()=>{
   await s.stub(jobTypes,'updateJobType',async()=>0,()=>s.refused(()=>s.put('/jobTypes/updateJobType/1/1',{jobType:{jobTypeID:1,customerJobCategory:1,jobDescription:'unchanged',bookRate:10,estimatedStraightTime:6,isActive:true}}),404,404,/Job type not found/));

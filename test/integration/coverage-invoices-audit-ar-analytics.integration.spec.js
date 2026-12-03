@@ -1128,9 +1128,9 @@ describe('integration: coverage — invoices, account audit, accounts receivable
       });
       it('validation failure: missing customer/year/rate', async () => {
          const res = await asTemp().post(`/analytics/rateAgreement/${A}/${tempSuperAdmin.user_id}`).send({ customerId: custB.customerId });
-         expect(res.status).to.equal(200);
-         expect(res.body.status).to.equal(500);
-         expect(res.body.message).to.include('agreed rate');
+         expect(res.status).to.equal(400);
+         expect(res.body.status).to.equal(400);
+         expect(res.body.message).to.include('agreement year');
       });
       it("creates the rate agreement row for custB", async () => {
          const year = dayjs().year();
@@ -1280,7 +1280,7 @@ describe('integration: coverage — invoices, account audit, accounts receivable
       });
       it('unknown customer id returns a clean error envelope, not a crash', async () => {
          const res = await h.as('admin').get(`/customer/statement/${A}/${U}/999999999`);
-         expect(res.status).to.equal(500);
+         expect(res.status).to.equal(404);
          expect(res.body.message).to.include('No matching client record found');
       });
       it("returns application/pdf bytes for custA's statement", async () => {

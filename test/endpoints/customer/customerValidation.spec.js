@@ -1,3 +1,4 @@
+const { errorHandler } = require('../../../src/serverResponses/errors');
 const customerRouter = require('../../../src/endpoints/customer/customer-router');
 const customerService = require('../../../src/endpoints/customer/customer-service');
 const sentInvoiceLocks = require('../../../src/endpoints/invoice/sentInvoiceLocks');
@@ -11,7 +12,7 @@ const callRoute = async (path, method, req) => {
    const layer = customerRouter.stack.find(l => l.route && l.route.path === path && l.route.methods[method]);
    const handler = layer.route.stack[layer.route.stack.length - 1].handle;
    const res = { sent: null, send(body) { this.sent = body; return this; }, status() { return this; }, json(body) { return this.send(body); } };
-   await handler(req, res);
+   await handler(req, res, err => errorHandler(err, req, res));
    return res.sent;
 };
 
