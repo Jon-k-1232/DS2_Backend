@@ -532,5 +532,19 @@ There are 58 forward files through 060 (002–060, excluding 050). The billing i
 
 `062.customer_transactions_job_cycle_index.sql` adds one covering index, `customer_transactions_account_customer_job_idx` on `(account_id, customer_id, customer_job_id)` including `transaction_id, billing_entity_id, is_transaction_billable, retainer_id, customer_invoice_id, total_transaction`. `GET /jobs/getActiveCustomerJobs/...?currentCycle=true` totals a client's whole ledger by job version; the index lets Postgres answer that from the index alone, already grouped, instead of fetching every historical transaction of the client from the table. Index only: no data change, no backfill, plain idempotent SQL (`IF NOT EXISTS`), no BEGIN/COMMIT. It takes the ordinary index-build write lock on `customer_transactions` (see the file's header for building it `CONCURRENTLY` by hand). Run `VACUUM (ANALYZE) customer_transactions` afterwards so the visibility map allows index-only scans.
 
-**The next free number is 063.**
+## 064 — audit verification checkpoints
+
+`064.audit_verification_checkpoints.sql` stops the Audit record tab from re-hashing the whole account chain on every open (about 14 s for account 1's 270,591 events on RDS). Apply it by hand after 063 with `psql -X -1 -v ON_ERROR_STOP=1 -f migrations/064.audit_verification_checkpoints.sql`. It is plain SQL with no BEGIN/COMMIT, and it is safe to re-run (`IF NOT EXISTS`, `CREATE OR REPLACE`, triggers dropped before they are recreated).
+
+- **Adds** the append-only `audit_verification_checkpoints` table. Columns: `account_id`, `event_id`, `event_hash`, `event_count`, `mode` (`full`/`incremental`) and `verified_at`; primary key `(account_id, event_id)`.
+  - UPDATE, DELETE and TRUNCATE are refused through `ds2_audit_immutable`, as on the 026 evidence tables.
+  - It is not audit-captured: checkpoints are verification metadata, not business data.
+- **Adds three functions.** `ds2_verify_audit_since_checkpoint` (STABLE, read-only), `ds2_verify_audit_incremental` and `ds2_verify_audit_full_checkpoint`. The last two write a checkpoint after a valid check, unless the transaction is READ ONLY.
+- **Unchanged.** `ds2_verify_audit` itself is not changed.
+- **No backfill.** The first check of each account after the migration is a full one, and it writes the first checkpoint.
+- **Grants.** The runtime role needs INSERT on the new table and EXECUTE on the functions. The default privileges in `scripts/db/app-grants.sql` cover both when the migration owner creates them. Otherwise rerun that script.
+- **Behavior and the nightly job.** See [Audit Record verification timing](../docs/platform/audit-ledger.md#verification-timing).
+- **Tests.** `test/scripts/migration-064.spec.js` checks the file statically. `test/integration/audit-verification-checkpoints.integration.spec.js` checks the database behavior against a migrated scratch database.
+
+**The next free number is 065.**
 

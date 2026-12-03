@@ -51,28 +51,56 @@ describe('Automation orchestrator', () => {
       timeTrackerReminders.sendMissingTrackerReminderEmails = originalMissing;
    });
 
-   it('schedules the three time-tracker automations with the expected cron rules', async () => {
+   it('schedules the three time-tracker automations and the nightly audit verification with the expected cron rules', async () => {
       scheduledAutomations();
 
       // Phase 1 cutover: AI training uploader cron was removed (its OpenAI
-      // Vector Store target no longer exists). Only the three reminder
-      // jobs remain.
-      expect(scheduledCalls).to.have.length(3);
+      // Vector Store target no longer exists). The three reminder jobs remain,
+      // plus the nightly full audit chain verification (migration 064).
+      expect(scheduledCalls).to.have.length(4);
 
-      const [thursdayJob, fridayJob, missingJob] = scheduledCalls;
+      const [thursdayJob, fridayJob, missingJob, auditJob] = scheduledCalls;
 
       expect(thursdayJob.rule).to.deep.equal({ rule: '0 9 * * 4', tz: 'America/Phoenix' });
       expect(fridayJob.rule).to.deep.equal({ rule: '0 30 15 * * 5', tz: 'America/Phoenix' });
       expect(missingJob.rule).to.deep.equal({ rule: '0 9 * * *', tz: 'America/Phoenix' });
+      expect(auditJob.rule).to.deep.equal({ rule: '30 2 * * *', tz: 'America/Phoenix' });
 
       await thursdayJob.callback();
       await fridayJob.callback();
       await missingJob.callback();
+      await auditJob.callback(); // no database handle: does nothing
 
       expect(invocationCounts).to.deep.equal({
          thursday: 1,
          friday: 1,
          missing: 1
       });
+   });
+
+   it('runs the nightly audit verification with the application database and survives its failure', async () => {
+      const auditVerification = require('../src/automations/automationScripts/auditVerification');
+      const original = auditVerification.runNightlyVerification;
+      const db = { name: 'app-db' }, seen = [];
+      const errors = [], originalError = console.error;
+      try {
+         auditVerification.runNightlyVerification = async handle => { seen.push(handle); if (seen.length === 2) throw new Error('boom'); return []; };
+         console.error = (...args) => errors.push(args.join(' '));
+         scheduledAutomations(() => db);
+         const auditJob = scheduledCalls.find(c => c.rule.rule === '30 2 * * *');
+         await auditJob.callback();
+         await auditJob.callback();
+      } finally {
+         auditVerification.runNightlyVerification = original;
+         console.error = originalError;
+      }
+      expect(seen).to.deep.equal([db, db]);
+      expect(errors.some(e => e.includes('[audit] nightly verification failed: boom'))).to.equal(true);
+   });
+
+   it('registers nothing, including the nightly audit verification, when scheduled automations are off', () => {
+      process.env.RUN_SCHEDULED_AUTOMATIONS = 'false';
+      scheduledAutomations(() => ({}));
+      expect(scheduledCalls).to.have.length(0);
    });
 });

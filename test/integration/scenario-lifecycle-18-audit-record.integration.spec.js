@@ -297,11 +297,22 @@ describe('owner decision 6 hard account audit record',function(){
   expect(ok(await s.get(url()+`/records/${record.record_id}/verify`)).valid).to.equal(true);
  });
  it('detects altered chain evidence in the disposable scenario database and blocks new print/history',async()=>{
-  const original=await s.db('audit_events').where({account_id:1}).first();
+  // Migration 064: Verify, printing and record checks re-hash the whole chain, so they catch an
+  // edit to the oldest event. The on-screen view checks only from its last checkpoint, so it
+  // catches an edit to the checkpoint's anchor or anything after it.
+  const original=await s.db('audit_events').where({account_id:1}).orderBy('event_id').first();
   try{await s.db.raw('ALTER TABLE audit_events DISABLE TRIGGER ds2_audit_immutable');await s.db('audit_events').where({event_id:original.event_id}).update({actor_name:'tamper'});
-   expect(ok(await s.get(url()+'/verify')).verification.valid).to.equal(false);await refusal(()=>s.get(url()+`/records/${record.record_id}/evidence`),409);await refusal(()=>s.get(url()),409);await refusal(()=>s.post(url()+'/records',{}),409);
+   expect(ok(await s.get(url()+'/verify')).verification).to.include({valid:false,mode:'full'});await refusal(()=>s.get(url()+`/records/${record.record_id}/evidence`),409);await refusal(()=>s.post(url()+'/records',{}),409);
    expect(ok(await s.get(url()+`/records/${record.record_id}/verify`)).valid).to.equal(false);
+   const view=ok(await s.get(url())).verification;
+   expect(view).to.include({valid:true,mode:'incremental'});expect(Number(view.checkpoint_event_id)).to.be.above(Number(original.event_id));
   }finally{await s.db('audit_events').where({event_id:original.event_id}).update({actor_name:original.actor_name});await s.db.raw('ALTER TABLE audit_events ENABLE TRIGGER ds2_audit_immutable');}
+  const newest=await s.db('audit_events').where({account_id:1}).orderBy('event_id','desc').first();
+  try{await s.db.raw('ALTER TABLE audit_events DISABLE TRIGGER ds2_audit_immutable');await s.db('audit_events').where({event_id:newest.event_id}).update({actor_name:'tamper'});
+   await refusal(()=>s.get(url()),409);await refusal(()=>s.post(url()+'/records',{}),409);
+   expect(ok(await s.get(url()+'/verify')).verification.valid).to.equal(false);
+  }finally{await s.db('audit_events').where({event_id:newest.event_id}).update({actor_name:newest.actor_name});await s.db.raw('ALTER TABLE audit_events ENABLE TRIGGER ds2_audit_immutable');}
+  expect(ok(await s.get(url())).verification.valid).to.equal(true);
  });
  it('reconstructs pre-logging history and unknown actors, then retains edits and deletion',async()=>{
   // An existing clean seed row is made pre-activation by rebuilding a throwaway

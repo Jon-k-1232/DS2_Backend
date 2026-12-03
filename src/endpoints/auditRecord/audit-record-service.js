@@ -96,8 +96,28 @@ function activity(e) {
       invoice_total: e.entity==='invoice_issues' ? Number(a.payload?.invoiceTotal ?? a.payload?.original?.total_amount_due ?? 0) :
          e.entity==='customer_invoices' && !a.parent_invoice_id ? Number(a.total_amount_due || 0) : undefined };
 }
+// Read-only full check (migration 026), unchanged. Record verification uses it.
 async function verify(db, accountId) {
    return (await db.raw('SELECT ds2_verify_audit(?::integer) AS verification',[accountId])).rows[0].verification;
+}
+// Migration 064. 'full' re-hashes the whole account chain; 'incremental' re-hashes the newest
+// checkpoint's anchor and only the events after it. Both compare the chain head, and both
+// write a checkpoint when valid unless the transaction is READ ONLY.
+const VERIFIERS={full:'ds2_verify_audit_full_checkpoint',incremental:'ds2_verify_audit_incremental'};
+async function verifyChain(db, accountId, mode) {
+   if(!Object.prototype.hasOwnProperty.call(VERIFIERS,mode)) throw new Error(`Unknown audit verification mode: ${mode}`);
+   return (await db.raw(`SELECT ${VERIFIERS[mode]}(?::integer) AS verification`,[accountId])).rows[0].verification;
+}
+// Verifies and records a checkpoint OUTSIDE the Audit record snapshots. Those snapshots are
+// READ ONLY so they never take the account chain lock and never block postings, and a
+// checkpoint is a write. Unscoped, this is one autocommit statement: no request transaction,
+// no chain lock (a checkpoint is not a chain write). Returns the result; callers decide.
+async function checkpoint(db, accountId, mode) {
+   return entityContext.unscoped(()=>verifyChain(db,accountId,mode));
+}
+function requireValid(integrity) {
+   if(!integrity || !integrity.valid) throw ruleError('Audit chain verification failed. Record generation is blocked.',409,'AUDIT_INTEGRITY_FAILED');
+   return integrity;
 }
 async function customer(db, accountId, customerId) {
    const found=await db('customers').where({account_id:accountId,customer_id:customerId}).first();
@@ -107,6 +127,8 @@ async function customer(db, accountId, customerId) {
    if(deleted) return {...deleted.before_value, deleted:true};
    throw ruleError('Customer not found.',404);
 }
+// options.verification: 'full' (default) or 'incremental'. The on-screen view asks for
+// 'incremental'; printing keeps the default full check of its own snapshot.
 async function history(db,accountId,customerId,options={}) {
    const entityId=entityContext.current();
    return entityContext.run(null,()=>fullHistory(db,accountId,customerId,{...options,entityId}));
@@ -114,8 +136,7 @@ async function history(db,accountId,customerId,options={}) {
 async function fullHistory(db, accountId, customerId, options={}) {
    const c=await customer(db,accountId,customerId);
    const policy=await db('audit_policy').first();
-   const integrity=await verify(db,accountId);
-   if(!integrity.valid) throw ruleError('Audit chain verification failed. Record generation is blocked.',409,'AUDIT_INTEGRITY_FAILED');
+   const integrity=requireValid(await verifyChain(db,accountId,options.verification || 'full'));
    const companyTables=['billing_entities','billing_entity_aliases','billing_entity_invoice_sequences','billing_cutovers','billing_cutover_amendments'];
    // Company-wide configuration remains in the verified account chain. A
    // client's history includes it only when it supports that client's atomic
@@ -211,4 +232,4 @@ async function fullHistory(db, accountId, customerId, options={}) {
       total:filtered.length,entries:filtered.slice(options.offset || 0,options.limit ? (options.offset || 0)+options.limit:undefined),
       methodology:'Balances after complete database transactions. Billed balance uses current rolling statement chains; unbilled work/credits are separate. Retainer availability is not deducted twice. Reconstructed history cannot establish past edits or names.'};
 }
-module.exports={TABLES,history,verify,customer,balance,activity,phoenixDay};
+module.exports={TABLES,history,verify,verifyChain,checkpoint,requireValid,customer,balance,activity,phoenixDay};
