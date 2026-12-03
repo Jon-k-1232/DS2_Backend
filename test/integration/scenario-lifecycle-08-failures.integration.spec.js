@@ -12,7 +12,7 @@ describe('scenario lifecycle F: database, storage and concurrent ledger failures
    after(async () => { await s.close(); });
    const failures = [
       ['customer contact insert', 'customer_information', 'INSERT', () => s.post('/customer/createCustomer/1/1', { customer: s.customerBody('Scenario Should Roll Back') }), () => c, () => billed],
-      ['job insert', 'customer_jobs', 'INSERT', () => s.post('/jobs/createJob/1/1', { job: s.jobBody(pending, 4) }), () => pending, () => unbilled, /Unable to save job changes/],
+      ['job insert', 'customer_jobs', 'INSERT', () => s.post('/jobs/createJob/1/1', { job: s.jobBody(pending, 4) }), () => pending, () => unbilled, { status: 500, message: 'Unable to save job changes. Please try again.' }, 500],
       ['work insert after job snapshot', 'customer_transactions', 'INSERT', () => s.post('/transactions/createTransaction/1/1', { transaction: s.transaction(pending, pj, 30) }), () => pending, () => unbilled],
       ['funded work payment after job, draw and work inserts', 'customer_payments', 'INSERT', () => s.post('/transactions/createTransaction/1/1', { transaction: s.transaction(pending, pj, 30, { selectedRetainerID: hold.retainer_id }) }), () => pending, () => unbilled],
       ['work delete after family snapshot', 'customer_transactions', 'DELETE', () => s.deleteWork(pt), () => pending, () => unbilled],
@@ -20,13 +20,11 @@ describe('scenario lifecycle F: database, storage and concurrent ledger failures
       ['retainer update', 'customer_retainers_and_prepayments', 'UPDATE', () => s.put('/retainers/updateRetainer/1/1', { retainer: { retainerID: hold.retainer_id, unitCost: 120 } }), () => pending, () => unbilled],
       ['payment after invoice snapshot', 'customer_payments', 'INSERT', () => s.post('/payments/createPayment/1/1', { payment: s.payment(c, 20, { selectedInvoiceID: inv.customer_invoice_id }) }), () => c, () => billed],
       ['writeoff after invoice snapshot', 'customer_writeoffs', 'INSERT', () => s.post('/writeOffs/createWriteOffs/1/1', { writeOff: s.credit(c, 20, { customerInvoiceID: inv.customer_invoice_id }) }), () => c, () => billed],
-      ['cascade unissued work update', 'customer_transactions', 'UPDATE', () => s.put(`/billing-review/transaction/${pt.transaction_id}/1/1`, { updates: { total_transaction: 120 } }), () => pending, () => unbilled],
+      ['cascade unissued work update', 'customer_transactions', 'UPDATE', () => s.put(`/billing-review/transaction/${pt.transaction_id}/1/1`, { updates: { total_transaction: 120 } }), () => pending, () => unbilled, { message: 'The transaction could not be updated.' }, 500],
       ['finalize stamping after parent insert', 'customer_transactions', 'UPDATE', () => s.post('/invoices/createInvoice/1/1', s.configuration([pending], { isFinalized: true })), () => pending, () => unbilled]
    ];
-   for (const [label, table, event, action, customer, expected, pattern = /scenario injected|error/i] of failures) it(`F atomic rollback: ${label}`, async () => {
-      const res = await s.dbFailure(table, event, () => s.reject(action, pattern));
-      // Job writes refuse with a real HTTP status, not the HTTP-200 envelope.
-      if (label === 'job insert') expect(res.status).to.equal(500);
+   for (const [label, table, event, action, customer, expected, pattern = /scenario injected|error/i, http] of failures) it(`F atomic rollback: ${label}`, async () => {
+      await s.dbFailure(table, event, () => s.reject(action, pattern, null, null, http));
       await s.check(customer(), expected());
    });
    const readFailures = [

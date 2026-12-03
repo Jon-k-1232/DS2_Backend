@@ -36,7 +36,12 @@ const refused = (r, pattern, status) => {
    const effective = Number(r.body.status || r.status);
    expect(effective, JSON.stringify(r.body).slice(0, 800)).to.be.at.least(400);
    if (status) expect(effective, JSON.stringify(r.body)).to.equal(status);
-   if (pattern) expect(String(r.body.message || r.body.error || ''), JSON.stringify(r.body)).to.match(pattern);
+   if (pattern instanceof RegExp) {
+      expect(String(r.body.message || r.body.error || ''), JSON.stringify(r.body)).to.match(pattern);
+   } else if (pattern) {
+      expect(r.status).to.equal(status);
+      expect(r.body).to.deep.equal(pattern);
+   }
    return r.body;
 };
 const TABLES = ['retainer_events', 'duplicate_flags', 'duplicate_history', 'customer_payments_processed', 'invoice_issues', 'invoice_statement_members', 'invoice_exceptions', 'invoice_exception_payments', 'invoice_revisions', 'invoice_history', 'customers', 'customer_information', 'customer_jobs', 'customer_transactions', 'customer_payments', 'customer_writeoffs', 'customer_retainers_and_prepayments', 'customer_invoices'];

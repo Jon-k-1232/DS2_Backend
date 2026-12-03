@@ -175,4 +175,9 @@ recurringCustomerRouter.route('/deleteRecurringCustomer/:accountID/:recurringCus
    });
 }));
 
+recurringCustomerRouter.use((err, req, res, next) => {
+   if (res.headersSent || !(err instanceof recurringCustomerService.RecurringClientRace)) return next(err);
+   return res.status(500).send({ message: err.message });
+});
+
 module.exports = recurringCustomerRouter;

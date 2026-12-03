@@ -1,4 +1,4 @@
-const { sendDatabaseError } = require('../../serverResponses/errors');
+const { sendDatabaseError, sendLegacyReadError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const { validateLedgerInput } = require('../../utils/ledgerInput');
 const express = require('express');
@@ -127,11 +127,7 @@ retainerRouter.route('/getSingleRetainer/:retainerID/:accountID/:userID').get(as
          status: 200
       });
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      res.send({
-         message: 'Failure to retrieve single retainer.',
-         status: 500
-      });
+      sendLegacyReadError(err, req, res, 'Failure to retrieve single retainer.');
    }
 });
 

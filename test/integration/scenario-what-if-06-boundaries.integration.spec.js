@@ -93,7 +93,7 @@ describe('what-if V/L: validation boundaries and user-history failures', functio
       await s.db.raw("CREATE FUNCTION scenario_user_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'scenario user failure'; END $$");
       try {
          await s.db.raw('CREATE TRIGGER scenario_user_fail BEFORE DELETE ON users FOR EACH ROW EXECUTE FUNCTION scenario_user_fail()');
-         await s.reject(() => s.del(`/user/deleteUser/1/${u.user_id}`), /data tied|cannot be deleted/i, null, null, 500);
+         await s.reject(() => s.del(`/user/deleteUser/1/${u.user_id}`), { status: 500, message: 'The user cannot be deleted because data tied to this user exists.' }, null, null, 500);
          expect(await s.db('users').where({ user_id: u.user_id }).first()).to.deep.equal(u);
       } finally { await s.db.raw('DROP TRIGGER scenario_user_fail ON users'); await s.db.raw('DROP FUNCTION scenario_user_fail()'); }
       ok(await s.del(`/user/deleteUser/1/${u.user_id}`)); expect(await s.db('users').where({ user_id: u.user_id }).first()).to.equal(undefined);
@@ -134,7 +134,7 @@ describe('what-if V/L: validation boundaries and user-history failures', functio
       await s.db.raw("CREATE FUNCTION scenario_user_update_fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'scenario injected user update failure'; END $$");
       try {
          await s.db.raw('CREATE TRIGGER scenario_user_update_fail BEFORE UPDATE ON users FOR EACH ROW EXECUTE FUNCTION scenario_user_update_fail()');
-         await s.reject(() => update(4), /scenario injected/i, null, null, 500);
+         await s.reject(() => update(4), { status: 500, message: 'An unexpected error occurred.' }, null, null, 500);
       } finally { await s.db.raw('DROP TRIGGER scenario_user_update_fail ON users'); await s.db.raw('DROP FUNCTION scenario_user_update_fail()'); }
       expect(await s.db('users').orderBy('user_id')).to.deep.equal(before);
       ok(await update(4)); expect(Number((await s.db('users').where({ user_id: u.user_id }).first()).billing_rate)).to.equal(4);

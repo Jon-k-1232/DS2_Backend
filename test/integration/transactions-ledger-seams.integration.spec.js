@@ -273,7 +273,8 @@ describe('integration: transaction ledger seams (atomic + locked CRUD, retainer 
             };
             res = await http.create(newForm(cust, job, { selectedRetainerID: root.retainer_id }));
          } finally { transactionsService.createTransaction = create; }
-         expectEnvelopeRefused(res, /foreign key/, 'createTransaction with an injected insert failure');
+         expect(res.status).to.equal(409);
+         expect(res.body).to.deep.equal({ status: 409, message: 'A related record is missing or still in use.' });
          expect(during, 'the insert must be reached after validation').to.exist;
          expect(during.retainers.map(r => num(r.current_amount))).to.deep.equal([-500, -450]);
          expect(during.jobs.map(r => num(r.current_job_total))).to.deep.equal([0, 50]);
@@ -302,7 +303,8 @@ describe('integration: transaction ledger seams (atomic + locked CRUD, retainer 
          try {
             res = await http.update(formFor(entry, { unitCost: 80, totalTransaction: 80, transactionDate: 'not-a-date' }));
          } finally { h.appDb.removeListener('query-response', observeWrite); }
-         expectEnvelopeRefused(res, /invalid input syntax for type date/, 'updateTransaction with a database date failure');
+         expect(res.status).to.equal(400);
+         expect(res.body).to.deep.equal({ status: 400, message: 'Enter a valid date or time.' });
          expect(writes.filter(sql => sql.startsWith('insert into "customer_jobs"')), 'job total was written before failure').to.have.lengthOf(1);
          expect(writes.filter(sql => sql.startsWith('update "customer_retainers_and_prepayments"')), 'draw was repriced before failure').to.have.lengthOf(1);
 
@@ -325,7 +327,8 @@ describe('integration: transaction ledger seams (atomic + locked CRUD, retainer 
             };
             res = await http.update(formFor(entry, { unitCost: 80, totalTransaction: 80 }));
          } finally { paymentsService.updatePayment = update; }
-         expectEnvelopeRefused(res, /division by zero/, 'updateTransaction after payment sync');
+         expect(res.status).to.equal(500);
+         expect(res.body).to.deep.equal({ status: 500, message: 'An unexpected error occurred.' });
          expect(during, 'payment sync must actually complete before failure').to.exist;
          expect(num(during.transactions[0].total_transaction)).to.equal(80);
          expect(during.retainers.map(r => num(r.current_amount))).to.deep.equal([-500, -420]);

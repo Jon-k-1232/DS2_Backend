@@ -1,3 +1,4 @@
+const { sendLegacyReadError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const express = require('express');
 const { enforceAccountId } = require('../auth/account-scope');
@@ -48,7 +49,7 @@ workDescriptionsRouter.route('/createWorkDescription/:accountID/:userID').post(j
 });
 
 // Get single work description
-workDescriptionsRouter.route('/getSingleWorkDescription/:workDescriptionID/:accountID/:userID').get(async (req, res, next) => {
+workDescriptionsRouter.route('/getSingleWorkDescription/:workDescriptionID/:accountID/:userID').get(async (req, res) => {
    const db = req.app.get('db');
    const { workDescriptionID, accountID } = req.params;
 
@@ -67,7 +68,7 @@ workDescriptionsRouter.route('/getSingleWorkDescription/:workDescriptionID/:acco
          status: 200
       });
    } catch (error) {
-      next(error);
+      sendLegacyReadError(error, req, res, 'Error getting workDescription.');
    }
 });
 

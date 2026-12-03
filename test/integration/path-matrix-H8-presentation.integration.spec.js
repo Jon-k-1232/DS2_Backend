@@ -64,14 +64,20 @@ describe('H8 human-readable financial history',function(){
  });
  it('every changed name reader and receipt invoice lookup fails without writing when its presentation query fails',async()=>{
   const refund=await s.db('client_refunds').where({account_id:1,customer_id:c.id}).first();
+  const ledgerFailure = 'The operation failed. No changes were saved. Please retry.';
   const reads=[
-   [`/invoices/${i.customer_invoice_id}/corrections`,500],['/credit-memos',500],[`/credit-memos/${m.memo_id}`,500],['/refunds',500],[`/refunds/${refund.refund_id}`,500],
-   [`/invoices/${i.customer_invoice_id}/history/1/2`,500],[`/retainers/${retainer.retainer_id}/events/1/2`,500],['/duplicates/1/2',500],
-   ['/jobCategories/getSingleJobCategory/1/1/2',500,null],['/jobTypes/getSingleJobType/1/1/2',500,null],[`/jobs/getSingleJob/${j.customer_job_id}/1/2`,500,null],
-   [`/retainers/getSingleRetainer/${retainer.retainer_id}/1/2`,200],['/workDescriptions/getSingleWorkDescription/1/1/2',200],['/quotes/getActiveQuotes/1/2',200]
+   [`/invoices/${i.customer_invoice_id}/corrections`,500,500,ledgerFailure],['/credit-memos',500,500,ledgerFailure],[`/credit-memos/${m.memo_id}`,500,500,ledgerFailure],
+   ['/refunds',500,500,ledgerFailure],[`/refunds/${refund.refund_id}`,500,500,ledgerFailure],
+   [`/invoices/${i.customer_invoice_id}/history/1/2`,500,500,'Invoice operation failed. No changes were committed; retry after checking the service.'],
+   [`/retainers/${retainer.retainer_id}/events/1/2`,500,500,ledgerFailure],['/duplicates/1/2',500,500,ledgerFailure],
+   ['/jobCategories/getSingleJobCategory/1/1/2',500,undefined,'Server error'],['/jobTypes/getSingleJobType/1/1/2',500,undefined,'Server error'],
+   [`/jobs/getSingleJob/${j.customer_job_id}/1/2`,500,undefined,'Server error'],
+   [`/retainers/getSingleRetainer/${retainer.retainer_id}/1/2`,200,500,'Failure to retrieve single retainer.'],
+   ['/workDescriptions/getSingleWorkDescription/1/1/2',200,500,'Error getting workDescription.'],
+   ['/quotes/getActiveQuotes/1/2',200,500,'An error occurred while retrieving quotes.']
   ];
-  for(const [path,http,envelope=500] of reads)await s.queryFault(/select "user_id", "display_name" from "public"\."users"/,()=>s.refused(()=>req('get',path),http,envelope===null?undefined:envelope,/.+/));
-  await s.queryFault(/left join "public"\."customer_invoices" as "i"/,()=>s.refused(()=>req('get',`/payments/receipts/${r.receipt.receipt_id}`),500,500,/.+/));
+  for(const [path,http,envelope,message] of reads)await s.queryFault(/select "user_id", "display_name" from "public"\."users"/,()=>s.refused(()=>req('get',path),http,envelope,message));
+  await s.queryFault(/left join "public"\."customer_invoices" as "i"/,()=>s.refused(()=>req('get',`/payments/receipts/${r.receipt.receipt_id}`),500,500,ledgerFailure));
  });
  it('actor-name lookup failure is a safe read failure and foreign tenants receive no names or documents',async()=>{
   await s.queryFault(/select "user_id", "display_name" from "public"\."users"/,()=>s.refused(()=>req('get','/credit-memos'),500,500,/.+/));

@@ -75,13 +75,14 @@ const triggerStatuses = new Map([
    ['P0404', 404]
 ]);
 
+const jobWriteFailure = 'Unable to save job changes. Please try again.';
 const sendJobWriteError = (req, res, err) => {
-   if (sendDatabaseError(err, req, res)) return;
+   if (sendDatabaseError(err, req, res, { 500: jobWriteFailure })) return;
    const status = err.statusCode || triggerStatuses.get(err.code)
       || (err.message === 'Duplicate job' && 409)
       || (err.code === 'JOB_BILLABILITY' && 400) || 500;
    if (status === 500) console.error('[job] Write failed:', err);
-   const message = status < 500 ? err.message : 'Unable to save job changes. Please try again.';
+   const message = status < 500 ? err.message : jobWriteFailure;
    return res.status(status).send({ status, message });
 };
 

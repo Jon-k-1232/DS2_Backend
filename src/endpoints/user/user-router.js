@@ -126,6 +126,8 @@ userRouter
       }
    });
 
+const deleteFailure = 'The user cannot be deleted because data tied to this user exists.';
+
 // Delete user — super admin only (Kasi/Jon)
 userRouter
    .route('/deleteUser/:accountID/:userID')
@@ -168,11 +170,11 @@ userRouter
          });
          await sendUpdatedTableWith200Response(db, res, accountID);
       } catch (err) {
-         if (sendDatabaseError(err, req, res)) return;
+         if (sendDatabaseError(err, req, res, { 500: deleteFailure })) return;
          console.log(err);
          const status = err.status || 500;
          res.status(status).send({
-            message: status === 500 ? 'The user cannot be deleted because data tied to this user exists.' : err.message,
+            message: status === 500 ? deleteFailure : err.message,
             status
          });
       }

@@ -1,4 +1,5 @@
 'use strict';
+const invoiceFailure = { status: 500, message: 'Invoice operation failed. No changes were committed; retry after checking the service.' };
 const { Scenario, ok, expect, money } = require('./_scenario');
 const { TABLE_KEYS } = require('../../src/endpoints/invoice/sentInvoiceLocks');
 describe('owner decisions 3/5: immutable statements and bounced payment corrections', function () {
@@ -55,7 +56,7 @@ describe('owner decisions 3/5: immutable statements and bounced payment correcti
       await s.reject(()=>resolve('revision'),/not permitted/,c,{n:400,b:400},409);
    });
    it('rolls back a failed reversal, including original evidence and exception state', async()=> {
-      await s.dbFailure('customer_payments','INSERT',()=>s.reject(reverse,/failed|committed/,c,{n:400,b:400},500));
+      await s.dbFailure('customer_payments','INSERT',()=>s.reject(reverse,invoiceFailure,c,{n:400,b:400},500));
       expect((await history()).exceptions[0].state).to.equal('flagged');
    });
    it('reverses once to $500 with no original row changes', async()=> {
@@ -118,7 +119,7 @@ describe('owner exception boundaries, authorization, faults and roll-forward',fu
    it(`rejects invalid flag input ${JSON.stringify(value).slice(0,70)}`,async()=>s.reject(()=>s.post(url('exceptions'),value),/condition|reason|payment/i,null,null,400));
  }
  for(const table of ['invoice_exceptions','invoice_exception_payments','invoice_history']) it(`flag failure on ${table} rolls back everything`,async()=>{
-    await s.dbFailure(table,'INSERT',()=>s.reject(flag,/failed/,null,null,500));
+    await s.dbFailure(table,'INSERT',()=>s.reject(flag,invoiceFailure,null,null,500));
  });
  it('cancels a flag without changing money and prevents repeated cancellation',async()=>{
    ex=ok(await flag()); ok(await resolve('cancel')); await s.check(c,{n:50,b:50});
@@ -129,7 +130,7 @@ describe('owner exception boundaries, authorization, faults and roll-forward',fu
    ex=results.find(r=>r.status===200).body; expect(await s.db('invoice_exceptions').where({state:'flagged'})).to.have.length(1);
  });
  for(const [table,event] of [['customer_invoices','INSERT'],['invoice_exception_payments','UPDATE'],['invoice_statement_members','INSERT'],['invoice_exceptions','UPDATE'],['invoice_history','INSERT']]) it(`reverse failure on ${table} rolls back the whole batch`,async()=>{
-    await s.dbFailure(table,event,()=>s.reject(reverse,/failed/,null,null,500)); await s.check(c,{n:50,b:50});
+    await s.dbFailure(table,event,()=>s.reject(reverse,invoiceFailure,null,null,500)); await s.check(c,{n:50,b:50});
  });
  it('reverses both receipts once under racing requests: $50 + $20 + $30 = $100',async()=>{
    const responses=await Promise.all([reverse(),reverse()]); expect(responses.map(r=>r.status).sort()).to.deep.equal([200,409]);
@@ -159,13 +160,13 @@ describe('owner exception boundaries, authorization, faults and roll-forward',fu
    finally{await fixtureMaintenance(s.db,1,trx=>trx('invoice_revisions').where({invoice_id:i.customer_invoice_id,revision:0}).update({artifact_key:original.artifact_key}));}
  });
  for(const table of ['invoice_revisions','invoice_exceptions','invoice_history']) it(`revision failure on ${table} leaves original evidence and state intact`,async()=>{
-   await s.dbFailure(table,table==='invoice_exceptions'?'UPDATE':'INSERT',()=>s.reject(()=>resolve('revision'),/failed/,null,null,500));
+   await s.dbFailure(table,table==='invoice_exceptions'?'UPDATE':'INSERT',()=>s.reject(()=>resolve('revision'),invoiceFailure,null,null,500));
  });
  it('requires roll-forward after the affected statement was absorbed',async()=>{
    await s.work(c,j,25); await s.check(c,{n:125,b:100});
    await s.finalize([c],{allowSameDayRebill:true}); await s.check(c,{n:125,b:125});
    await s.reject(()=>resolve('revision'),/rolled forward/,null,null,409);
-   await s.dbFailure('invoice_history','INSERT',()=>s.reject(()=>resolve('roll_forward'),/failed/,null,null,500));
+   await s.dbFailure('invoice_history','INSERT',()=>s.reject(()=>resolve('roll_forward'),invoiceFailure,null,null,500));
    expect(ok(await resolve('roll_forward')).state).to.equal('resolved_roll_forward');
    await s.check(c,{n:125,b:125});
    await s.reject(()=>resolve('roll_forward'),/not permitted/,null,null,409);
@@ -250,7 +251,7 @@ describe('sent ledger surface coverage and overpayment correction', function () 
    const bill=(await s.finalize([over],{allowSameDayRebill:true})).committedInvoices[0];
    const pre=await s.db('customer_retainers_and_prepayments').where({customer_id:over.id}).first();
    const ex=ok(await flag(bill,[paid.payment_id]));
-   await s.dbFailure('customer_retainers_and_prepayments','INSERT',()=>s.reject(()=>s.post(url(bill,`exceptions/${ex.exception_id}/reverse`)),/failed/,over,{n:0,b:0,r:-50},500));
+   await s.dbFailure('customer_retainers_and_prepayments','INSERT',()=>s.reject(()=>s.post(url(bill,`exceptions/${ex.exception_id}/reverse`)),invoiceFailure,over,{n:0,b:0,r:-50},500));
    const correction=ok(await s.post(url(bill,`exceptions/${ex.exception_id}/reverse`)));
    expect(correction.retainer_cancellations).to.have.length(1);expect(correction.retainer_cancellations[0].amount).to.equal(50);
    expect(await s.db('customer_retainers_and_prepayments').where({retainer_id:pre.retainer_id}).first()).to.deep.equal(pre);

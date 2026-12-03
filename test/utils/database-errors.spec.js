@@ -1,5 +1,5 @@
 const assert = require('assert').strict;
-const { databaseFailure, errorHandler } = require('../../src/serverResponses/errors');
+const { databaseFailure, errorHandler, sendLegacyReadError } = require('../../src/serverResponses/errors');
 
 describe('database error responses', () => {
    let logged;
@@ -51,6 +51,20 @@ describe('database error responses', () => {
    }
    it('returns the global 500 envelope for uncoded application failures', () => {
       assert.deepEqual(handle(new Error('internal diagnostic')), { message: 'Server error' });
+   });
+   it('keeps the legacy read envelope for a driver outage and maps actionable refusals', () => {
+      for (const [code, http, body] of [
+         ['57P01', 200, { status: 500, message: 'Lookup failed.' }],
+         ['22P02', 400, { status: 400, message: 'A value is not valid for this field.' }]
+      ]) {
+         const err = Object.assign(new Error('select * from private_table - private diagnostic'), { code });
+         let status = 200, response;
+         const res = { status(n) { status = n; return this; }, send(value) { response = value; } };
+         sendLegacyReadError(err, {}, res, 'Lookup failed.');
+         assert.equal(status, http);
+         assert.deepEqual(response, body);
+         assert.equal(logged.at(-1), err);
+      }
    });
    it('identifies malformed JSON without echoing submitted content', () => {
       const err = Object.assign(new SyntaxError('Unexpected token in private content'), { type: 'entity.parse.failed', status: 400 });

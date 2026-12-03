@@ -152,6 +152,15 @@ function sendDatabaseError(err, req, res, messages = {}) {
    return true;
 }
 
+// These legacy lookups report unexpected failures inside a successful HTTP
+// transport. Keep actionable database refusals on their mapped HTTP status.
+function sendLegacyReadError(err, req, res, fallback) {
+   console.error(err);
+   const failure = databaseFailure(err, req);
+   if (failure && failure.status < 500) return res.status(failure.status).send(failure);
+   return res.send({ status: 500, message: fallback });
+}
+
 function errorHandler(err, req, res, next) {
    if (res.headersSent) return next(err);
    console.error(err);
@@ -172,4 +181,4 @@ function errorHandler(err, req, res, next) {
    return res.status(500).send({ message: 'Server error' });
 }
 
-module.exports = { unableToCompleteRequest, databaseFailure, sendDatabaseError, errorHandler, invoiceLockMessage };
+module.exports = { unableToCompleteRequest, databaseFailure, sendDatabaseError, sendLegacyReadError, errorHandler, invoiceLockMessage };

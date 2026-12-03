@@ -1,4 +1,5 @@
 'use strict';
+const operationFailure = { status: 500, message: 'The operation failed. No changes were saved. Please retry.' };
 const {Scenario,ok,expect,money,today}=require('./_scenario');
 describe('owner decision 1: retainer refunds and adjustments',function(){
  this.timeout(180000); const s=new Scenario(); let c,job,r,issued,original;
@@ -84,7 +85,7 @@ describe('owner decision 1: retainer refunds and adjustments',function(){
   try{await s.reject(()=>s.post('/invoices/createInvoice/1/1',s.configuration([c],{isFinalized:true,allowSameDayRebill:true})),/storage|upload|scenario/i);}finally{S3Client.prototype.send=real;}
  });
  it('rolls back snapshot and journal on each database write failure',async()=>{
-  for(const table of ['customer_retainers_and_prepayments','retainer_events']) for(const fault of ['dbFailure','suppressWrite']) await s[fault](table,'INSERT',()=>s.reject(()=>s.post(url(),body('refund',1)),/failed/,null,null,500));
+  for(const table of ['customer_retainers_and_prepayments','retainer_events']) for(const fault of ['dbFailure','suppressWrite']) await s[fault](table,'INSERT',()=>s.reject(()=>s.post(url(),body('refund',1)),operationFailure,null,null,500));
  });
  it('refunds all $320, prints the event even with zero retainers, then increases an exhausted chain',async()=>{
   expect((await event(body('refund',320))).available).to.equal(0);await s.check(c,{n:0,b:0});

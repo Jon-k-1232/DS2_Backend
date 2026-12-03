@@ -860,6 +860,7 @@ invoiceRouter.route('/getInvoicesPaginated/:accountID/:userID').get(async (req, 
 // Audited exception workflow. The account param guard and mount role middleware
 // run before these handlers. URL userID is never used as the audit actor.
 const exceptions = require('./invoiceExceptions');
+const exceptionFailure = 'Invoice operation failed. No changes were committed; retry after checking the service.';
 const exceptionHandler = fn => async (req, res) => {
    try {
       const args = { accountId: Number(req.params.accountID), invoiceId: exceptions.id(req.params.invoiceID, 'invoice ID'), actor: Number(req.user.user_id), body: req.body };
@@ -867,9 +868,9 @@ const exceptionHandler = fn => async (req, res) => {
       const result = await fn(req.app.get('db'), args, req);
       return res.status(200).send({ ...result, status: 200 });
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
+      if (sendDatabaseError(err, req, res, { 500: exceptionFailure })) return;
       const status = err.statusCode || (err.code === 'P0409' ? 409 : 500);
-      return res.status(status).send({ status, message: status === 500 ? 'Invoice operation failed. No changes were committed; retry after checking the service.' : err.message, code: err.code });
+      return res.status(status).send({ status, message: status === 500 ? exceptionFailure : err.message, code: err.code });
    }
 };
 invoiceRouter.get('/:invoiceID/history/:accountID/:userID', exceptionHandler((db, a) => exceptions.readHistory(db, a.accountId, a.invoiceId)));

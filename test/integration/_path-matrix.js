@@ -19,7 +19,12 @@ class PathScenario extends Scenario {
       const res = await action();
       expect(res.status, JSON.stringify(res.body)).to.equal(http);
       if (status !== undefined) expect(res.body.status, JSON.stringify(res.body)).to.equal(status);
-      expect(String(res.body.message || res.body.error || ''), JSON.stringify(res.body)).to.match(message);
+      if (typeof message === 'string') {
+         const body = status === undefined ? { message } : { status, message };
+         expect(res.body).to.deep.equal(body);
+      } else {
+         expect(String(res.body.message || res.body.error || ''), JSON.stringify(res.body)).to.match(message);
+      }
       const after = await this.allState();
       const changes = after.filter((row, index) => JSON.stringify(row) !== JSON.stringify(before[index])).map(row => row.table_name);
       expect(after, 'refusal must preserve every committed row, including audit and queue metadata; changed: '+changes.join(', ')).to.deep.equal(before);

@@ -1,4 +1,4 @@
-const { sendDatabaseError } = require('../../serverResponses/errors');
+const { databaseFailure, sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const { clientSafeMessage, serverErrorResponse } = require('../../utils/clientError');
 const { enforceAccountId } = require('../auth/account-scope');
@@ -386,11 +386,14 @@ billingReviewRouter.route('/transaction/:transactionID/:accountID/:userID').put(
          });
          res.status(200).json({ message: 'ok', ...result });
       } catch (err) {
-         if (sendDatabaseError(err, req, res)) return;
-         const status = err.statusCode || _statusCodeForCascadeError(err.code);
-         if (status >= 500) _logUnexpected('cascade transaction edit', err);
+         const failure = databaseFailure(err, req);
+         const status = failure?.status || err.statusCode || _statusCodeForCascadeError(err.code);
+         if (failure || status >= 500) console.error(err);
+         if (status >= 500) return res.status(status).json({ message: 'The transaction could not be updated.' });
+         if (failure) return res.status(status).json(failure);
          res.status(status).json({
-            ..._errorBody(err, status, 'The transaction could not be updated.'),
+            message: err.message,
+            code: err.code,
             invoiceId: err.invoiceId,
             ...(err.invoiceNumber ? { invoiceNumber: err.invoiceNumber } : {}),
             ...(err.field ? { field: err.field } : {})

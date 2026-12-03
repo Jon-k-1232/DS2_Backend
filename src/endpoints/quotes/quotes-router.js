@@ -1,4 +1,4 @@
-const { sendDatabaseError } = require('../../serverResponses/errors');
+const { sendDatabaseError, sendLegacyReadError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const { requireCustomerJob } = require('../../utils/relatedAccount');
 const express = require('express');
@@ -79,12 +79,7 @@ quotesRouter.route('/getActiveQuotes/:accountID/:quoteID').get(async (req, res) 
          status: 200
       });
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.send({
-         message: err.message || 'An error occurred while retrieving quotes.',
-         status: 500
-      });
+      sendLegacyReadError(err, req, res, 'An error occurred while retrieving quotes.');
    }
 });
 

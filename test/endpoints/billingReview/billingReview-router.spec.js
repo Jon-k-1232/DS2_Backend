@@ -198,7 +198,7 @@ describe('billingReview-router', () => {
          const failing = name => {
             const b = db(name);
             b.first = async () => {
-               const e = new Error('');
+               const e = new Error('select * from private_table - terminating connection');
                e.code = '57P01'; // pg admin_shutdown
                throw e;
             };
@@ -207,8 +207,7 @@ describe('billingReview-router', () => {
          failing.transaction = db.transaction;
          const res = await put(failing, { updates: { note: 'x' } });
          expect(res.status).to.equal(500);
-         expect(res.body.message).to.equal('The transaction could not be updated.');
-         expect(res.body).to.not.have.property('code');
+         expect(res.body).to.deep.equal({ message: 'The transaction could not be updated.' });
       });
    });
 

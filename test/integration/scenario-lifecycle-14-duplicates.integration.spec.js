@@ -1,4 +1,5 @@
 'use strict';
+const operationFailure = { status: 500, message: 'The operation failed. No changes were saved. Please retry.' };
 const {Scenario,ok,expect,money,today}=require('./_scenario');
 const service=require('../../src/endpoints/duplicates/duplicates-service');
 describe('owner decision 4: visible duplicate review and guarded removal',function(){
@@ -98,7 +99,7 @@ describe('owner decision 4: visible duplicate review and guarded removal',functi
   ok(await s.editWork(work,{unitCost:13,totalTransaction:13}));
   await s.reject(()=>resolve(f,'remove'),/changed since/,null,null,409);ok(await resolve(f,'dismiss'));
   const history=await s.db('duplicate_history').where({duplicate_id:f.duplicate_id}).orderBy('history_id');
-  for(const fault of ['dbFailure','suppressWrite'])for(const [table,op] of [['duplicate_flags','UPDATE'],['duplicate_history','INSERT']])await s[fault](table,op,()=>s.reject(()=>s.post('/duplicates/1/1',{...b,reason:'Fresh review after edit'}),/failed/,null,null,500));
+  for(const fault of ['dbFailure','suppressWrite'])for(const [table,op] of [['duplicate_flags','UPDATE'],['duplicate_history','INSERT']])await s[fault](table,op,()=>s.reject(()=>s.post('/duplicates/1/1',{...b,reason:'Fresh review after edit'}),operationFailure,null,null,500));
   const reopened=ok(await s.post('/duplicates/1/1',{...b,reason:'Fresh review after edit'})).duplicate;
   expect(reopened.duplicate_id).to.equal(f.duplicate_id);expect(reopened.status).to.equal('open');expect(reopened.record_snapshot.total_transaction).to.equal('13.00');
   expect((await s.db('duplicate_history').where({duplicate_id:f.duplicate_id}).orderBy('history_id')).slice(0,history.length)).to.deep.equal(history);
@@ -115,13 +116,13 @@ describe('owner decision 4: visible duplicate review and guarded removal',functi
  });
  it('rolls back flag, scan, dismissal and removal when evidence cannot be saved',async()=>{
   copy=await s.work(c,job,17,{detailedJobDescription:'Fault fixture'});
-  await s.dbFailure('duplicate_flags','INSERT',()=>s.reject(()=>s.post('/duplicates/1/1',flagBody({canonicalId:undefined})),/failed/,null,null,500));
-  await s.dbFailure('duplicate_history','INSERT',()=>s.reject(()=>s.post('/duplicates/1/1',flagBody({canonicalId:undefined})),/failed/,null,null,500));
-  await s.dbFailure('duplicate_history','INSERT',()=>s.reject(()=>s.post('/duplicates/scan/1/1',{reason:'fault scan',customerId:c.id}),/failed/,null,null,500));
+  await s.dbFailure('duplicate_flags','INSERT',()=>s.reject(()=>s.post('/duplicates/1/1',flagBody({canonicalId:undefined})),operationFailure,null,null,500));
+  await s.dbFailure('duplicate_history','INSERT',()=>s.reject(()=>s.post('/duplicates/1/1',flagBody({canonicalId:undefined})),operationFailure,null,null,500));
+  await s.dbFailure('duplicate_history','INSERT',()=>s.reject(()=>s.post('/duplicates/scan/1/1',{reason:'fault scan',customerId:c.id}),operationFailure,null,null,500));
   for(const table of ['duplicate_flags','duplicate_history']) await s.suppressWrite(table,'INSERT',()=>s.reject(()=>s.post('/duplicates/1/1',flagBody({canonicalId:undefined})),/failed/,null,null,500));
   flag=ok(await s.post('/duplicates/1/1',flagBody({canonicalId:undefined}))).duplicate;
-  for(const action of ['dismiss','remove']) for(const [table,operation] of [['duplicate_history','INSERT'],['duplicate_flags','UPDATE']])await s.dbFailure(table,operation,()=>s.reject(()=>resolve(flag,action),/failed/,null,null,500));
-  await s.dbFailure('customer_transactions','DELETE',()=>s.reject(()=>resolve(flag,'remove'),/failed/,null,null,500));
+  for(const action of ['dismiss','remove']) for(const [table,operation] of [['duplicate_history','INSERT'],['duplicate_flags','UPDATE']])await s.dbFailure(table,operation,()=>s.reject(()=>resolve(flag,action),operationFailure,null,null,500));
+  await s.dbFailure('customer_transactions','DELETE',()=>s.reject(()=>resolve(flag,'remove'),operationFailure,null,null,500));
   ok(await resolve(flag,'remove'));
  });
  it('rolls back each manual create route when automatic duplicate evidence fails',async()=>{
@@ -130,7 +131,7 @@ describe('owner decision 4: visible duplicate review and guarded removal',functi
   const work=await s.work(c,job,23,{detailedJobDescription:'Atomic work'});
   await s.pay(c,7,{selectedInvoiceID:invoice.customer_invoice_id,paymentReferenceNumber:'ATOMIC-RECEIPT'});
   const calls=[()=>s.post('/transactions/createTransaction/1/1',{transaction:work.payload}),()=>s.post('/payments/createPayment/1/1',{payment:s.payment(c,7,{selectedInvoiceID:invoice.customer_invoice_id,paymentReferenceNumber:'ATOMIC-RECEIPT'})}),()=>s.post('/writeOffs/createWriteOffs/1/1',{writeOff:s.credit(c,3,{writeoffReason:'Atomic credit'})}),()=>s.post('/retainers/createRetainer/1/1',{retainer:{customerID:c.id,unitCost:19,typeOfHold:'Retainer',displayName:'Atomic receipt'}})];
-  for(const call of calls)await s.dbFailure('duplicate_history','INSERT',()=>s.reject(call,/failure|failed/,null,null,500));
+  for(const call of calls)await s.dbFailure('duplicate_history','INSERT',()=>s.reject(call,{status:500,message:'An unexpected error occurred.'},null,null,500));
  });
  it('reports read failures with no writes and rejects changed duplicate history',async()=>{
   const real=service.list;service.list=async()=>{throw Error('database unavailable');};
