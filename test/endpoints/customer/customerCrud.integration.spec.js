@@ -190,7 +190,7 @@ describe('integration: customer CRUD defects (fixes 4 & 5)', function () {
          });
 
          const res = await del(`/customer/deleteCustomer/${customerRow.customer_id}/${A}/${ADMIN_ID}`);
-         expect(res.status).to.equal(200); // body-level failure convention
+         expect(res.status).to.equal(409);
          expect(res.body.status).to.equal(409);
          expect(res.body.message).to.match(/write-offs/i);
 

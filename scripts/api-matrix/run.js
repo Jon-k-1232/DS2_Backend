@@ -165,7 +165,7 @@ function* invalidCases(route, spec, f) {
    if (spec.required) {
       const body = { ...spec.body };
       delete body[spec.required];
-      yield ['missing ' + spec.required, { ...spec, body }, '4xx'];
+      yield ['missing ' + spec.required, { ...spec, body }, route.path === '/auth/google' ? 400 : '4xx'];
    } else if (spec.skip && !spec.disabled && route.method !== 'GET' && route.path !== '/auth/google') {
       yield ['missing workflow input', { ...spec, body: {} }, '4xx'];
    }

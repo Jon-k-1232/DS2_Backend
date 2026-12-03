@@ -1,5 +1,8 @@
 const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
+const { id } = require('../../utils/ledgerAction');
+const { cents } = require('../payments/receipt-values');
+const { ruleError } = require('../payments/ledger-helpers');
 const dayjs = require('dayjs');
 const { enforceAccountId } = require('../auth/account-scope');
 const analyticsRouter = express.Router();
@@ -266,20 +269,17 @@ analyticsRouter.route('/timeAllocation/:accountID/:userID/export').get(async (re
 });
 
 // Record/update the agreed rate for a client-year (rate card).
-analyticsRouter.route('/rateAgreement/:accountID/:userID').post(express.json(), async (req, res) => {
+analyticsRouter.route('/rateAgreement/:accountID/:userID').post(express.json(), async (req, res, next) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
    try {
       const { customerId, year, agreedRate, notes } = req.body || {};
-      const numericCustomer = Number(customerId);
-      const numericRate = Number(agreedRate);
-      const numericYear = Number(year);
-      if (!Number.isInteger(numericCustomer) || numericCustomer <= 0 || numericCustomer > 2147483647 ||
-          !Number.isInteger(numericYear) || numericYear < 2000 || numericYear > 2100 ||
-          !Number.isFinite(numericRate) || numericRate <= 0 || numericRate > 99999999.99 ||
-          Math.abs(Math.round(numericRate * 100) / 100 - numericRate) > 1e-9) {
-         throw new Error('A client, a year, and a positive agreed rate are required.');
+      const numericCustomer = id(customerId);
+      const numericYear = typeof year === 'string' ? Number(year) : year;
+      if (!Number.isInteger(numericYear) || numericYear < 2000 || numericYear > 2100) {
+         throw ruleError('Enter an agreement year from 2000 to 2100.', 400);
       }
+      const numericRate = cents(agreedRate) / 100;
       const agreement = await analyticsService.upsertRateAgreement(db, accountID, {
          customerId: numericCustomer,
          year: numericYear,
@@ -289,9 +289,7 @@ analyticsRouter.route('/rateAgreement/:accountID/:userID').post(express.json(), 
       });
       res.send({ agreement, message: 'Successfully saved rate agreement.', status: 200 });
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.send({ message: err.message || 'An error occurred while saving the rate agreement.', status: err.statusCode || 500 });
+      next(err);
    }
 });
 

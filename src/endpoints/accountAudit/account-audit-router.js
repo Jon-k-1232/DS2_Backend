@@ -1,4 +1,5 @@
 const { sendDatabaseError } = require('../../serverResponses/errors');
+const { positiveInteger } = require('../../utils/requestValidation');
 const express = require('express');
 const { clientSafeMessage } = require('../../utils/clientError');
 const jsonParser = express.json();
@@ -462,7 +463,11 @@ accountAuditRouter.get('/customer/:customerID/:accountID/:userID', async (req, r
    const db = req.app.get('db');
    try {
       const accountId = Number(req.params.accountID);
+      if (!positiveInteger(req.params.customerID)) return res.status(400).send({ status: 400, message: 'Invalid client ID.' });
       const customerId = Number(req.params.customerID);
+      if (!await accountAuditService.getCustomer(db, accountId, customerId)) {
+         return res.status(404).send({ status: 404, message: 'Client not found for this account.' });
+      }
       const audits = await accountAuditService.getAuditsForCustomer(db, accountId, customerId);
       res.send({
          status: 200,

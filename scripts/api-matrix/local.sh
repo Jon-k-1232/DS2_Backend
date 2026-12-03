@@ -72,6 +72,8 @@ pg_started=1
 pg createdb ds2_matrix
 sed '/SET (pg_attver=/d' | pg psql -Xq -v ON_ERROR_STOP=1 -f - >/dev/null
 [[ $(pg psql -XAtc 'select count(*) from accounts') == 0 ]] || { echo 'Supply schema only.' >&2; exit 2; }
+# Schema-only dumps omit the activation row used by audit history and archived records.
+pg psql -Xq -v ON_ERROR_STOP=1 -c 'INSERT INTO audit_policy (singleton) VALUES (true) ON CONFLICT DO NOTHING'
 for seed in seed foreign-account-seed; do pg psql -Xq -v ON_ERROR_STOP=1 -f "$root/test/fixtures/$seed.sql" >/dev/null; done
 pg psql -Xq -v ON_ERROR_STOP=1 -f "$root/scripts/api-matrix/fixtures.sql" >/dev/null
 MATRIX_SESSION=$(node -p 'require("crypto").randomUUID()')
@@ -108,7 +110,7 @@ fi
   exec env -i PATH="$PATH" HOME="$scratch/home" TMPDIR="$scratch" NODE_ENV=test DB_DEV_HOST="$scratch" DB_DEV_PORT=5432 \
     DB_SSL_DISABLE=true DATABASE_NAME=ds2_matrix DATABASE_USER=ds2 JWT_SECRET="$signing" \
     MATRIX_EXTERNAL_STORE="$external" S3_ACCESS_KEY_ID="$blob_user" S3_SECRET_ACCESS_KEY="$blob_pass" S3_REGION=us-east-1 S3_BUCKET_NAME="$bucket" S3_ENDPOINT="$blob_url" \
-    AWS_EC2_METADATA_DISABLED=true SEND_REAL_EMAIL=false RUN_SCHEDULED_AUTOMATIONS=false GOOGLE_WORKSPACE_DOMAIN=matrix.test TIME_TRACKER_AI_FEATURE_FLAG=test TIME_TRACKER_AI_TEST_ACCOUNT_IDS=9001 TEMPLATE_OWNER_ACCOUNT_ID=9001 DISABLE_RATE_LIMIT=true \
+    AWS_EC2_METADATA_DISABLED=true SEND_REAL_EMAIL=false RUN_SCHEDULED_AUTOMATIONS=false JWT_EXPIRATION=10m GOOGLE_WORKSPACE_DOMAIN=matrix.test TIME_TRACKER_AI_FEATURE_FLAG=test TIME_TRACKER_AI_TEST_ACCOUNT_IDS=9001 TEMPLATE_OWNER_ACCOUNT_ID=9001 DISABLE_RATE_LIMIT=true \
     MATRIX_SESSION="$MATRIX_SESSION" API_BASE="$API_BASE" node "$root/scripts/api-matrix/backend.js"
 ) >"$scratch/backend.log" 2>&1 &
 app_pid=$!

@@ -1,7 +1,6 @@
 const { sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const { lockCustomerLedger, ruleError } = require('../payments/ledger-helpers');
-const { requireAccountRow } = require('../../utils/relatedAccount');
 const express = require('express');
 const jsonParser = express.json();
 const { enforceAccountId } = require('../auth/account-scope');
@@ -15,7 +14,8 @@ const recurringCustomerService = require('../recurringCustomer/recurringCustomer
 const retainerService = require('../retainer/retainer-service');
 const paymentsService = require('../payments/payments-service');
 const { createGrid, generateTreeGridData } = require('../../utils/gridFunctions');
-const { requireObjectBody } = require('../../utils/requestValidation');
+const { id } = require('../../utils/ledgerAction');
+const { requireObjectBody, validateQuery, positiveInteger } = require('../../utils/requestValidation');
 const { sanitizeFields } = require('../../utils/sanitizeFields');
 const { requireManagerOrAdmin } = require('../auth/jwt-auth');
 const { restoreDataTypesRecurringCustomerTableOnCreate, restoreDataTypesRecurringCustomerTableOnUpdate } = require('../recurringCustomer/recurringCustomerObjects');
@@ -221,13 +221,13 @@ customerRouter
 customerRouter
    .route('/statement/:accountID/:userID/:customerID')
    .all(requireManagerOrAdmin)
-   .get(async (req, res) => {
+   .get(async (req, res, next) => {
    const db = req.app.get('db');
    try {
       const { accountID, customerID } = req.params;
       const { start, end } = req.query;
 
-      const statementData = await buildStatementData(db, accountID, customerID, { start, end });
+      const statementData = await buildStatementData(db, accountID, id(customerID), { start, end });
       const pdfBuffer = await renderStatementPdf(statementData, statementData.accountInfo || {});
 
       const safeName = String(statementData.customer.display_name || customerID).replace(/[^a-z0-9]+/gi, '_');
@@ -235,12 +235,7 @@ customerRouter
       res.setHeader('Content-Disposition', `attachment; filename="statement_${safeName}_${new Date().toISOString().slice(0, 10)}.pdf"`);
       return res.status(200).send(pdfBuffer);
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.status(500).send({
-         message: err.message || 'An error occurred while generating the statement.',
-         status: 500
-      });
+      next(err);
    }
 });
 
@@ -248,11 +243,11 @@ customerRouter
 customerRouter
    .route('/updateCustomer/:accountID/:userID')
    .all(requireManagerOrAdmin)
-   .put(jsonParser, async (req, res) => {
+   .put(jsonParser, requireObjectBody('customer', 'Client must be a non-empty object.'), async (req, res, next) => {
    const db = req.app.get('db');
    try {
       const sanitizedUpdatedCustomer = sanitizeFields(req.body.customer);
-      const { customerID } = sanitizedUpdatedCustomer;
+      const customerID = id(req.body.customer.customerID);
 
       // Restore data types and map to DB fields
       const customerTableFields = restoreDataTypesCustomersOnUpdate(sanitizedUpdatedCustomer);
@@ -270,17 +265,19 @@ customerRouter
 
       await db.transaction(async trx => {
          await lockCustomerLedger(trx, trustedAccountId, customerID);
-         await requireAccountRow(trx, 'customers', 'customer_id', customerID, trustedAccountId, 'Client');
          if (Number(sanitizedUpdatedCustomer.recurringCustomerID) > 0) {
-            const recurring = await requireAccountRow(trx, 'recurring_customers', 'recurring_customer_id', sanitizedUpdatedCustomer.recurringCustomerID, trustedAccountId, 'Recurring client');
-            if (Number(recurring.customer_id) !== Number(customerID)) throw new Error('Recurring row does not belong to this client.');
+            const recurring = await trx('recurring_customers').where({
+               account_id: trustedAccountId, recurring_customer_id: id(sanitizedUpdatedCustomer.recurringCustomerID)
+            }).first('customer_id');
+            if (!recurring) throw ruleError('Recurring client not found in this account.', 404);
+            if (Number(recurring.customer_id) !== Number(customerID)) throw ruleError('Recurring row does not belong to this client.', 409);
          }
    
          // Post new customer information
          const updatedCustomer = await customerService.updateCustomer(trx, customerTableFields);
-         if (!updatedCustomer) throw new Error('Client was not found.');
+         if (!updatedCustomer) throw ruleError('Client was not found.', 404);
          const updatedContact = await customerService.updateCustomerInformation(trx, customerInfoTableFields);
-         if (updatedContact !== 1) throw new Error('Client contact was not found in this account.');
+         if (updatedContact !== 1) throw ruleError('Client contact was not found in this account.', 404);
    
          // Condition: Adding customer to recurring
          if (sanitizedUpdatedCustomer.isCustomerRecurring && !sanitizedUpdatedCustomer.recurringCustomerID) {
@@ -302,15 +299,7 @@ customerRouter
          warnings:customerTableFields.is_customer_active===false ? await customerService.getDeactivationWarnings(db,trustedAccountId,customerID) : []
       }));
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      // The frontend reads errors from an HTTP 200 envelope, so the HTTP status stays 200.
-      // A refusal (not found, conflict, invalid) puts its own 4xx in the body status; only an unexpected failure is a 500.
-      const refusal = [err.statusCode, err.status].find(code => code >= 400 && code < 500) || (err.code === 'P0409' ? 409 : null);
-      res.send({
-         message: err.message || 'An error occurred while updating the client.',
-         status: refusal || 500
-      });
+      next(err);
    }
 });
 
@@ -318,15 +307,12 @@ customerRouter
 customerRouter
    .route('/deleteCustomer/:customerID/:accountID/:userID')
    .all(requireManagerOrAdmin)
-   .delete(jsonParser, async (req, res) => {
+   .delete(jsonParser, async (req, res, next) => {
       const db = req.app.get('db');
       const { customerID, accountID } = req.params;
 
       try {
-         const customerId = Number(customerID);
-         if (!Number.isInteger(customerId) || customerId <= 0) {
-            return res.send({ message: 'No matching client record found.', status: 404 });
-         }
+         const customerId = id(customerID);
          const deleted = await db.transaction(async trx => {
             const existing = await trx('customers').select('customer_id')
                .where({ account_id: Number(accountID), customer_id: customerId }).forNoKeyUpdate().first();
@@ -347,18 +333,13 @@ customerRouter
             await customerService.deleteCustomer(trx, customerId, accountID);
             return true;
          });
-         if (!deleted) return res.send({ message: 'No matching client record found.', status: 404 });
+         if (!deleted) return res.status(404).send({ message: 'No matching client record found.', status: 404 });
 
          return committedResponse(res,'Successfully deleted customer.',async()=>({
             ...await require('../../utils/listPayload').firstPage(db,accountID,'customers'),changed:{deletedCustomers:[customerId]}
          }));
       } catch (err) {
-         if (sendDatabaseError(err, req, res)) return;
-         console.log(err);
-         res.send({
-            message: err.message || 'An error occurred while deleting the Client.',
-            status: err.isLedgerRule && err.statusCode ? err.statusCode : 500
-         });
+         next(err);
       }
    });
 
@@ -368,7 +349,7 @@ module.exports = customerRouter;
 customerRouter
    .route('/activeCustomers/:accountID/:userID')
    .all(requireManagerOrAdmin)
-   .get(async (req, res) => {
+   .get(validateQuery({ page: positiveInteger, limit: positiveInteger }), async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
    const { search = '' } = req.query;

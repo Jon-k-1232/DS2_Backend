@@ -1,6 +1,7 @@
 const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const jsonParser = express.json();
+const { requireObjectBody } = require('../../utils/requestValidation');
 const { sanitizeFields } = require('../../utils/sanitizeFields');
 const { enforceAccountId } = require('../auth/account-scope');
 const accountRouter = express.Router();
@@ -117,7 +118,7 @@ const fetchAccountLogo = async (rawValue, storageSlug) => {
 accountRouter
    .route('/createAccount')
    .all(requireSuperAdmin)
-   .post(jsonParser, async (req, res) => {
+   .post(jsonParser, requireObjectBody('account'), async (req, res) => {
    const db = req.app.get('db');
    const sanitizedNewAccount = sanitizeFields(req.body.account);
    validateAccountCreation(sanitizedNewAccount);
@@ -149,7 +150,7 @@ accountRouter
 accountRouter
    .route('/updateAccount')
    .all(requireAdmin)
-   .put(jsonParser, async (req, res) => {
+   .put(jsonParser, requireObjectBody('account'), async (req, res) => {
       const db = req.app.get('db');
       // Sanitize fields
       const sanitizedAccount = sanitizeFields(req.body.account);

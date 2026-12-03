@@ -54,8 +54,8 @@ describe('Path matrix: database read failures preserve all rows',function(){
   it('PUT /recurringCustomer/updateRecurringCustomer | missing row is 404 without writes',async()=>{
     await s.refused(()=>s.put('/recurringCustomer/updateRecurringCustomer',{recurringCustomer:{recurringCustomerID:2147483646}}),404,404,/^Recurring client not found\.$/);
   });
-  it('DELETE /customer/deleteCustomer | malformed ID is envelope 404 without writes',async()=>{
-    await s.refused(()=>s.del('/customer/deleteCustomer/not-an-id/1/1'),200,404,/No matching client/);
+  it('DELETE /customer/deleteCustomer | malformed ID returns HTTP 400 without writes',async()=>{
+    await s.refused(()=>s.del('/customer/deleteCustomer/not-an-id/1/1'),400,400,/record ID/);
   });
   it('POST /accountAudit/run | more than 200 customers refuses before registering a job',async()=>{
     await s.refused(()=>s.post('/accountAudit/run/1/1',{customer_ids:Array(201).fill(1)}),400,400,/Limit 200 customers per batch/);

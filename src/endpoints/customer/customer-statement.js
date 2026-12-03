@@ -4,6 +4,7 @@
  * and the rolling-balance amount currently due. Built on the audit engine's
  * transaction-based ledger so it reflects every recorded event, billed or not.
  */
+const { ruleError } = require('../payments/ledger-helpers');
 const PDFDocument = require('pdfkit');
 const dayjs = require('dayjs');
 const auditService = require('../accountAudit/account-audit-service');
@@ -16,7 +17,7 @@ const fmtMoney = n => `$${Number(n || 0).toLocaleString('en-US', { minimumFracti
 const buildStatementData = async (db, accountId, customerId, { start, end }) => db.transaction(async readTrx => {
    await readTrx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
    const customer = await auditService.getCustomer(readTrx, accountId, customerId);
-   if (!customer) throw new Error('No matching client record found.');
+   if (!customer) throw ruleError('No matching client record found.', 404);
 
    const [invoices, payments, writeoffs, transactions, retainers, retainerEvents] = await Promise.all([
       auditService.getInvoices(readTrx, accountId, customerId),
