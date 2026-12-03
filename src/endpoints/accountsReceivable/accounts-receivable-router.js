@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const dayjs = require('dayjs');
 const { enforceAccountId } = require('../auth/account-scope');
@@ -111,6 +112,7 @@ accountsReceivableRouter
             status: 200
          });
       } catch (error) {
+         if (sendDatabaseError(error, req, res)) return;
          console.error('Error fetching AR aging:', error);
          const isPaginationError = error.message && error.message.includes('Invalid pagination');
          const statusCode = error.statusCode || (isPaginationError ? 400 : 500);
@@ -151,6 +153,7 @@ accountsReceivableRouter
          res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
          return res.status(200).send(csv);
       } catch (error) {
+         if (sendDatabaseError(error, req, res)) return;
          console.error('Error exporting AR aging:', error);
          return res.status(error.statusCode || 500).send({
             message: error.message || 'An error occurred while exporting AR aging.',

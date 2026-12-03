@@ -1,4 +1,5 @@
 'use strict';
+const { sendDatabaseError } = require('../../../serverResponses/errors');
 const express = require('express');
 const router = express.Router();
 const service = require('./service');
@@ -16,7 +17,8 @@ const handle = fn => async (req, res) => {
       // not an HTTP code.
       return res.status(Number.isInteger(result.status) ? result.status : 200).json(result);
    } catch (err) {
-      const status = err.statusCode || (['23505','P0409'].includes(err.code) ? 409 : 500);
+      if (sendDatabaseError(err, req, res)) return;
+      const status = err.statusCode || (err.code === 'P0409' ? 409 : 500);
       return res.status(status).json({ status, message: status === 500 ? 'Statement draft operation failed.' : err.message,
          customerIds: err.customerIds, changed: err.changed });
    }

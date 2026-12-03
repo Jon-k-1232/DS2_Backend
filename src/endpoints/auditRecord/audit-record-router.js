@@ -1,4 +1,5 @@
 'use strict';
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const express=require('express');
 const {randomUUID}=require('crypto');
 const {requireAdmin}=require('../auth/jwt-auth');
@@ -29,7 +30,9 @@ function options(input={}) {
 }
 const handler=fn=>async(req,res)=>{
    try {id(req.params.userID);const accountId=id(req.params.accountID),customerId=id(req.params.customerID);await fn(req,res,accountId,customerId);}
-   catch(e) {const status=e.statusCode || (e.code==='P0409'?409:500);res.status(status).send({status,code:e.code,message:status===500?'Unable to complete the audit record request. Please retry.':e.message});}
+   catch(e) {
+      if (sendDatabaseError(e, req, res)) return;
+      const status=e.statusCode || (e.code==='P0409'?409:500);res.status(status).send({status,code:e.code,message:status===500?'Unable to complete the audit record request. Please retry.':e.message});}
 };
 router.get(base,handler(async(req,res,a,c)=>{
    const filter=options(req.query);

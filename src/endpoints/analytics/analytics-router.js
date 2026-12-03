@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const dayjs = require('dayjs');
 const { enforceAccountId } = require('../auth/account-scope');
@@ -199,6 +200,7 @@ for (const suffix of ['', '/export']) {
          }
          return sendCsv(res, 'billing_performance.csv', performanceCsv(data));
       } catch (error) {
+         if (sendDatabaseError(error, req, res)) return;
          const status=error.statusCode || 500;
          return res.status(status).send({status,message:status===500?'Unable to build billing performance. Please retry.':error.message});
       }
@@ -215,6 +217,7 @@ analyticsRouter.route('/clientRates/:accountID/:userID').get(async (req, res) =>
       const clientRates = await analyticsService.getClientRates(db, accountID, { ...reportOptions(req), yearsBack });
       res.send({ clientRates, message: 'Successfully retrieved client rates.', status: 200 });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while retrieving client rates.', status: err.statusCode || 500 });
    }
@@ -228,6 +231,7 @@ analyticsRouter.route('/clientRates/:accountID/:userID/export').get(async (req, 
       const { clients, years } = await analyticsService.getClientRates(db, accountID, { ...reportOptions(req), yearsBack });
       return sendCsv(res, `client_rates_${dayjs().format('YYYYMMDD_HHmmss')}.csv`, buildClientRatesCsvLines(clients, years));
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while exporting client rates.', status: err.statusCode || 500 });
    }
@@ -242,6 +246,7 @@ analyticsRouter.route('/timeAllocation/:accountID/:userID').get(async (req, res)
       const timeAllocation = await analyticsService.getTimeAllocation(db, accountID, reportOptions(req));
       res.send({ timeAllocation, message: 'Successfully retrieved time allocation.', status: 200 });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while retrieving time allocation.', status: err.statusCode || 500 });
    }
@@ -254,6 +259,7 @@ analyticsRouter.route('/timeAllocation/:accountID/:userID/export').get(async (re
       const data = await analyticsService.getTimeAllocation(db, accountID, reportOptions(req));
       return sendCsv(res, `time_allocation_${data.year}_${dayjs().format('YYYYMMDD_HHmmss')}.csv`, buildTimeAllocationCsvLines(data));
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while exporting time allocation.', status: err.statusCode || 500 });
    }
@@ -283,6 +289,7 @@ analyticsRouter.route('/rateAgreement/:accountID/:userID').post(express.json(), 
       });
       res.send({ agreement, message: 'Successfully saved rate agreement.', status: 200 });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.send({ message: err.message || 'An error occurred while saving the rate agreement.', status: err.statusCode || 500 });
    }
@@ -296,6 +303,7 @@ analyticsRouter.route('/wipAging/:accountID/:userID').get(async (req, res) => {
       const wipAging = await analyticsService.getWipAging(db, accountID, reportOptions(req));
       res.send({ wipAging, message: 'Successfully retrieved WIP aging.', status: 200 });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while retrieving WIP aging.', status: err.statusCode || 500 });
    }
@@ -309,6 +317,7 @@ analyticsRouter.route('/jobBudgets/:accountID/:userID').get(async (req, res) => 
       const jobBudgets = await analyticsService.getJobBudgets(db, accountID, reportOptions(req));
       res.send({ jobBudgets, message: 'Successfully retrieved job budgets.', status: 200 });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while retrieving job budgets.', status: err.statusCode || 500 });
    }
@@ -330,6 +339,7 @@ analyticsRouter.route('/yearEndPacket/:accountID/:userID').get(async (req, res) 
       // normal end would falsely advertise a completed download.
       if (res.headersSent) return res.destroy(err);
       res.removeHeader('Content-Disposition');
+      if (sendDatabaseError(err, req, res)) return;
       res.status(err.statusCode || 500).type('application/json').send({ message: err.message || 'An error occurred while building the year-end packet.', status: err.statusCode || 500 });
    };
    try {
@@ -382,6 +392,7 @@ analyticsRouter.route('/taxSeasonCapacity/:accountID/:userID').get(async (req, r
       const taxSeasonCapacity = await analyticsService.getTaxSeasonCapacity(db, accountID, reportOptions(req));
       res.send({ taxSeasonCapacity, message: 'Successfully retrieved tax season capacity.', status: 200 });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while retrieving tax season capacity.', status: err.statusCode || 500 });
    }
@@ -395,6 +406,7 @@ analyticsRouter.route('/exclusions/:accountID/:userID').get(async (req, res) => 
       const exclusions = await analyticsService.getExcludableCustomers(db, accountID);
       res.send({ exclusions, message: 'Successfully retrieved exclusion options.', status: 200 });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while retrieving exclusion options.', status: err.statusCode || 500 });
    }

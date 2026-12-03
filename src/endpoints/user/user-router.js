@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const express = require('express');
 const { enforceAccountId, enforceSelfOrPrivileged } = require('../auth/account-scope');
@@ -60,6 +61,7 @@ userRouter
 
          await sendUpdatedTableWith200Response(db, res, account_id);
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          console.log(err);
          const status = err.status || 500;
          res.status(status).send({
@@ -114,6 +116,7 @@ userRouter
 
          await sendUpdatedTableWith200Response(db, res, accountID);
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          console.log(err);
          const status = err.status || 500;
          res.status(status).send({
@@ -165,6 +168,7 @@ userRouter
          });
          await sendUpdatedTableWith200Response(db, res, accountID);
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          console.log(err);
          const status = err.status || 500;
          res.status(status).send({

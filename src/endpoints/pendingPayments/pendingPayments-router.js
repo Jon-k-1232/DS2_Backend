@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const path = require('path');
 const dayjs = require('dayjs');
@@ -63,6 +64,7 @@ pendingPaymentsRouter.route('/list/:accountID/:userID').get(async (req, res) => 
          status: 200
       });
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.error('Error fetching pending payments:', error);
       // Same contract as GET /payments/getPayments: bad paging input is a 400.
       const isPaginationError = Boolean(error.message && error.message.includes('Invalid pagination'));
@@ -84,6 +86,7 @@ pendingPaymentsRouter.route('/counts/:accountID/:userID').get(async (req, res) =
       const counts = await pendingPaymentsService.getTabCounts(db, accountID);
       return res.status(200).send({ counts, message: 'Success', status: 200 });
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.error('Error fetching pending payment counts:', error);
       res.status(500).send({ message: error.message, status: 500 });
    }
@@ -99,6 +102,7 @@ pendingPaymentsRouter.route('/single/:paymentID/:accountID/:userID').get(async (
       const record = await validatePendingPaymentExists(db, paymentID, accountID);
       return res.status(200).send({ payment: record, message: 'Success', status: 200 });
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.error('Error fetching single pending payment:', error);
       sendPendingPaymentError(res, error, 'An error occurred while retrieving the pending payment.');
    }
@@ -121,6 +125,7 @@ pendingPaymentsRouter.route('/soft-delete/:paymentID/:accountID/:userID').put(js
          counts: await pendingPaymentsService.getTabCounts(db, accountID)
       }));
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.error('Error soft-deleting pending payment:', error);
       sendPendingPaymentError(res, error, 'An error occurred while deleting the pending payment.');
    }
@@ -206,6 +211,7 @@ pendingPaymentsRouter.route('/approve/:accountID/:userID').post(jsonParser, asyn
          };
       });
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.error('Error approving pending payment:', error);
       const statusCode = error.statusCode || 500;
       // Rule refusals carry a user-facing message; an unexpected failure may be a
@@ -359,6 +365,7 @@ pendingPaymentsRouter.route('/file/:accountID/:userID').delete(jsonParser, async
          counts: await pendingPaymentsService.getTabCounts(db, accountID)
       }));
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.error('Error deleting payment file:', error);
       res.status(error.statusCode || 500).send({ message: error.message, status: error.statusCode || 500 });
    }

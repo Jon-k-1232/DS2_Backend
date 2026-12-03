@@ -2,6 +2,7 @@
 // Domino guard: after a committed financial write, re-check the client's books and
 // open a flag when an invariant fails. Runs in-process, debounced per client, never
 // inside the request's transaction, and never throws into a request.
+const { databaseFailure } = require('../../../serverResponses/errors');
 const scope = require('../../billingEntities/entity-context');
 const auditSvc = require('../account-audit-service');
 const { auditCustomerLedger } = require('../account-audit-logic');
@@ -187,8 +188,8 @@ async function runClientCheck(db, accountId, customerId, { entityIds = [] } = {}
          }
          result.created.push(...applied.created); result.cleared.push(...applied.cleared); result.businesses++;
       } catch (error) {
-         result.errors.push({ entityId, message: String((error && error.message) || error).slice(0, 300) });
-         console.error(`[integrity] check failed for client ${customerId} in business ${entityId}:`, error && error.message);
+         result.errors.push({ entityId, message: databaseFailure(error)?.message || String(error?.message || error).slice(0, 300) });
+         console.error(`[integrity] check failed for client ${customerId} in business ${entityId}:`, error);
       }
    }
    return result;

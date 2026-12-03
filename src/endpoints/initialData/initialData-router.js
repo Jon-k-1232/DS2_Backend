@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const { enforceAccountId, PRIVILEGED_ROLES } = require('../auth/account-scope');
 const initialDataRouter = express.Router();
@@ -25,6 +26,7 @@ initialDataRouter.route('/initialBlob/:accountID/:userID').get(async (req, res) 
    try {
       await initialData(db, res, accountID, req.user);
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(500).send({
          message: err.message || 'An error occurred while retrieving the initial data.',

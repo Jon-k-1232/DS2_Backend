@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const { clientSafeMessage } = require('../../utils/clientError');
 const jsonParser = express.json();
@@ -119,6 +120,7 @@ accountAuditRouter.get('/customers/:accountID/:userID', async (req, res) => {
          }
       });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.error('Account audit list error:', err);
       res.status(500).send({ message: clientSafeMessage(err, 'Error listing customers.'), status: 500 });
    }
@@ -128,6 +130,7 @@ accountAuditRouter.get('/customers/:accountID/:userID', async (req, res) => {
 // Jobs live in memory for up to 2 hours.  A Map is sufficient for a single-node
 // ECS task; swap for Redis/SQS if you ever run multiple tasks.
 const auditJobs = new Map();
+const auditFailure = 'Unable to complete the audit.';
 
 const makeJobId = () => `audit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -166,7 +169,7 @@ async function runAuditBatch(db, accountId, ids, notes, auditUser, jobId) {
                appBalance = await readTrx.transaction(sp => computeAppBalance(sp, accountId, customerId));
             } catch (e) {
                appBalanceError = (e.message || String(e)).slice(0, 500);
-               console.warn(`[audit-job] app balance failed for ${customerId}: ${appBalanceError}`);
+               console.warn(`[audit-job] app balance failed for ${customerId}:`, e);
             }
             result.receivables=await require('../payments/receivables-report').read(readTrx,accountId,customerId);
             result.totals.held_receipt_credit=result.receivables.held_receipt_credit;
@@ -273,6 +276,7 @@ async function runAuditBatch(db, accountId, ids, notes, auditUser, jobId) {
          });
       } catch (err) {
          console.error(`[audit-job] customer ${customerId} failed:`, err);
+         const diagnostic = (err.message || String(err)).slice(0, 1000);
          try {
             const [saved] = await accountAuditService.insertAudit(db, {
                account_id: accountId,
@@ -280,11 +284,12 @@ async function runAuditBatch(db, accountId, ids, notes, auditUser, jobId) {
                run_by_user_id: auditUser.user_id,
                run_by_display_name: auditUser.display_name,
                status: 'failed',
-               error_message: err.message?.slice(0, 1000) || 'Unknown error'
+               error_message: diagnostic
             });
-            job.results.push({ customer_id: customerId, status: 'failed', audit_id: saved.audit_id, error: err.message });
-         } catch (_) {
-            job.results.push({ customer_id: customerId, status: 'failed', error: err.message });
+            job.results.push({ customer_id: customerId, status: 'failed', audit_id: saved.audit_id, error: diagnostic });
+         } catch (saveError) {
+            console.error(`[audit-job] failed to store audit for ${customerId}:`, saveError);
+            job.results.push({ customer_id: customerId, status: 'failed', error: diagnostic });
          }
       }
       job.done++;
@@ -328,12 +333,13 @@ accountAuditRouter.post('/run/:accountID/:userID', jsonParser, async (req, res) 
       runAuditBatch(db, accountId, ids, notes, req.user, jobId).catch(err => {
          console.error('[audit-job] fatal background error:', err);
          const job = auditJobs.get(jobId);
-         if (job) { job.status = 'failed'; job.error = err.message; job.completedAt = new Date().toISOString(); }
+         if (job) { job.status = 'failed'; job.error = (err.message || String(err)).slice(0, 1000); job.completedAt = new Date().toISOString(); }
          cleanupJob(jobId);
       });
 
       res.send({ status: 200, job_id: jobId, total: ids.length });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.error('Account audit run error:', err);
       res.status(500).send({ message: clientSafeMessage(err, 'Error running audits.'), status: 500 });
    }
@@ -350,10 +356,11 @@ accountAuditRouter.get('/job/:jobId/:accountID/:userID', (req, res) => {
       processing_status: job.status,
       total: job.total,
       done: job.done,
-      results: job.results,
+      results: job.results.map(result => result.status === 'failed' && result.error !== 'Customer not found.'
+         ? { ...result, error: auditFailure } : result),
       created_at: job.createdAt,
       completed_at: job.completedAt,
-      error: job.error || null
+      error: job.error ? auditFailure : null
    });
 });
 
@@ -371,6 +378,8 @@ accountAuditRouter.get('/audit/:auditID/:accountID/:userID', async (req, res) =>
          status: 200,
          audit: {
             ...audit,
+            error_message: audit.error_message ? auditFailure : audit.error_message,
+            app_balance_error: audit.app_balance_error ? 'Unable to calculate the app balance.' : audit.app_balance_error,
             total_invoiced: Number(audit.total_invoiced),
             total_paid: Number(audit.total_paid),
             total_transactions: Number(audit.total_transactions),
@@ -395,6 +404,7 @@ accountAuditRouter.get('/audit/:auditID/:accountID/:userID', async (req, res) =>
          }
       });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.error('Account audit detail error:', err);
       res.status(500).send({ message: clientSafeMessage(err, 'Error fetching audit.'), status: 500 });
    }
@@ -441,6 +451,7 @@ accountAuditRouter.get('/audit/:auditID/pdf/:accountID/:userID', async (req, res
       });
       return sendPdf(pdf);
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.error('Account audit pdf error:', err);
       res.status(500).send({ message: clientSafeMessage(err, 'Error returning PDF.'), status: 500 });
    }
@@ -477,10 +488,11 @@ accountAuditRouter.get('/customer/:customerID/:accountID/:userID', async (req, r
             notes: a.notes,
             narrative: a.narrative,
             pdf_available: !!a.pdf_s3_key,
-            error_message: a.error_message
+            error_message: a.error_message ? auditFailure : a.error_message
          }))
       });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.error('Account audit customer-list error:', err);
       res.status(500).send({ message: clientSafeMessage(err, 'Error fetching customer audits.'), status: 500 });
    }

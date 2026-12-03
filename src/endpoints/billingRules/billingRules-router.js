@@ -1,4 +1,5 @@
 'use strict';
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const router = require('express').Router();
 const { enforceAccountId } = require('../auth/account-scope');
 const { isAdmin, requireAdmin, requireManagerOrAdmin } = require('../auth/jwt-auth');
@@ -18,7 +19,8 @@ const route = fn => async (req, res) => {
       }
       res.send(await fn(db, accountId, req));
    } catch (err) {
-      const status = ({ P0400: 400, P0403: 403, P0404: 404, P0409: 409, '23503': 409 })[err.code] || err.statusCode || 500;
+      if (sendDatabaseError(err, req, res)) return;
+      const status = ({ P0400: 400, P0403: 403, P0404: 404, P0409: 409 })[err.code] || err.statusCode || 500;
       res.status(status).send({ status, message: status === 500 ? 'Unable to complete billing rule request.' : err.message });
    }
 };

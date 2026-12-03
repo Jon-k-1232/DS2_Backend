@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const express = require('express');
 const jsonParser = express.json();
@@ -30,7 +31,11 @@ async function recurringChange(req, res) {
          body: req.body.transaction, key: req.get('Idempotency-Key')
       }, true);
       return res.send({ status: 200, ...result });
-   } catch (error) { const status = error.statusCode || (error.code === 'P0409' ? 409 : 500); return res.status(status).send({ status, message: status === 500 ? 'Unable to change the recurring charge. Nothing was saved.' : error.message }); }
+   } catch (error) {
+      if (sendDatabaseError(error, req, res)) return true;
+      const status = error.statusCode || (error.code === 'P0409' ? 409 : 500);
+      return res.status(status).send({ status, message: status === 500 ? 'Unable to change the recurring charge. Nothing was saved.' : error.message });
+   }
 }
 
 const DEFAULT_TRANSACTIONS_PAGE_SIZE = 20;
@@ -91,6 +96,7 @@ transactionsRouter.route('/createTransaction/:accountID/:userID').post(jsonParse
       const { billableBlockedBy, ...row } = created;
       return sendUpdatedTableWith200Response(db, res, accountID, { billableBlockedBy, changed: { transactions: [row] } });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       if (err.code === 'BILLABILITY_OVERRIDE') return res.status(err.statusCode).send({ status: err.statusCode, message: err.message });
       console.log(err);
       res.send({
@@ -115,6 +121,7 @@ transactionsRouter.route('/updateTransaction/:accountID/:userID').put(jsonParser
 
       await sendUpdatedTableWith200Response(db, res, accountID, {warning,billableBlockedBy,changed:{transactions:[transaction]}});
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       // P0409: the database refused to change frozen retainer evidence (a conflict, not a server fault).
       const status = error.statusCode || (error.code === 'P0409' ? 409 : 500);
       res.status(status).send({ message: error.message || 'An error occurred while updating the transaction.', status });
@@ -136,6 +143,7 @@ transactionsRouter.route('/deleteTransaction/:accountID/:userID').delete(async (
 
       await sendUpdatedTableWith200Response(db, res, accountID, {warning,changed:{deletedTransactions:[transaction.transaction_id]}});
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.log(error);
       // The frontend reads the outcome from the body of an HTTP 200 envelope; the body carries the error's real status.
       const status = error.statusCode || (error.code === 'P0409' ? 409 : 500);
@@ -171,6 +179,7 @@ transactionsRouter.route('/getTransactions/:accountID/:userID').get(async (req, 
          status: 200
       });
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.log(error);
       const isPaginationError = error.message && error.message.includes('Invalid pagination');
       const statusCode = isPaginationError ? 400 : 500;
@@ -196,6 +205,7 @@ transactionsRouter.route('/exportTransactions/:accountID/:userID').get(async (re
       res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
       res.status(200).send(csv);
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.log(error);
       res.status(500).send({
          message: error.message || 'An error occurred while exporting the transactions.',
@@ -231,6 +241,7 @@ transactionsRouter.route('/getSingleTransaction/:customerID/:transactionID/:acco
          status: 200
       });
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.log(error);
       res.send({
          message: 'Failure to retrieve single transaction.',
@@ -257,6 +268,7 @@ transactionsRouter.route('/fetchEmployeeTransactions/:startDate/:endDate/:accoun
 
       return await sendUpdatedTableWith200Response(db, res, accountID, { userTime }, false);
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.send({
          message: err.message || 'An error occurred while fetching user time.',

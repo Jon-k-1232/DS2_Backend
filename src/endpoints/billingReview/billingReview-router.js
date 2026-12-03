@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const { clientSafeMessage, serverErrorResponse } = require('../../utils/clientError');
 const { enforceAccountId } = require('../auth/account-scope');
@@ -156,6 +157,7 @@ billingReviewRouter.route('/:entryID/:accountID/:userID').put(
          const { billableBlockedBy, ...transaction } = created;
          res.status(200).json({ message: 'ok', transaction, billableBlockedBy });
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          const status = err.statusCode || SERVICE_ERROR_STATUS[err.code] || 500;
          if (status >= 500) _logUnexpected('applyHeldEntry', err);
          res.status(status).json({ ..._errorBody(err, status, 'The held entry could not be applied.'), field: err.field });
@@ -253,6 +255,7 @@ billingReviewRouter.route('/reprocess-count/:accountID/:userID').get(
          const ids = await billingReviewService.listEntriesForReprocess(db, accountId, { mode, limit: 2000 });
          res.status(200).json({ message: 'ok', mode, count: ids.length, eligible: _isAutoIngestAllowed(accountId) });
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          const status = err.statusCode || SERVICE_ERROR_STATUS[err.code] || 500;
          if (status >= 500) _logUnexpected('reprocess-count', err);
          res.status(status).json(_errorBody(err, status, 'Could not count entries to reprocess.'));
@@ -291,6 +294,7 @@ billingReviewRouter.route('/reprocess/:accountID/:userID').post(
          try {
             entryIds = await billingReviewService.listEntriesForReprocess(db, accountId, { mode, limit: batchSize });
          } catch (err) {
+            if (sendDatabaseError(err, req, res)) return;
             if (err.code === 'BAD_MODE') return res.status(400).json({ message: err.message, code: 'bad_mode' });
             _logUnexpected('reprocess', err);
             return res.status(500).json({ message: clientSafeMessage(err, 'Could not queue the reprocess job.') });
@@ -316,6 +320,7 @@ billingReviewRouter.post('/create-job-and-post/:timesheetEntryID/:accountID/:use
          Number(req.params.timesheetEntryID), req.body?.jobTypeId, Number(req.user.user_id), req.get('Idempotency-Key'));
       res.status(200).json({ status: 200, message: 'ok', ...result });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       const status = err.statusCode || SERVICE_ERROR_STATUS[err.code] || 500;
       if (status >= 500) _logUnexpected('createJobAndPost', err);
       res.status(status).json({ status, message: _errorBody(err, status, 'Unable to create job and post.').message });
@@ -348,6 +353,7 @@ billingReviewRouter.route('/reprocess-with-overrides/:entryID/:accountID/:userID
          const result = await billingReviewService.reprocessHeldEntryWithOverrides(db, accountId, entryId, overrides, userId);
          res.status(200).json({ message: 'ok', ...result });
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          const status = err.statusCode || SERVICE_ERROR_STATUS[err.code] || 500;
          if (status >= 500) _logUnexpected('reprocessWithOverrides', err);
          res.status(status).json({
@@ -380,6 +386,7 @@ billingReviewRouter.route('/transaction/:transactionID/:accountID/:userID').put(
          });
          res.status(200).json({ message: 'ok', ...result });
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          const status = err.statusCode || _statusCodeForCascadeError(err.code);
          if (status >= 500) _logUnexpected('cascade transaction edit', err);
          res.status(status).json({
@@ -403,6 +410,7 @@ billingReviewRouter.post('/bulk/:accountID/:userID', jsonParser, asyncHandler(as
       res.json(await require('./bulk-review')(req.app.get('db'), accountId, req.user.user_id,
          req.billingEntity?.billing_entity_id ?? null, req.get('Idempotency-Key'), req.body || {}));
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       const status = err.statusCode || 500;
       res.status(status).json(_errorBody(err, status, 'Could not complete bulk review.'));
    }

@@ -1,9 +1,9 @@
 'use strict';
 const express=require('express');const router=express.Router();
 const { requireAdmin,requireManagerOrAdmin }=require('../auth/jwt-auth');
-const { route,id }=require('../../utils/ledgerAction');const svc=require('./entities-service');const context=require('./entity-context');
+const { route, id }=require('../../utils/ledgerAction');const svc=require('./entities-service');const context=require('./entity-context');
+const action = fn => route(fn, { '23505': 'That business name, prefix, alias or request is already in use.' });
 const args=req=>({accountId:Number(req.user.account_id),actorId:Number(req.user.user_id),entityId:req.params.entityID,aliasId:req.params.aliasID,reviewId:req.params.entryID,body:req.body || {}});
-const action=fn=>route(async req=>{try{return await fn(req);}catch(e){if(e.code==='23505'){e.statusCode=409;e.message='That business name, prefix, alias or request is already in use.';}if(/^P04\d\d$/.test(e.code || ''))e.statusCode=Number(e.code.slice(2));throw e;}});
 router.get('/',requireManagerOrAdmin,action(async req=>({entities:await context.entities(req.app.get('db'),req.user.account_id)})));
 router.post('/',requireAdmin,action(req=>svc.create(req.app.get('db'),args(req))));
 router.get('/balances',requireManagerOrAdmin,action(req=>require('./balances').list(req.app.get('db'),req.user.account_id,req.query.customerId)));

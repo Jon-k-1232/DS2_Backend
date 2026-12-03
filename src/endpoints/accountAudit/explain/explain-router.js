@@ -1,4 +1,5 @@
 'use strict';
+const { sendDatabaseError } = require('../../../serverResponses/errors');
 // Explain this account (Manager and up, read-only) and the domino guard's flag endpoints.
 // Mounted by account-audit-router BEFORE its super-admin gate: these routes carry their own roles.
 const express = require('express');
@@ -17,6 +18,7 @@ const handle = (action, fn) => async (req, res) => {
    try {
       return res.status(200).send({ status: 200, ...await fn(req.app.get('db'), Number(req.params.accountID), req) });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       const status = err.statusCode || (err.code === 'P0409' ? 409 : 500);
       if (status === 500) console.error(`[accountAudit] ${action} failed:`, err);
       return res.status(status).send({ status, message: status === 500 ? `Unable to ${action}. Please retry.` : err.message });

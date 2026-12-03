@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const { requireCustomerJob } = require('../../utils/relatedAccount');
 const express = require('express');
@@ -46,6 +47,7 @@ quotesRouter.route('/createQuote').post(jsonParser, async (req, res) => {
          };
       });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.send({
          message: err.message || 'An error occurred while creating the quote.',
@@ -77,6 +79,7 @@ quotesRouter.route('/getActiveQuotes/:accountID/:quoteID').get(async (req, res) 
          status: 200
       });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.send({
          message: err.message || 'An error occurred while retrieving quotes.',
@@ -123,6 +126,7 @@ quotesRouter.route('/updateQuote').put(jsonParser, async (req, res) => {
          };
       });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.send({
          message: err.message || 'An error occurred while updating the quote.',
@@ -162,6 +166,7 @@ quotesRouter.route('/deleteQuote/:accountID/:quoteID').delete(async (req, res) =
          };
       });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.send({
          message: err.message || 'An error occurred while deleting the quote.',

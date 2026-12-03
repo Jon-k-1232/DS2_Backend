@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const { validateLedgerInput } = require('../../utils/ledgerInput');
 const express = require('express');
@@ -43,6 +44,7 @@ writeOffsRouter.route('/createWriteOffs/:accountID/:userID').post(requireAdmin, 
 
       await sendUpdatedTableWith200Response(db, res, accountID, message, {writeoffs:[writeOff]});
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.inputValidation ? 400 : 200).send({
          message: err.message || 'An error occurred while creating the writeOff.',
@@ -80,6 +82,7 @@ writeOffsRouter.route('/getSingleWriteOff/:writeOffID/:accountID/:userID').get(a
          status: 200
       });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.send({
          message: err.message || 'An error occurred while retrieving the writeOff.',
@@ -108,6 +111,7 @@ writeOffsRouter.route('/updateWriteOffs/:accountID/:userID').put(requireAdmin, j
 
       await sendUpdatedTableWith200Response(db, res, account_id, message, async()=>({writeoffs:await writeOffsService.getSingleWriteOff(db,stored.writeoff_id,account_id)}));
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.inputValidation ? 400 : 200).send({
          message: err.message || 'An error occurred while updating the writeOff.',
@@ -133,6 +137,7 @@ writeOffsRouter.route('/deleteWriteOffs/:accountID/:userID').delete(requireAdmin
 
       await sendUpdatedTableWith200Response(db, res, account_id, message, {deletedWriteoffs:[stored.writeoff_id]});
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.send({
          message: err.message || 'An error occurred while deleting the writeOff.',
@@ -177,6 +182,7 @@ writeOffsRouter.route('/getWriteOffs/:accountID/:userID').get(async (req, res) =
          status: 200
       });
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.error('Error fetching paginated write-offs:', error);
       const isPaginationError = error.message && error.message.includes('Invalid pagination');
       const statusCode = isPaginationError ? 400 : 500;

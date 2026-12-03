@@ -1,3 +1,4 @@
+const { clientSafeMessage } = require('../../utils/clientError');
 const { businessIncrement } = require('../billingRules/billingRules-service');
 const { computeTimeAmounts } = require('../../utils/timeAmounts');
 const pLimit = require('p-limit');
@@ -862,7 +863,7 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
                if (found) suggestion.suggested_general_work_description_id = found;
             }
          } catch (err) {
-            suggestionError = err.message;
+            suggestionError = clientSafeMessage(err, 'Unable to generate a suggestion.');
          }
       }
    }
@@ -983,7 +984,7 @@ const processEntries = async ({ db, accountId, userId, entryIds, overridesByEntr
                }
                results.push(
                   held
-                     ? { entryId: entry.timesheet_entry_id, decision: 'hold', reason: HOLD_REASONS.BEDROCK_ERROR, errorMessage: err.message }
+                     ? { entryId: entry.timesheet_entry_id, decision: 'hold', reason: HOLD_REASONS.BEDROCK_ERROR, errorMessage: clientSafeMessage(err, 'Unable to process this entry.') }
                      : _skipped(entry.timesheet_entry_id)
                );
             }

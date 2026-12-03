@@ -57,7 +57,8 @@ describe('H1 business route refusals and roles preserve the whole database',func
   ok(await request('patch',`/${e.billing_entity_id}`,{active:false,expectedVersion:1,reason:'No activity'}));
   await s.refused(()=>request('post','/transfers',{...transfer(),destinationEntityId:e.billing_entity_id},'admin',randomUUID()),409,409,/inactive/);
   await s.refused(()=>s.request.post('/transactions/createTransaction/1/1').set('Authorization','Bearer '+s.token()).send({entityId:e.billing_entity_id,transaction:{}}),409,409,/inactive/);
-  await s.refused(()=>request('post','',{name:'Duplicate prefix',legal_name:'Duplicate',invoice_prefix:'SEC',reason:'Conflict'}),409,409,/already in use/);
+  const duplicate=await s.refused(()=>request('post','',{name:'Duplicate prefix',legal_name:'Duplicate',invoice_prefix:'SEC',reason:'Conflict'}),409,409,/already in use/);
+  expect(duplicate.body).include({status:409,code:'23505',message:'That business name, prefix, alias or request is already in use.'});
   const primary=ok(await request('get',`/${a}`)).entity;
   await s.refused(()=>request('patch',`/${a}`,{is_default:false,expectedVersion:primary.version,reason:'Remove default'}),409,409,/default/);
  });

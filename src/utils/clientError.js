@@ -1,3 +1,4 @@
+const { databaseFailure, sendDatabaseError, invoiceLockMessage } = require('../serverResponses/errors');
 const { NODE_ENV } = require('../../config');
 
 // Database/driver/stack internals must never reach the client in production —
@@ -12,6 +13,10 @@ const SENSITIVE = /(\bselect\b|\binsert\b|\bupdate\b.*\bset\b|\bdelete\b|\bfrom\
 const clientSafeMessage = (err, fallback = 'An unexpected error occurred.') => {
    const msg = (err && err.message) || '';
    if (!msg) return fallback;
+   if (databaseFailure(err)) {
+      console.error(err);
+      return fallback;
+   }
    if (NODE_ENV === 'production' && SENSITIVE.test(msg)) return fallback;
    return msg;
 };
@@ -21,9 +26,13 @@ const serverErrorResponse = message => (err, req, res, next) => {
    if (res.headersSent) return next(err);
    if (err.code === 'P0409' || err.code === 'SENT_INVOICE_LOCKED') {
       // Knex may prefix the trigger's lock message with the failed query.
-      const lockMessage = err.message?.match(/locked: part of sent invoice [^\r\n]+$/)?.[0];
-      return next(Object.assign(new Error(lockMessage || 'This invoice has been sent and is locked.'), { code: err.code }));
+      const lockMessage = invoiceLockMessage(err);
+      if (lockMessage || err.code === 'SENT_INVOICE_LOCKED') {
+         console.error(err);
+         return next(Object.assign(new Error(lockMessage || 'This invoice has been sent and is locked.'), { code: err.code }));
+      }
    }
+   if (sendDatabaseError(err, req, res, { 500: message })) return;
    if ((err.statusCode || err.status) < 500) return next(err);
    console.error(err);
    return res.status(500).json({ status: 500, message });

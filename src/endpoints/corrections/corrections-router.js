@@ -1,4 +1,5 @@
 'use strict';
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const {Router}=require('express');
 const {requireAdmin}=require('../auth/jwt-auth'),{route}=require('../../utils/ledgerAction');
 const service=require('./corrections-service'),rebill=require('./void-rebill');
@@ -11,7 +12,9 @@ invoices.post('/:invoiceID/void-rebill',requireAdmin,route(req=>rebill.commit(re
 const credits=Router();
 credits.get('/:creditID/refundable',route(req=>service.refundable(req.app.get('db'),args(req))));
 credits.post('/:creditID/refunds',requireAdmin,route(req=>service.refund(req.app.get('db'),args(req))));
-const download=kind=>async(req,res)=>{try{const buffer=await service.artifact(req.app.get('db'),args(req),kind);res.type('pdf').set('Content-Disposition','attachment; filename="correction.pdf"').send(buffer);}catch(e){const status=e.statusCode || 500;res.status(status).send({status,message:status===500?'Unable to retrieve the archived document. Please retry.':e.message});}};
+const download=kind=>async(req,res)=>{try{const buffer=await service.artifact(req.app.get('db'),args(req),kind);res.type('pdf').set('Content-Disposition','attachment; filename="correction.pdf"').send(buffer);}catch(e){
+   if (sendDatabaseError(e, req, res)) return;
+   const status=e.statusCode || 500;res.status(status).send({status,message:status===500?'Unable to retrieve the archived document. Please retry.':e.message});}};
 const memos=Router();
 memos.get('/',route(req=>service.list(req.app.get('db'),args(req),'memos')));
 memos.get('/reversals/:recordID/pdf',download('reversals'));

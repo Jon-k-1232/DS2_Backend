@@ -63,7 +63,7 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, option
       };
    } catch (error) {
       console.log(`Error fetching initial query items: ${error.message}`);
-      throw new Error('Error fetching initial query items: ' + error.message);
+      throw error;
    }
 };
 

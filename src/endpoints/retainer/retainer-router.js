@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const { validateLedgerInput } = require('../../utils/ledgerInput');
 const express = require('express');
@@ -37,6 +38,7 @@ retainerRouter.route('/createRetainer/:accountID/:userID').post(jsonParser, asyn
       });
       await sendUpdatedTableWith200Response(db, res, accountID, 'Successfully created new retainer.', {retainers:[created]});
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.code === 'RETAINER_EVENT_LOCKED' ? 409 : err.inputValidation ? 400 : 200).send({
          message: err.message || 'An error occurred while creating the Retainer.',
@@ -65,6 +67,7 @@ retainerRouter.route('/updateRetainer/:accountID/:userID').put(jsonParser, async
       await updateRetainerCore(db, { accountId: Number(accountID), retainerFields: retainerTableFields });
       await sendUpdatedTableWith200Response(db, res, accountID, 'Successfully updated retainer.', async()=>({retainers:await retainerService.getSingleRetainer(db,accountID,retainerTableFields.retainer_id)}));
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.code === 'RETAINER_EVENT_LOCKED' ? 409 : err.inputValidation ? 400 : 200).send({
          message: err.message || 'An error occurred while updating the Retainer.',
@@ -85,6 +88,7 @@ retainerRouter.route('/deleteRetainer/:retainerID/:accountID/:userID').delete(js
       await deleteRetainerCore(db, { accountId: Number(accountID), retainerId: Number(retainerID) });
       await sendUpdatedTableWith200Response(db, res, accountID, 'Successfully deleted retainer.', {deletedRetainers:[Number(retainerID)]});
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.code === 'RETAINER_EVENT_LOCKED' ? 409 : 200).send({
          message: err.message || 'An error occurred while deleting the Retainer.',
@@ -123,6 +127,7 @@ retainerRouter.route('/getSingleRetainer/:retainerID/:accountID/:userID').get(as
          status: 200
       });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       res.send({
          message: 'Failure to retrieve single retainer.',
          status: 500
@@ -149,6 +154,7 @@ retainerRouter.route('/getActiveRetainers/:customerID/:accountID/:userID').get(a
          status: 200
       });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       res.send({
          message: 'Failure to retrieve active retainers.',
          status: 500
@@ -169,5 +175,7 @@ const sendUpdatedTableWith200Response = (db,res,accountID,message='Successfully 
 retainerRouter.get('/getRetainers/:accountID/:userID',async(req,res)=>{
  try{const options=require('../../utils/lookupParams').lookupParams(req.query);const {retainers,totalCount}=await retainerService.getRetainersPage(req.app.get('db'),req.params.accountID,options);
  res.send({status:200,accountRetainersList:{activeRetainerData:{activeRetainers:retainers,partial:true,pagination:require('../../utils/pagination').getPaginationMetadata(totalCount,options.page,options.limit)}}});
- }catch(e){const status=e.statusCode||500;res.status(status).send({status,message:status===500?'Unable to load retainers. Try again.':e.message});}
+ }catch(e){
+    if (sendDatabaseError(e, req, res)) return;
+    const status=e.statusCode||500;res.status(status).send({status,message:status===500?'Unable to load retainers. Try again.':e.message});}
 });

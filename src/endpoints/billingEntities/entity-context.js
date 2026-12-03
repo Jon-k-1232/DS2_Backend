@@ -1,4 +1,5 @@
 'use strict';
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const { storage } = require('../../utils/auditContext');
 const { ruleError } = require('../payments/ledger-helpers');
 const { id } = require('../../utils/ledgerAction');
@@ -35,7 +36,9 @@ async function middleware(req,res,next) {
       // The scope does not confer permission; existing route guards still apply.
       const names=Object.fromEntries((await entities(req.app.get('db'),req.user.account_id)).map(r=>[r.billing_entity_id,r.name]));
       run(e?.billing_entity_id ?? null,()=>{req.billingEntity=e;storage.getStore().billingEntityNames=names;next();});
-   } catch(e) {const status=e.statusCode || 500;res.status(status).json({status,message:status===500?'Unable to load billing entities. Please retry.':e.message});}
+   } catch(e) {
+      if (sendDatabaseError(e, req, res)) return;
+      const status=e.statusCode || 500;res.status(status).json({status,message:status===500?'Unable to load billing entities. Please retry.':e.message});}
 }
 async function entities(db,accountId) {return db('public.billing_entities').where({account_id:Number(accountId)}).orderBy([{column:'is_default',order:'desc'},{column:'name'}]);}
 module.exports={current,run,unscoped,requireEntity,middleware,entities,selected};

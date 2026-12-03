@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const { businessIncrement } = require('../billingRules/billingRules-service');
 const express = require('express');
 const { clientSafeMessage } = require('../../utils/clientError');
@@ -78,6 +79,7 @@ timesheetsRouter.route('/getTimesheetEntries/:accountID/:userID').get(
             message: 'Successfully retrieved timesheet entries.'
          });
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          console.error(`[${new Date().toISOString()}] Error retrieving timesheet entries for account ${accountID}: ${err.message}`);
          res.status(500).json({ message: clientSafeMessage(err, 'Error retrieving timesheet entries.') });
       }
@@ -178,6 +180,7 @@ timesheetsRouter.route('/getTimesheetEntriesByUserID/:queryUserID/:accountID/:us
             message: 'Successfully retrieved timesheet entries.'
          });
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          console.error(`[${new Date().toISOString()}] Error retrieving employee timesheet entries for account ${accountID}: ${err.message}`);
          res.status(500).json({ message: clientSafeMessage(err, 'Error retrieving timesheet entries.') });
       }
@@ -206,6 +209,7 @@ timesheetsRouter.route('/getAllTimesheetsForEmployeeByUserID/:queryUserID/:accou
             message: 'Successfully retrieved employee timesheets.'
          });
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          console.error(`[${new Date().toISOString()}] Error retrieving employee timesheet entries for account ${accountID}: ${err.message}`);
          res.status(500).json({ message: clientSafeMessage(err, 'Error retrieving timesheet entries.') });
       }
@@ -238,6 +242,7 @@ timesheetsRouter.route('/fetchTimesheetsByMonth/:queryUserID/:accountID/:userID'
             message: 'Successfully retrieved employee timesheets.'
          });
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          console.error(`[${new Date().toISOString()}] Error retrieving employee timesheet entries for account ${accountID}: ${err.message}`);
          res.status(500).json({ message: clientSafeMessage(err, 'Error retrieving timesheet entries.') });
       }
@@ -267,6 +272,7 @@ timesheetsRouter.route('/countsByEmployee/:accountID/:userID').get(
             message: 'Successfully retrieved timesheet counts by employee.'
          });
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          console.error(`[${new Date().toISOString()}] Error retrieving timesheet counts by employee for account ${accountID}: ${err.message}`);
          res.status(500).json({ message: clientSafeMessage(err, 'Error retrieving timesheet counts by employee.') });
       }
@@ -394,6 +400,7 @@ timesheetsRouter.route('/moveToTransactions/:accountID/:userID').post(
             message: 'Successfully moved timesheet entry to transactions.'
          });
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          if(err.statusCode)err.status=err.statusCode;
          if ([400, 403, 409].includes(err.status)) {
             return res.status(err.status).json({ status: err.status, message: err.message });
@@ -459,6 +466,7 @@ timesheetsRouter.route('/deleteTimesheetEntry/:timesheetEntryID/:accountID/:user
             message: 'Successfully deleted timesheet entry.'
          });
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          console.error(`[${new Date().toISOString()}] Error deleting timesheet entry: ${err.message}`);
          res.status(500).json({ message: clientSafeMessage(err, 'Error deleting timesheet entry.') });
       }

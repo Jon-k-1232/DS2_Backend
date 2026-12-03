@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const { requireAccountRow } = require('../../utils/relatedAccount');
 const express = require('express');
@@ -31,6 +32,7 @@ jobTypeRouter.route('/createJobType/:accountID/:userID').post(jsonParser, async 
       await jobTypeService.createJobType(db, jobTypeTableFields);
       await sendUpdatedTableWith200Response(db, res, accountID);
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.error(error.message);
       res.send({
          message: error.message || 'Error creating jobType.',
@@ -85,6 +87,7 @@ jobTypeRouter.route('/updateJobType/:accountID/:userID').put(jsonParser, async (
       }
       await sendUpdatedTableWith200Response(db, res, accountID);
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.error(error.message);
       res.send({
          message: error.message || 'Error updating jobType.',
@@ -109,6 +112,7 @@ jobTypeRouter.route('/deleteJobType/:jobTypeID/:accountID/:userID').delete(async
       }
       await sendUpdatedTableWith200Response(db, res, accountID);
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.error(error.message);
       res.send({
          message: error.message || 'Error deleting jobType.',

@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
@@ -672,6 +673,7 @@ timeTrackingRouter.post(
                });
             }
 
+            if (sendDatabaseError(dbError, req, res)) return;
             return res.status(500).json({
                message: 'An unexpected error occurred while saving the time tracker. Please try again later.',
                note: policyNote
@@ -807,6 +809,7 @@ timeTrackingRouter.post(
             });
          }
 
+         if (sendDatabaseError(error, req, res)) return;
          const message = status >= 500 ? 'An unexpected error occurred while uploading the time tracker.' : error.message;
 
          console.error(`[${new Date().toISOString()}] Upload failed for "${decodedOriginalName}" with status ${status}: ${error.message}`, error.stack);

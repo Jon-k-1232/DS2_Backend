@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const jsonParser = express.json();
 const { sanitizeFields } = require('../../utils/sanitizeFields');
@@ -325,6 +326,7 @@ accountRouter
             status: 200
          });
       } catch (error) {
+         if (sendDatabaseError(error, req, res)) return;
          console.error('Error fetching account information:', error);
          res.status(500).send({
             message: 'Error retrieving account information.',
@@ -382,6 +384,7 @@ accountRouter
             status: 200
          });
       } catch (error) {
+         if (sendDatabaseError(error, req, res)) return;
          console.error('Error fetching automation settings:', error);
          const status = error.status || 500;
          return res.status(status).json({
@@ -462,6 +465,7 @@ accountRouter
             status: 200
          });
       } catch (error) {
+         if (sendDatabaseError(error, req, res)) return;
          console.error('Error updating automation setting:', error);
          const status = error.status || 500;
          return res.status(status).json({

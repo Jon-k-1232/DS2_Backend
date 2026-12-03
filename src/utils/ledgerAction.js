@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../serverResponses/errors');
 const { ruleError } = require('../endpoints/payments/ledger-helpers');
 const id = value => {
    if (!['string', 'number'].includes(typeof value) || !/^[1-9]\d*$/.test(String(value)) || !Number.isSafeInteger(Number(value)) || Number(value) > 2147483647) throw ruleError('A positive record ID is required.', 400);
@@ -15,9 +16,10 @@ const record = value => {
 };
 // Transaction-local context for the account audit capture introduced next run.
 const actionContext = (trx, actor, why) => trx.raw("SELECT set_config('ds2.actor_id', ?, true), set_config('ds2.reason', ?, true)", [String(actor), why]);
-const route = fn => async (req, res) => {
+const route = (fn, messages) => async (req, res) => {
    try { res.send({ status: 200, ...await fn(req) }); }
    catch (error) {
+      if (sendDatabaseError(error, req, res, messages)) return;
       const status = ({ P0400: 400, P0403: 403, P0404: 404, P0409: 409 })[error.code] || error.statusCode || 500;
       res.status(status).send({ status, code: error.code, message: status === 500 ? 'The operation failed. No changes were saved. Please retry.' : error.message });
    }

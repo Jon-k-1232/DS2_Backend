@@ -195,22 +195,6 @@ if (scheduledAutomationsEnabled()) {
 }
 
 /* ///////////////////////////\\\\  ERROR HANDLER  ////\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\*/
-app.use((err, req, res, next) => {
-   const statusCode = err.code === 'P0409' ? 409 : (err.statusCode || err.status || 500);
-   if (err.code === 'P0409' || err.code === 'SENT_INVOICE_LOCKED') return res.status(409).send({ message: err.message, status: 409, code: 'SENT_INVOICE_LOCKED' });
-   const errorMessage = NODE_ENV === 'production' ? 'Server error' : err.message;
-
-   if (NODE_ENV === 'production') {
-      // Log compact info in prod to avoid leaking implementation details into shared logs
-      console.error(`[${new Date().toISOString()}] ${req.method} ${req.path} -> ${statusCode}: ${err.message || 'unknown'}`);
-   } else {
-      console.error(err.stack);
-   }
-
-   res.status(statusCode).json({
-      message: errorMessage,
-      ...(NODE_ENV !== 'production' && { error: err })
-   });
-});
+app.use(require('./serverResponses/errors').errorHandler);
 
 module.exports = app;

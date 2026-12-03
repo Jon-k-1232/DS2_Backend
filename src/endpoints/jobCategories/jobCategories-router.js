@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const express = require('express');
 const { enforceAccountId } = require('../auth/account-scope');
@@ -28,6 +29,7 @@ jobCategoriesRouter.route('/createJobCategory/:accountID/:userID').post(jsonPars
       await jobCategoriesService.createJobCategory(db, jobCategoriesTableFields);
       await sendUpdatedTableWith200Response(db, res, accountID);
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.send({
          message: err.message || 'An error occurred while updating the Job Category.',
@@ -56,6 +58,7 @@ jobCategoriesRouter.route('/updateJobCategory/:accountID/:userID').put(jsonParse
       }
       await sendUpdatedTableWith200Response(db, res, accountID);
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.send({
          message: err.message || 'An error occurred while updating the Job Category.',
@@ -80,6 +83,7 @@ jobCategoriesRouter.route('/deleteJobCategory/:jobCategoryID/:accountID/:userID'
       }
       await sendUpdatedTableWith200Response(db, res, accountID);
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.send({
          message: err.message || 'An error occurred while updating the Job Category.',

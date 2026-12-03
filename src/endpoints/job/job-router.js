@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const { requireAccountRow } = require('../../utils/relatedAccount');
 const audit = require('../../utils/auditContext');
@@ -74,25 +75,13 @@ const triggerStatuses = new Map([
    ['P0404', 404]
 ]);
 
-// Postgres data errors the user can correct. The raw database text is never sent.
-const dataErrorMessages = new Map([
-   ['22003', 'A number is too large for this field.'],
-   ['22001', 'A value is too long for this field.'],
-   ['22P02', 'A value is not valid for this field.'],
-   ['22007', 'A value is not valid for this field.'],
-   ['22008', 'A value is not valid for this field.'],
-   ['23514', 'A value is not allowed for this field.']
-]);
-
-const sendJobWriteError = (res, err) => {
-   const explicitStatus = err.statusCode || triggerStatuses.get(err.code)
+const sendJobWriteError = (req, res, err) => {
+   if (sendDatabaseError(err, req, res)) return;
+   const status = err.statusCode || triggerStatuses.get(err.code)
       || (err.message === 'Duplicate job' && 409)
-      || (err.code === 'JOB_BILLABILITY' && 400);
-   const dataErrorMessage = explicitStatus ? undefined : dataErrorMessages.get(err.code);
-   const status = explicitStatus || (dataErrorMessage ? 400 : 500);
+      || (err.code === 'JOB_BILLABILITY' && 400) || 500;
    if (status === 500) console.error('[job] Write failed:', err);
-   const message = dataErrorMessage
-      || (status >= 400 && status < 500 ? err.message : 'Unable to save job changes. Please try again.');
+   const message = status < 500 ? err.message : 'Unable to save job changes. Please try again.';
    return res.status(status).send({ status, message });
 };
 
@@ -131,7 +120,7 @@ jobRouter.route('/createJob/:accountID/:userID').post(jsonParser, async (req, re
       }));
       await sendUpdatedTableWith200Response(db, res, accountID, undefined, async()=>({ jobs: await jobService.getActiveCustomerJobs(db,accountID,createdJob.customer_id).where('customer_jobs.customer_job_id',createdJob.customer_job_id) }));
    } catch (err) {
-      return sendJobWriteError(res, err);
+      return sendJobWriteError(req, res, err);
    }
 });
 
@@ -191,7 +180,9 @@ const readJobs=async(req,res)=>{
       const {jobs,totalCount}=await jobService.getJobsPage(req.app.get('db'),req.params.accountID,{...options,customerId,latest:true});
       const pagination=getPaginationMetadata(totalCount,options.page,options.limit);
       res.send({status:200,...(customerId ? {activeCustomerJobData:{activeCustomerJobs:jobs,pagination}} : {accountJobsList:{activeJobData:{activeJobs:jobs,pagination,partial:true}}})});
-   }catch(e){const status=e.statusCode||500;res.status(status).send({status,message:status===500?'Unable to load jobs. Try again.':e.message});}
+   }catch(e){
+      if (sendDatabaseError(e, req, res)) return;
+      const status=e.statusCode||500;res.status(status).send({status,message:status===500?'Unable to load jobs. Try again.':e.message});}
 };
 jobRouter.get('/getJobs/:accountID/:userID',readJobs);
 jobRouter.get('/getActiveCustomerJobs/:accountID/:userID/:customerID',readJobs);
@@ -270,7 +261,7 @@ jobRouter.route('/updateJob/:accountID/:userID').put(jsonParser, async (req, res
             .map(job => ({ ...job, unbilledBillableLineCount }))
       }));
    } catch (error) {
-      return sendJobWriteError(res, error);
+      return sendJobWriteError(req, res, error);
    }
 });
 
@@ -308,7 +299,7 @@ jobRouter.route('/deleteJob/:jobID/:accountID/:userID').delete(jsonParser, async
       });
       await sendUpdatedTableWith200Response(db, res, accountID, undefined, {deletedJobs:[Number(jobID)]});
    } catch (error) {
-      return sendJobWriteError(res, error);
+      return sendJobWriteError(req, res, error);
    }
 });
 

@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const { lockCustomerLedger, ruleError } = require('../payments/ledger-helpers');
 const { requireAccountRow } = require('../../utils/relatedAccount');
@@ -37,7 +38,9 @@ customerRouter.get('/lookup/:accountID/:userID',requireManagerOrAdmin,async(req,
       const customers=await customerService.searchCustomers(req.app.get('db'),req.params.accountID,{...options,customerId});
       if(customerId && !customers.length)return res.status(404).send({status:404,message:'Client not found.'});
       res.send({status:200,customers});
-   }catch(e){const status=e.statusCode||500;res.status(status).send({status,message:status===500?'Unable to find clients. Try again.':e.message});}
+   }catch(e){
+      if (sendDatabaseError(e, req, res)) return;
+      const status=e.statusCode||500;res.status(status).send({status,message:status===500?'Unable to find clients. Try again.':e.message});}
 });
 
 // Create New Customer
@@ -106,6 +109,7 @@ customerRouter
          changed:{customers:await customerService.searchCustomers(db,trustedAccountId,{customerId:createdCustomer.customer_id}),recurringCustomers:await recurringCustomerService.getActiveRecurringCustomers(db,trustedAccountId).where('recurring_customers.customer_id',createdCustomer.customer_id)}
       }));
    } catch (err) {
+      if (sendDatabaseError(err, req, res, { 500: 'An error occurred while creating the client.' })) return;
       console.log(err);
       res.send({
          message: err.isLedgerRule ? err.message : 'An error occurred while creating the client.',
@@ -201,6 +205,7 @@ customerRouter
       status: 200
    });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       // Express 4 never forwards awaited rejections — without this, a single
       // failed query (e.g. a non-numeric customerID reaching knex) escapes as
       // an unhandled rejection and kills the process on Node 24.21.0.
@@ -230,6 +235,7 @@ customerRouter
       res.setHeader('Content-Disposition', `attachment; filename="statement_${safeName}_${new Date().toISOString().slice(0, 10)}.pdf"`);
       return res.status(200).send(pdfBuffer);
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(500).send({
          message: err.message || 'An error occurred while generating the statement.',
@@ -296,6 +302,7 @@ customerRouter
          warnings:customerTableFields.is_customer_active===false ? await customerService.getDeactivationWarnings(db,trustedAccountId,customerID) : []
       }));
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       // The frontend reads errors from an HTTP 200 envelope, so the HTTP status stays 200.
       // A refusal (not found, conflict, invalid) puts its own 4xx in the body status; only an unexpected failure is a 500.
@@ -346,6 +353,7 @@ customerRouter
             ...await require('../../utils/listPayload').firstPage(db,accountID,'customers'),changed:{deletedCustomers:[customerId]}
          }));
       } catch (err) {
+         if (sendDatabaseError(err, req, res)) return;
          console.log(err);
          res.send({
             message: err.message || 'An error occurred while deleting the Client.',
@@ -393,6 +401,7 @@ customerRouter
          status: 200
       });
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.error('Error fetching paginated customers:', error);
       const isPaginationError = error.message && error.message.includes('Invalid pagination');
       const statusCode = isPaginationError ? 400 : 500;

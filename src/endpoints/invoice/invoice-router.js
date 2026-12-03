@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const path = require('path');
 const { enforceAccountId } = require('../auth/account-scope');
@@ -156,6 +157,7 @@ invoiceRouter
             } } };
          });
       } catch (error) {
+         if (sendDatabaseError(error, req, res)) return;
          res.send({
             message: error.message || 'An error occurred while deleting the invoice.',
             status: 500
@@ -376,6 +378,7 @@ invoiceRouter.route('/createInvoice/preBillChecks/:accountID/:userID').get(async
          return res.status(404).send({ status: 404, message: 'Billing entity not found.' });
       }
    } catch (e) {
+      if (sendDatabaseError(e, req, res)) return;
       return res.status(500).send({ status: 500, message: 'Unable to load pre-bill checks.' });
    }
 
@@ -387,6 +390,7 @@ invoiceRouter.route('/createInvoice/preBillChecks/:accountID/:userID').get(async
    try {
       attached = await phaseTiming.timed('checksRoute.lateWork', () => attachLateWork(db, accountID, rows, billingDate));
    } catch (e) {
+      if (sendDatabaseError(e, req, res)) return;
       return res.status(500).send({ status: 500, message: 'Unable to load pre-bill checks.' });
    }
    const checksFor = await gridChecks.resolveChecks(
@@ -594,6 +598,7 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
             warnings: ['Billing committed, but the combined download or invoice-list refresh failed. Retrieve the saved individual files from Invoices; do not finalize again.']
          });
       }
+      if (sendDatabaseError(error, req, res)) return;
       const status = error.statusCode || (/changed while|another run|another billing run|Nothing was finalized/.test(error.message) ? 409 : 500);
       res.status(status).send({ message: error.message, status, ...(error.customerIds && { customerIds: error.customerIds }),
          ...(error.code === 'INTEGRITY_FLAG_OPEN' && { code: error.code, flagCodes: error.flagCodes }) });
@@ -655,6 +660,7 @@ invoiceRouter.route('/downloadFile/:accountID/:userID').get(async (req, res) => 
          try {
             archived = await entityContext.run(null, () => db.transaction(trx => archivedInvoices(trx, Number(accountID), s3Key)));
          } catch (error) {
+            if (sendDatabaseError(error, req, res)) return;
             return res.status(500).send({ status: 500, message: 'Unable to verify the invoice business. Please retry.' });
          }
          const individualArchive = s3Key.startsWith(`${accountRow.storage_slug}/invoicing/invoice_images/`);
@@ -683,6 +689,7 @@ invoiceRouter.route('/downloadFile/:accountID/:userID').get(async (req, res) => 
                })));
             });
          } catch (error) {
+            if (sendDatabaseError(error, req, res)) return;
             return res.status(500).send({status:500,message:'Unable to record the invoice reprint. Please retry.'});
          }
 
@@ -701,6 +708,7 @@ invoiceRouter.route('/downloadFile/:accountID/:userID').get(async (req, res) => 
 
       throw new Error('File does not exist.');
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       res.status(400).send({
          message: error.message
       });
@@ -838,6 +846,7 @@ invoiceRouter.route('/getInvoicesPaginated/:accountID/:userID').get(async (req, 
          status: 200
       });
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.error('Error fetching paginated invoices:', error);
       const isPaginationError = error.message && error.message.includes('Invalid pagination');
       const statusCode = isPaginationError ? 400 : 500;
@@ -858,7 +867,8 @@ const exceptionHandler = fn => async (req, res) => {
       const result = await fn(req.app.get('db'), args, req);
       return res.status(200).send({ ...result, status: 200 });
    } catch (err) {
-      const status = err.code === '23505' ? 409 : err.statusCode || (err.code === 'P0409' ? 409 : 500);
+      if (sendDatabaseError(err, req, res)) return;
+      const status = err.statusCode || (err.code === 'P0409' ? 409 : 500);
       return res.status(status).send({ status, message: status === 500 ? 'Invoice operation failed. No changes were committed; retry after checking the service.' : err.message, code: err.code });
    }
 };

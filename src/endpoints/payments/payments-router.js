@@ -1,3 +1,4 @@
+const { sendDatabaseError } = require('../../serverResponses/errors');
 const { validateLedgerInput } = require('../../utils/ledgerInput');
 const express = require('express');
 const jsonParser = express.json();
@@ -49,6 +50,7 @@ paymentsRouter.route('/createPayment/:accountID/:userID').post(jsonParser, async
       });
       return returnTablesWithSuccessResponse(db, res, paymentTableFields, message, {payments:payment?[payment]:[],invoices:snapshot?[snapshot]:[],retainers:[prepaymentRetainer,retainerDraw].filter(Boolean)});
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.code==='RECEIPT_APPLICATION_LOCKED'?409:err.inputValidation ? 400 : 200).send({
          message: err.message || 'An error occurred while creating the Payment.',
@@ -75,6 +77,7 @@ paymentsRouter.route('/reversePayment/:accountID/:userID').post(requireAdmin,jso
       });
       return returnTablesWithSuccessResponse(db, res, reversalFields, message, {payments:[reversal],retainers:cancelledPrepayment?[cancelledPrepayment]:[]});
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.status(err.code==='RECEIPT_APPLICATION_LOCKED'?409:200).send({
          message: err.message || 'An error occurred while reversing the payment.',
@@ -109,6 +112,7 @@ paymentsRouter.route('/getSinglePayment/:paymentID/:accountID/:userID').get(asyn
          status: 200
       });
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       res.send({
          message: clientSafeMessage(err, 'An error occurred while retrieving the payment.'),
@@ -135,6 +139,7 @@ paymentsRouter.route('/updatePayment/:accountID/:userID').put(jsonParser, async 
       const { message } = await updatePaymentCore(db, { accountId: paymentTableFields.account_id, paymentFields: paymentTableFields });
       return returnTablesWithSuccessResponse(db, res, paymentTableFields, message, async()=>({payments:await paymentsService.getSinglePayment(db,paymentTableFields.payment_id,paymentTableFields.account_id)}));
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       const conflict = err.code === 'RECEIPT_APPLICATION_LOCKED' || err.code === 'SPLIT_PAYMENT';
       const status = conflict ? 409 : err.inputValidation ? 400 : 200;
@@ -161,6 +166,7 @@ paymentsRouter.route('/deletePayment/:accountID/:userID').delete(jsonParser, asy
       const { message } = await deletePaymentCore(db, { accountId: paymentTableFields.account_id, paymentId: paymentTableFields.payment_id, allowReversal: isAdmin(req.user) });
       return returnTablesWithSuccessResponse(db, res, paymentTableFields, message, {deletedPayments:[paymentTableFields.payment_id]});
    } catch (err) {
+      if (sendDatabaseError(err, req, res)) return;
       console.log(err);
       const status = err.statusCode === 403 ? 403 : err.code === 'RECEIPT_APPLICATION_LOCKED' ? 409 : 200;
       res.status(status).send({
@@ -206,6 +212,7 @@ paymentsRouter.route('/getPayments/:accountID/:userID').get(async (req, res) => 
          status: 200
       });
    } catch (error) {
+      if (sendDatabaseError(error, req, res)) return;
       console.error('Error fetching paginated payments:', error);
       const isPaginationError = error.message && error.message.includes('Invalid pagination');
       const statusCode = isPaginationError ? 400 : 500;

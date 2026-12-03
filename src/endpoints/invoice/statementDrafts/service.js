@@ -1,4 +1,5 @@
 'use strict';
+const { databaseFailure } = require('../../../serverResponses/errors');
 const { randomUUID, createHash } = require('crypto');
 const { isDeepStrictEqual } = require('util');
 const dayjs = require('dayjs');
@@ -175,7 +176,9 @@ async function stageSend(db, d, actor, billingDate) {
 function refusal(d, err) {
    if (err.statusCode !== 409 && err.code !== 'P0409' &&
        !/changed while|another run|another billing run|Nothing was finalized/.test(err.message)) throw err;
-   return { draftId: d.draft_id, customerId: d.customer_id, status: 'refused', message: err.message, changed: err.changed || [] };
+   const failure = databaseFailure(err);
+   if (failure) console.error(err);
+   return { draftId: d.draft_id, customerId: d.customer_id, status: 'refused', message: failure?.message || err.message, changed: err.changed || [] };
 }
 
 async function sendOne(db, d, actor, billingDate, identity, inputHash) {

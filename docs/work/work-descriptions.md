@@ -49,7 +49,7 @@ All path IDs are required strings; the account guard validates `accountID`. Othe
 | Body field | Type, requirement, and mapping |
 |---|---|
 | `generalWorkDescription` | String; required on create by DB `NOT NULL`; max 255 characters. Empty text is not explicitly refused. On update an omitted string is not explicitly validated (`src/endpoints/workDescriptions/workDescriptionsObjects.js:8`, `migrations/schema-snapshot-2026-09-22.sql:378`). |
-| `estimatedTime` | Required integer-compatible number/string for a successful ordinary save; converted with `Number`. Stored as integer, no positive/min/max business validation. `null`/empty string convert to zero; omission converts to NaN and fails integer storage (`src/endpoints/workDescriptions/workDescriptionsObjects.js:11`, `migrations/schema-snapshot-2026-09-22.sql:379`). |
+| `estimatedTime` | Whole hours from 0 to 2147483647, supplied as a number or decimal string. `null` and blank strings save as zero. Omission, fractions, negative values and overflow return HTTP 400 before a write (`src/endpoints/workDescriptions/workDescriptions-router.js:13`, `migrations/schema-snapshot-2026-09-22.sql:379`). |
 | `isGeneralWorkDescriptionActive` | Optional boolean or string; null/undefined defaults to true; only `true` or `'true'` becomes true when supplied, all other supplied values become false. Applies to create and update (`src/endpoints/workDescriptions/workDescriptionsObjects.js:6`). |
 | `generalWorkDescriptionID` | Update identity, number-coerced; required to identify a row (`src/endpoints/workDescriptions/workDescriptionsObjects.js:17`). |
 | `createdByUserID` | Ignored on update; the original creator is preserved (`src/endpoints/workDescriptions/workDescriptionsObjects.js:23`, `migrations/schema-snapshot-2026-09-22.sql:1854`). |
@@ -70,7 +70,7 @@ The list, used by initial data and every successful mutation, selects all column
 
 ## 6. Calculations
 
-This CRUD path only converts `estimatedTime` with `Number`; it does not calculate a rate, line amount, or job total. The unit for this estimate is **not determined from the code** in the mapper/schema. Time pricing uses the chosen employee's `billing_rate`, not this estimate (`src/endpoints/workDescriptions/workDescriptionsObjects.js:11`, `../DS2_Frontend/src/Pages/Transactions/TransactionForms/AddTransaction/FormSubComponents/SharedTransactionsFunctions.js:35`).
+The CRUD routes validate estimated hours before saving. The estimate is independent of rates, line amounts and job totals. Time pricing uses the chosen employee's `billing_rate`, not this estimate (`src/endpoints/workDescriptions/workDescriptionsObjects.js:11`, `../DS2_Frontend/src/Pages/Transactions/TransactionForms/AddTransaction/FormSubComponents/SharedTransactionsFunctions.js:35`).
 
 ## 7. Create, edit, and delete
 
