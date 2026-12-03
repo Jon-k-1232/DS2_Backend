@@ -82,6 +82,8 @@ The [workspace route index](platform/workspace-navigation.md#navigation) lists a
 | [platform/audit-ledger.md](platform/audit-ledger.md) | Deterministic client Audit Record, append-only capture, verification and two immutable PDF types. | 7 |
 | [platform/workspace-navigation.md](platform/workspace-navigation.md) | H6 categories, browser routes, redirects, permissions and accessible page patterns. | 0 |
 | [platform/operations.md](platform/operations.md) | Health aliases, configuration, migrations, reminders and repair procedures. | 4 |
+| [platform/testing.md](platform/testing.md) | CI, the local release gate and the deploy gate. | — |
+| [platform/test-targets.md](platform/test-targets.md) | The two local test targets: gate (loopback Postgres and MinIO, release gate) and shared (the LAN test host via `.env.shared`), the start script and the browser suite's loopback port forwards. | — |
 | [platform/storage-and-downloads.md](platform/storage-and-downloads.md) | S3 namespaces, key authorization and the generic export downloader. | 1 |
 | [platform/time-tracking.md](platform/time-tracking.md) | Tracker upload/history, templates, ownership and notification staff. | 13 |
 | [platform/ai-monitoring-runbook.md](platform/ai-monitoring-runbook.md) | AI monitoring: the Admin summary and drill-down endpoints, CloudWatch metrics (EMF), dashboard and alarms (Terraform in `infra/ai-monitoring`, not applied), alarm response, rollback of model and judge settings, the weekly 20-row spot check, and operating notes. | — |

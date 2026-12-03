@@ -27,6 +27,8 @@ private.key
 
 # Allow .env.example to be committed
 !.env.example
+# Placeholder template for the shared test target (real values live in the ignored .env.shared)
+!.env.shared.example
 
 
 npm-debug.log*

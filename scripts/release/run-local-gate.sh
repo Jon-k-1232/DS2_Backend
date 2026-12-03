@@ -11,6 +11,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
+echo "target: gate (loopback 127.0.0.1:$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?DB_DEV_PORT=["'\'']?([0-9]+).*/\2/p' .env.local 2>/dev/null | tail -n1 | grep . || echo 5433))"
 
 die() { echo "release gate: $*" >&2; exit 2; }
 
