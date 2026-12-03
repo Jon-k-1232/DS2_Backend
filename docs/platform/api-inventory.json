@@ -1,0 +1,3859 @@
+[
+  {
+    "method": "GET",
+    "path": "/account-audit/audit/:auditID/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/account-audit-router.js",
+    "line": 361,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/account-audit/audit/:auditID/pdf/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/account-audit-router.js",
+    "line": 404,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/account-audit/customer/:customerID/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/account-audit-router.js",
+    "line": 450,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/account-audit/customers/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/account-audit-router.js",
+    "line": 64,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/account-audit/explain/:customerID/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/explain/explain-router.js",
+    "line": 33,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/account-audit/flags/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/explain/explain-router.js",
+    "line": 42,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/account-audit/flags/:flagId/acknowledge/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/explain/explain-router.js",
+    "line": 49,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/account-audit/job/:jobId/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/account-audit-router.js",
+    "line": 343,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/account-audit/run/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/account-audit-router.js",
+    "line": 300,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/account-audit/whoami/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/account-audit-router.js",
+    "line": 52,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/account/AccountInformation/:accountID/:userID",
+    "file": "src/endpoints/account/account-router.js",
+    "line": 297,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/account/automations/:accountID/:userID",
+    "file": "src/endpoints/account/account-router.js",
+    "line": 339,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/account/automations/:accountID/:userID",
+    "file": "src/endpoints/account/account-router.js",
+    "line": 393,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/account/createAccount",
+    "file": "src/endpoints/account/account-router.js",
+    "line": 119,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "validateAccountCreation",
+      "restoreDataTypesAccountOnCreate",
+      "restoreDataTypesAccountInformationOnCreate"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/account/updateAccount",
+    "file": "src/endpoints/account/account-router.js",
+    "line": 151,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesAccountOnUpdate",
+      "restoreDataTypesAccountInformationOnUpdate",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/accountAudit/audit/:auditID/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/account-audit-router.js",
+    "line": 361,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/accountAudit/audit/:auditID/pdf/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/account-audit-router.js",
+    "line": 404,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/accountAudit/customer/:customerID/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/account-audit-router.js",
+    "line": 450,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/accountAudit/customers/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/account-audit-router.js",
+    "line": 64,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/accountAudit/explain/:customerID/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/explain/explain-router.js",
+    "line": 33,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/accountAudit/flags/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/explain/explain-router.js",
+    "line": 42,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/accountAudit/flags/:flagId/acknowledge/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/explain/explain-router.js",
+    "line": 49,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/accountAudit/job/:jobId/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/account-audit-router.js",
+    "line": 343,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/accountAudit/run/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/account-audit-router.js",
+    "line": 300,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/accountAudit/whoami/:accountID/:userID",
+    "file": "src/endpoints/accountAudit/account-audit-router.js",
+    "line": 52,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/accountsReceivable/aging/:accountID/:userID",
+    "file": "src/endpoints/accountsReceivable/accounts-receivable-router.js",
+    "line": 78,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "getPaginationParams"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/accountsReceivable/aging/:accountID/:userID/export",
+    "file": "src/endpoints/accountsReceivable/accounts-receivable-router.js",
+    "line": 127,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "ALL",
+    "path": "/ai-integration/*",
+    "file": "src/endpoints/aiIntegration/aiIntegration-router.js",
+    "line": 16,
+    "auth": [
+      "requireAuth"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/ai-monitoring/rows/:accountID/:userID",
+    "file": "src/endpoints/aiIntegration/ai-monitoring-router.js",
+    "line": 24,
+    "auth": [
+      "requireAuth",
+      "requireAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/ai-monitoring/summary/:accountID/:userID",
+    "file": "src/endpoints/aiIntegration/ai-monitoring-router.js",
+    "line": 23,
+    "auth": [
+      "requireAuth",
+      "requireAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/analytics/billingPerformance/:accountID/:userID",
+    "file": "src/endpoints/analytics/analytics-router.js",
+    "line": 191,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/analytics/billingPerformance/:accountID/:userID/export",
+    "file": "src/endpoints/analytics/analytics-router.js",
+    "line": 191,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/analytics/clientRates/:accountID/:userID",
+    "file": "src/endpoints/analytics/analytics-router.js",
+    "line": 210,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/analytics/clientRates/:accountID/:userID/export",
+    "file": "src/endpoints/analytics/analytics-router.js",
+    "line": 223,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/analytics/exclusions/:accountID/:userID",
+    "file": "src/endpoints/analytics/analytics-router.js",
+    "line": 391,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/analytics/jobBudgets/:accountID/:userID",
+    "file": "src/endpoints/analytics/analytics-router.js",
+    "line": 305,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/analytics/rateAgreement/:accountID/:userID",
+    "file": "src/endpoints/analytics/analytics-router.js",
+    "line": 263,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/analytics/taxSeasonCapacity/:accountID/:userID",
+    "file": "src/endpoints/analytics/analytics-router.js",
+    "line": 378,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/analytics/timeAllocation/:accountID/:userID",
+    "file": "src/endpoints/analytics/analytics-router.js",
+    "line": 238,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/analytics/timeAllocation/:accountID/:userID/export",
+    "file": "src/endpoints/analytics/analytics-router.js",
+    "line": 250,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/analytics/wipAging/:accountID/:userID",
+    "file": "src/endpoints/analytics/analytics-router.js",
+    "line": 292,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/analytics/yearEndPacket/:accountID/:userID",
+    "file": "src/endpoints/analytics/analytics-router.js",
+    "line": 319,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/api/health",
+    "file": "src/endpoints/health/health-router.js",
+    "line": 22,
+    "auth": [],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/api/health/check",
+    "file": "src/endpoints/health/health-router.js",
+    "line": 9,
+    "auth": [],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/auditRecord/customer/:customerID/:accountID/:userID",
+    "file": "src/endpoints/auditRecord/audit-record-router.js",
+    "line": 34,
+    "auth": [
+      "requireAuth",
+      "requireAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/auditRecord/customer/:customerID/:accountID/:userID/records",
+    "file": "src/endpoints/auditRecord/audit-record-router.js",
+    "line": 43,
+    "auth": [
+      "requireAuth",
+      "requireAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/auditRecord/customer/:customerID/:accountID/:userID/records",
+    "file": "src/endpoints/auditRecord/audit-record-router.js",
+    "line": 51,
+    "auth": [
+      "requireAuth",
+      "requireAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/auditRecord/customer/:customerID/:accountID/:userID/records/:recordID/evidence",
+    "file": "src/endpoints/auditRecord/audit-record-router.js",
+    "line": 123,
+    "auth": [
+      "requireAuth",
+      "requireAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/auditRecord/customer/:customerID/:accountID/:userID/records/:recordID/pdf",
+    "file": "src/endpoints/auditRecord/audit-record-router.js",
+    "line": 131,
+    "auth": [
+      "requireAuth",
+      "requireAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/auditRecord/customer/:customerID/:accountID/:userID/records/:recordID/verify",
+    "file": "src/endpoints/auditRecord/audit-record-router.js",
+    "line": 115,
+    "auth": [
+      "requireAuth",
+      "requireAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/auditRecord/customer/:customerID/:accountID/:userID/verify",
+    "file": "src/endpoints/auditRecord/audit-record-router.js",
+    "line": 39,
+    "auth": [
+      "requireAuth",
+      "requireAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/auth/google",
+    "file": "src/endpoints/auth/auth-router.js",
+    "line": 10,
+    "auth": [],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/auth/logout",
+    "file": "src/endpoints/auth/auth-router.js",
+    "line": 80,
+    "auth": [],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/auth/renew",
+    "file": "src/endpoints/auth/auth-router.js",
+    "line": 67,
+    "auth": [
+      "requireAuth"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/billing-entities",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 7,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/billing-entities",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 8,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/billing-entities/:entityID",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 21,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "PATCH",
+    "path": "/billing-entities/:entityID",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 22,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/billing-entities/:entityID/aliases",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 23,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "DELETE",
+    "path": "/billing-entities/:entityID/aliases/:aliasID",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 24,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/billing-entities/:entityID/logo",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 25,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/billing-entities/:entityID/logo",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 26,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/billing-entities/balances",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 9,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/billing-entities/cutover",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 16,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/billing-entities/cutover",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 20,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/billing-entities/cutover/amendment",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 17,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/billing-entities/cutover/amendment",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 18,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/billing-entities/cutover/candidates",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 19,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/billing-entities/review",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 10,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/billing-entities/review/:entryID/resolve",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 11,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/billing-entities/transfers",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 12,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/billing-entities/transfers",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 13,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/billing-entities/work/:transactionID",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 14,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/billing-entities/work/:transactionID",
+    "file": "src/endpoints/billingEntities/entities-router.js",
+    "line": 15,
+    "auth": [
+      "requireAuth",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "PUT",
+    "path": "/billing-review/:entryID/:accountID/:userID",
+    "file": "src/endpoints/billingReview/billingReview-router.js",
+    "line": 141,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/billing-review/bulk/:accountID/:userID",
+    "file": "src/endpoints/billingReview/billingReview-router.js",
+    "line": 399,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/billing-review/create-job-and-post/:timesheetEntryID/:accountID/:userID",
+    "file": "src/endpoints/billingReview/billingReview-router.js",
+    "line": 309,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/billing-review/distinct-entities/:accountID/:userID",
+    "file": "src/endpoints/billingReview/billingReview-router.js",
+    "line": 70,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/billing-review/earliest-unbilled-month/:accountID/:userID",
+    "file": "src/endpoints/billingReview/billingReview-router.js",
+    "line": 83,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/billing-review/held-groups/:accountID/:userID",
+    "file": "src/endpoints/billingReview/billingReview-router.js",
+    "line": 395,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/billing-review/pending/:accountID/:userID",
+    "file": "src/endpoints/billingReview/billingReview-router.js",
+    "line": 93,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "validateQuery",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/billing-review/pre-invoice/:accountID/:userID",
+    "file": "src/endpoints/billingReview/billingReview-router.js",
+    "line": 218,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "validateQuery",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/billing-review/reprocess-count/:accountID/:userID",
+    "file": "src/endpoints/billingReview/billingReview-router.js",
+    "line": 247,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/billing-review/reprocess-with-overrides/:entryID/:accountID/:userID",
+    "file": "src/endpoints/billingReview/billingReview-router.js",
+    "line": 331,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/billing-review/reprocess/:accountID/:userID",
+    "file": "src/endpoints/billingReview/billingReview-router.js",
+    "line": 270,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/billing-review/transaction/:transactionID/:accountID/:userID",
+    "file": "src/endpoints/billingReview/billingReview-router.js",
+    "line": 363,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/billing-review/weekly/:accountID/:userID",
+    "file": "src/endpoints/billingReview/billingReview-router.js",
+    "line": 167,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "validateQuery",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/billing-rules/:accountID/:userID",
+    "file": "src/endpoints/billingRules/billingRules-router.js",
+    "line": 25,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "PUT",
+    "path": "/billing-rules/:accountID/:userID",
+    "file": "src/endpoints/billingRules/billingRules-router.js",
+    "line": 32,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "PUT",
+    "path": "/billing-rules/category/:accountID/:userID",
+    "file": "src/endpoints/billingRules/billingRules-router.js",
+    "line": 32,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "PUT",
+    "path": "/billing-rules/entity/:accountID/:userID",
+    "file": "src/endpoints/billingRules/billingRules-router.js",
+    "line": 32,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/billing-rules/recheck/:accountID/:userID",
+    "file": "src/endpoints/billingRules/billingRules-router.js",
+    "line": 30,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/credit-memos",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 16,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/credit-memos/:memoID/reversals",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 20,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/credit-memos/:recordID",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 18,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/credit-memos/:recordID/pdf",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 19,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/credit-memos/reversals/:recordID/pdf",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 17,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/credits",
+    "file": "src/endpoints/payments/credits-router.js",
+    "line": 8,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/credits/:creditID/refundable",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 12,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/credits/:creditID/refunds",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 13,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/credits/transfers",
+    "file": "src/endpoints/payments/credits-router.js",
+    "line": 16,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/credits/transfers",
+    "file": "src/endpoints/payments/credits-router.js",
+    "line": 23,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/customer/activeCustomers/:accountID/:userID",
+    "file": "src/endpoints/customer/customer-router.js",
+    "line": 363,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "getPaginationParams"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/customer/activeCustomers/customerByID/:accountID/:userID/:customerID",
+    "file": "src/endpoints/customer/customer-router.js",
+    "line": 121,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/customer/createCustomer/:accountID/:userID",
+    "file": "src/endpoints/customer/customer-router.js",
+    "line": 47,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "requireObjectBody",
+      "sanitizeFields",
+      "restoreDataTypesCustomersOnCreate",
+      "restoreDataTypesCustomersInformationOnCreate",
+      "restoreDataTypesRecurringCustomerTableOnCreate"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/customer/deleteCustomer/:customerID/:accountID/:userID",
+    "file": "src/endpoints/customer/customer-router.js",
+    "line": 314,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "assertUnlocked"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/customer/lookup/:accountID/:userID",
+    "file": "src/endpoints/customer/customer-router.js",
+    "line": 32,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/customer/statement/:accountID/:userID/:customerID",
+    "file": "src/endpoints/customer/customer-router.js",
+    "line": 219,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "PUT",
+    "path": "/customer/updateCustomer/:accountID/:userID",
+    "file": "src/endpoints/customer/customer-router.js",
+    "line": 245,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesCustomersOnUpdate",
+      "restoreDataTypesCustomersInformationOnUpdate",
+      "restoreDataTypesRecurringCustomerTableOnCreate",
+      "restoreDataTypesRecurringCustomerTableOnUpdate",
+      "requireAccountRow"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/duplicates/:accountID/:userID",
+    "file": "src/endpoints/duplicates/duplicates-router.js",
+    "line": 7,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/duplicates/:accountID/:userID",
+    "file": "src/endpoints/duplicates/duplicates-router.js",
+    "line": 8,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/duplicates/:duplicateID/resolve/:accountID/:userID",
+    "file": "src/endpoints/duplicates/duplicates-router.js",
+    "line": 10,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/duplicates/scan/:accountID/:userID",
+    "file": "src/endpoints/duplicates/duplicates-router.js",
+    "line": 9,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/healthz",
+    "file": "src/endpoints/health/health-router.js",
+    "line": 22,
+    "auth": [],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/healthz/check",
+    "file": "src/endpoints/health/health-router.js",
+    "line": 9,
+    "auth": [],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/initialData/initialBlob/:accountID/:userID",
+    "file": "src/endpoints/initialData/initialData-router.js",
+    "line": 21,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/invoice-voids/:recordID/pdf",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 25,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/invoices/:invoiceID/corrections",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 7,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/invoices/:invoiceID/credit-memos",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 8,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/invoices/:invoiceID/exceptions/:accountID/:userID",
+    "file": "src/endpoints/invoice/invoice-router.js",
+    "line": 866,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/invoices/:invoiceID/exceptions/:exceptionID/resolve/:accountID/:userID",
+    "file": "src/endpoints/invoice/invoice-router.js",
+    "line": 868,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/invoices/:invoiceID/exceptions/:exceptionID/reverse/:accountID/:userID",
+    "file": "src/endpoints/invoice/invoice-router.js",
+    "line": 867,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/invoices/:invoiceID/history/:accountID/:userID",
+    "file": "src/endpoints/invoice/invoice-router.js",
+    "line": 865,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/invoices/:invoiceID/void-rebill",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 10,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/invoices/:invoiceID/void-rebill/preview",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 9,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/invoices/createInvoice/:accountID/:userID",
+    "file": "src/endpoints/invoice/invoice-router.js",
+    "line": 402,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "validateSelection",
+      "sanitizeFields",
+      "assertNoOpenFlags"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/invoices/createInvoice/AccountsWithBalance/:accountID/:invoiceID",
+    "file": "src/endpoints/invoice/invoice-router.js",
+    "line": 167,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/invoices/createInvoice/preBillChecks/:accountID/:userID",
+    "file": "src/endpoints/invoice/invoice-router.js",
+    "line": 344,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/invoices/deleteInvoice/:accountID/:invoiceID",
+    "file": "src/endpoints/invoice/invoice-router.js",
+    "line": 73,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "assertUnlocked"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/invoices/downloadFile/:accountID/:userID",
+    "file": "src/endpoints/invoice/invoice-router.js",
+    "line": 617,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/invoices/drafts/:accountID/:userID",
+    "file": "src/endpoints/invoice/statementDrafts/router.js",
+    "line": 25,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/invoices/drafts/:accountID/:userID",
+    "file": "src/endpoints/invoice/statementDrafts/router.js",
+    "line": 26,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/invoices/drafts/:draftId/approve/:accountID/:userID",
+    "file": "src/endpoints/invoice/statementDrafts/router.js",
+    "line": 28,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/invoices/drafts/:draftId/discard/:accountID/:userID",
+    "file": "src/endpoints/invoice/statementDrafts/router.js",
+    "line": 29,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/invoices/drafts/:draftId/pdf/:accountID/:userID",
+    "file": "src/endpoints/invoice/statementDrafts/router.js",
+    "line": 27,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/invoices/drafts/send/:accountID/:userID",
+    "file": "src/endpoints/invoice/statementDrafts/router.js",
+    "line": 24,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/invoices/getInvoiceDetails/:invoiceID/:accountID/:userID",
+    "file": "src/endpoints/invoice/invoice-router.js",
+    "line": 711,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/invoices/getInvoices/:accountID/:invoiceID",
+    "file": "src/endpoints/invoice/invoice-router.js",
+    "line": 49,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/invoices/getInvoicesPaginated/:accountID/:userID",
+    "file": "src/endpoints/invoice/invoice-router.js",
+    "line": 808,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "getPaginationParams"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/jobCategories/createJobCategory/:accountID/:userID",
+    "file": "src/endpoints/jobCategories/jobCategories-router.js",
+    "line": 14,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesJobCategoriesOnCreate"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/jobCategories/deleteJobCategory/:jobCategoryID/:accountID/:userID",
+    "file": "src/endpoints/jobCategories/jobCategories-router.js",
+    "line": 68,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/jobCategories/getSingleJobCategory/:jobCategoryID/:accountID/:userID",
+    "file": "src/endpoints/jobCategories/jobCategories-router.js",
+    "line": 92,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/jobCategories/updateJobCategory/:accountID/:userID",
+    "file": "src/endpoints/jobCategories/jobCategories-router.js",
+    "line": 40,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesJobCategoriesOnUpdate"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/jobs/createJob/:accountID/:userID",
+    "file": "src/endpoints/job/job-router.js",
+    "line": 100,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesJobTableOnCreate",
+      "requireAccountRow"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/jobs/deleteJob/:jobID/:accountID/:userID",
+    "file": "src/endpoints/job/job-router.js",
+    "line": 278,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "assertJobCreditsUnlocked",
+      "assertUnlocked"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/jobs/getActiveCustomerJobs/:accountID/:userID/:customerID",
+    "file": "src/endpoints/job/job-router.js",
+    "line": 197,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/jobs/getJobs/:accountID/:userID",
+    "file": "src/endpoints/job/job-router.js",
+    "line": 196,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/jobs/getSingleJob/:customerJobID/:accountID/:userID",
+    "file": "src/endpoints/job/job-router.js",
+    "line": 139,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/jobs/updateJob/:accountID/:userID",
+    "file": "src/endpoints/job/job-router.js",
+    "line": 200,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesJobTableOnUpdate",
+      "requireAccountRow",
+      "assertJobCreditsUnlocked",
+      "assertUnlocked"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/jobTypes/createJobType/:accountID/:userID",
+    "file": "src/endpoints/jobType/jobType-router.js",
+    "line": 15,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesJobTypeTableOnCreate",
+      "requireAccountRow"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/jobTypes/deleteJobType/:jobTypeID/:accountID/:userID",
+    "file": "src/endpoints/jobType/jobType-router.js",
+    "line": 97,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/jobTypes/getSingleJobType/:jobTypeID/:accountID/:userID",
+    "file": "src/endpoints/jobType/jobType-router.js",
+    "line": 46,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/jobTypes/updateJobType/:accountID/:userID",
+    "file": "src/endpoints/jobType/jobType-router.js",
+    "line": 65,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesJobTypeTableOnUpdate",
+      "requireAccountRow"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/notifications/:accountID/:userID",
+    "file": "src/endpoints/notifications/notifications-router.js",
+    "line": 15,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged"
+    ],
+    "validation": [
+      "express.json",
+      "validateQuery",
+      "positiveInteger",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/notifications/:accountID/:userID/read-all",
+    "file": "src/endpoints/notifications/notifications-router.js",
+    "line": 53,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/notifications/:accountID/:userID/unread-count",
+    "file": "src/endpoints/notifications/notifications-router.js",
+    "line": 30,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/notifications/:notificationID/:accountID/:userID/read",
+    "file": "src/endpoints/notifications/notifications-router.js",
+    "line": 40,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/payments/createPayment/:accountID/:userID",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 33,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "validateLedgerInput",
+      "sanitizeFields"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/payments/deletePayment/:accountID/:userID",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 151,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesPaymentsTableOnUpdate"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/payments/getPayments/:accountID/:userID",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 176,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "getPaginationParams"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/payments/getSinglePayment/:paymentID/:accountID/:userID",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 89,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "positiveIntOrNull"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/payments/open-obligations",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 19,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/payments/receipts",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 20,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/payments/receipts",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 21,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/payments/receipts/:receiptID",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 22,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/payments/receipts/:receiptID/applications/:applicationID/correct",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 23,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/payments/receipts/:receiptID/cancellations",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 25,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/payments/receipts/:receiptID/exceptions",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 24,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/payments/receipts/:receiptID/resolve",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 27,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/payments/receipts/:receiptID/reversals",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 26,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/payments/reversePayment/:accountID/:userID",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 65,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "PUT",
+    "path": "/payments/updatePayment/:accountID/:userID",
+    "file": "src/endpoints/payments/payments-router.js",
+    "line": 123,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "validateLedgerInput",
+      "sanitizeFields",
+      "restoreDataTypesPaymentsTableOnUpdate"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/pending-payments/approve/:accountID/:userID",
+    "file": "src/endpoints/pendingPayments/pendingPayments-router.js",
+    "line": 153,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "validLedgerDate",
+      "sanitizeFields",
+      "validateCanApprove"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/pending-payments/approve/:paymentID/:accountID/:userID",
+    "file": "src/endpoints/pendingPayments/pendingPayments-router.js",
+    "line": 226,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/pending-payments/counts/:accountID/:userID",
+    "file": "src/endpoints/pendingPayments/pendingPayments-router.js",
+    "line": 79,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/pending-payments/file-preview/:accountID/:userID",
+    "file": "src/endpoints/pendingPayments/pendingPayments-router.js",
+    "line": 369,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/pending-payments/file/:accountID/:userID",
+    "file": "src/endpoints/pendingPayments/pendingPayments-router.js",
+    "line": 318,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/pending-payments/files/:accountID/:userID",
+    "file": "src/endpoints/pendingPayments/pendingPayments-router.js",
+    "line": 303,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/pending-payments/list/:accountID/:userID",
+    "file": "src/endpoints/pendingPayments/pendingPayments-router.js",
+    "line": 36,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "getPaginationParams"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/pending-payments/single/:paymentID/:accountID/:userID",
+    "file": "src/endpoints/pendingPayments/pendingPayments-router.js",
+    "line": 94,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "validatePendingPaymentExists"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "PUT",
+    "path": "/pending-payments/soft-delete/:paymentID/:accountID/:userID",
+    "file": "src/endpoints/pendingPayments/pendingPayments-router.js",
+    "line": 109,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "validatePendingPaymentExists",
+      "validateCanDelete"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/pending-payments/upload/:accountID/:userID",
+    "file": "src/endpoints/pendingPayments/pendingPayments-router.js",
+    "line": 235,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "express.raw",
+      "inline input checks"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/quotes/createQuote",
+    "file": "src/endpoints/quotes/quotes-router.js",
+    "line": 14,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesQuotesTableOnCreate"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/quotes/deleteQuote/:accountID/:quoteID",
+    "file": "src/endpoints/quotes/quotes-router.js",
+    "line": 135,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/quotes/getActiveQuotes/:accountID/:quoteID",
+    "file": "src/endpoints/quotes/quotes-router.js",
+    "line": 58,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/quotes/updateQuote",
+    "file": "src/endpoints/quotes/quotes-router.js",
+    "line": 89,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesQuotesTableOnUpdate"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/recurringCustomer/:planID/catch-up",
+    "file": "src/endpoints/recurringCustomer/recurring-billing-router.js",
+    "line": 13,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/recurringCustomer/createRecurringCustomer/:accountID/:userID",
+    "file": "src/endpoints/recurringCustomer/recurringCustomer-router.js",
+    "line": 26,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "requireObjectBody",
+      "sanitizeFields",
+      "restoreDataTypesRecurringCustomerTableOnCreate",
+      "requireAccountRow"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/recurringCustomer/deleteRecurringCustomer/:accountID/:recurringCustomerId",
+    "file": "src/endpoints/recurringCustomer/recurringCustomer-router.js",
+    "line": 141,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/recurringCustomer/due",
+    "file": "src/endpoints/recurringCustomer/recurring-billing-router.js",
+    "line": 11,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/recurringCustomer/getActiveRecurringCustomers/:accountID/:userID",
+    "file": "src/endpoints/recurringCustomer/recurringCustomer-router.js",
+    "line": 69,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PATCH",
+    "path": "/recurringCustomer/occurrences/:occurrenceID",
+    "file": "src/endpoints/recurringCustomer/recurring-billing-router.js",
+    "line": 14,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/recurringCustomer/occurrences/:occurrenceID/skip",
+    "file": "src/endpoints/recurringCustomer/recurring-billing-router.js",
+    "line": 15,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/recurringCustomer/plans",
+    "file": "src/endpoints/recurringCustomer/recurring-billing-router.js",
+    "line": 7,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/recurringCustomer/plans",
+    "file": "src/endpoints/recurringCustomer/recurring-billing-router.js",
+    "line": 8,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/recurringCustomer/plans/:planID",
+    "file": "src/endpoints/recurringCustomer/recurring-billing-router.js",
+    "line": 9,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PATCH",
+    "path": "/recurringCustomer/plans/:planID",
+    "file": "src/endpoints/recurringCustomer/recurring-billing-router.js",
+    "line": 10,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/recurringCustomer/prepare",
+    "file": "src/endpoints/recurringCustomer/recurring-billing-router.js",
+    "line": 12,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/recurringCustomer/updateRecurringCustomer",
+    "file": "src/endpoints/recurringCustomer/recurringCustomer-router.js",
+    "line": 92,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesRecurringCustomerTableOnUpdate",
+      "requireAccountRow"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/refunds",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 22,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/refunds/:recordID",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 23,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/refunds/:recordID/pdf",
+    "file": "src/endpoints/corrections/corrections-router.js",
+    "line": 24,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/retainers/:retainerID/events/:accountID/:userID",
+    "file": "src/endpoints/retainer/retainer-router.js",
+    "line": 161,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/retainers/:retainerID/events/:accountID/:userID",
+    "file": "src/endpoints/retainer/retainer-router.js",
+    "line": 162,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/retainers/createRetainer/:accountID/:userID",
+    "file": "src/endpoints/retainer/retainer-router.js",
+    "line": 15,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "validateLedgerInput",
+      "sanitizeFields",
+      "restoreDataTypesRetainersTableOnCreate"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/retainers/deleteRetainer/:retainerID/:accountID/:userID",
+    "file": "src/endpoints/retainer/retainer-router.js",
+    "line": 77,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/retainers/getActiveRetainers/:customerID/:accountID/:userID",
+    "file": "src/endpoints/retainer/retainer-router.js",
+    "line": 134,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/retainers/getRetainers/:accountID/:userID",
+    "file": "src/endpoints/retainer/retainer-router.js",
+    "line": 169,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/retainers/getSingleRetainer/:retainerID/:accountID/:userID",
+    "file": "src/endpoints/retainer/retainer-router.js",
+    "line": 97,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/retainers/updateRetainer/:accountID/:userID",
+    "file": "src/endpoints/retainer/retainer-router.js",
+    "line": 49,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "validateLedgerInput",
+      "sanitizeFields",
+      "restoreDataTypesRetainersTableOnUpdate"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/time-tracker-staff/:accountID/:userID",
+    "file": "src/endpoints/timeTrackerStaff/timeTrackerStaff-router.js",
+    "line": 30,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/time-tracker-staff/:accountID/:userID",
+    "file": "src/endpoints/timeTrackerStaff/timeTrackerStaff-router.js",
+    "line": 55,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/time-tracker-staff/:accountID/:userID/:staffID",
+    "file": "src/endpoints/timeTrackerStaff/timeTrackerStaff-router.js",
+    "line": 103,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/time-tracker-staff/:accountID/:userID/:staffID",
+    "file": "src/endpoints/timeTrackerStaff/timeTrackerStaff-router.js",
+    "line": 79,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/time-tracking/download/by-name/:accountID/:userID",
+    "file": "src/endpoints/timeTracking/timeTracking-router.js",
+    "line": 1024,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeSegment",
+      "inline input checks"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/time-tracking/history/:accountID/:userID",
+    "file": "src/endpoints/timeTracking/timeTracking-router.js",
+    "line": 861,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/time-tracking/history/download/:accountID/:userID",
+    "file": "src/endpoints/timeTracking/timeTracking-router.js",
+    "line": 934,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "DELETE",
+    "path": "/time-tracking/template/delete/:accountID/:userID",
+    "file": "src/endpoints/timeTracking/timeTracking-router.js",
+    "line": 1461,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged",
+      "requireSuperAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/time-tracking/template/latest/:accountID/:userID",
+    "file": "src/endpoints/timeTracking/timeTracking-router.js",
+    "line": 1241,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/time-tracking/template/list/:accountID/:userID",
+    "file": "src/endpoints/timeTracking/timeTracking-router.js",
+    "line": 1400,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged",
+      "ensureAdminAccess"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/time-tracking/template/upload/:accountID/:userID",
+    "file": "src/endpoints/timeTracking/timeTracking-router.js",
+    "line": 1339,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged",
+      "requireSuperAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "express.raw",
+      "inline input checks"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/time-tracking/upload/:accountID/:userID",
+    "file": "src/endpoints/timeTracking/timeTracking-router.js",
+    "line": 331,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged"
+    ],
+    "validation": [
+      "express.json",
+      "express.raw",
+      "validateUploadedTracker",
+      "sanitizeSegment",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/time-tracking/users/:accountID/:userID",
+    "file": "src/endpoints/timeTracking/timeTracking-router.js",
+    "line": 821,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/timesheets/ai/kickoff/:accountID/:userID",
+    "file": "src/endpoints/timesheets/timesheets-router.js",
+    "line": 89,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/timesheets/countsByEmployee/:accountID/:userID",
+    "file": "src/endpoints/timesheets/timesheets-router.js",
+    "line": 248,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAbove"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "DELETE",
+    "path": "/timesheets/deleteTimesheetEntry/:timesheetEntryID/:accountID/:userID",
+    "file": "src/endpoints/timesheets/timesheets-router.js",
+    "line": 407,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAbove"
+    ],
+    "validation": [
+      "express.json",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/timesheets/fetchTimesheetsByMonth/:queryUserID/:accountID/:userID",
+    "file": "src/endpoints/timesheets/timesheets-router.js",
+    "line": 215,
+    "auth": [
+      "requireAuth",
+      "enforceSelfOrPrivileged",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "parsePagination"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/timesheets/getAllTimesheetsForEmployeeByUserID/:queryUserID/:accountID/:userID",
+    "file": "src/endpoints/timesheets/timesheets-router.js",
+    "line": 188,
+    "auth": [
+      "requireAuth",
+      "enforceSelfOrPrivileged",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "parsePagination"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/timesheets/getTimesheetEntries/:accountID/:userID",
+    "file": "src/endpoints/timesheets/timesheets-router.js",
+    "line": 59,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAbove"
+    ],
+    "validation": [
+      "express.json",
+      "parsePagination"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/timesheets/getTimesheetEntriesByUserID/:queryUserID/:accountID/:userID",
+    "file": "src/endpoints/timesheets/timesheets-router.js",
+    "line": 150,
+    "auth": [
+      "requireAuth",
+      "enforceSelfOrPrivileged",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "parsePagination"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/timesheets/moveToTransactions/:accountID/:userID",
+    "file": "src/endpoints/timesheets/timesheets-router.js",
+    "line": 282,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "requireManagerOrAbove"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesTransactionsTableOnCreate",
+      "inline input checks"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/transactions/createTransaction/:accountID/:userID",
+    "file": "src/endpoints/transactions/transactions-router.js",
+    "line": 73,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/transactions/deleteTransaction/:accountID/:userID",
+    "file": "src/endpoints/transactions/transactions-router.js",
+    "line": 125,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/transactions/exportTransactions/:accountID/:userID",
+    "file": "src/endpoints/transactions/transactions-router.js",
+    "line": 184,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/transactions/fetchEmployeeTransactions/:startDate/:endDate/:accountID/:userID",
+    "file": "src/endpoints/transactions/transactions-router.js",
+    "line": 243,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/transactions/getSingleTransaction/:customerID/:transactionID/:accountID/:userID",
+    "file": "src/endpoints/transactions/transactions-router.js",
+    "line": 210,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/transactions/getTransactions/:accountID/:userID",
+    "file": "src/endpoints/transactions/transactions-router.js",
+    "line": 150,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "getPaginationParams"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "PUT",
+    "path": "/transactions/updateTransaction/:accountID/:userID",
+    "file": "src/endpoints/transactions/transactions-router.js",
+    "line": 104,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "POST",
+    "path": "/user/createUser/:accountID/:userID",
+    "file": "src/endpoints/user/user-router.js",
+    "line": 44,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged",
+      "requireSuperAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesUserOnCreate"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/user/deleteUser/:accountID/:userID",
+    "file": "src/endpoints/user/user-router.js",
+    "line": 130,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged",
+      "requireSuperAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "assertNotLastSuperAdmin"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/user/fetchSingleUser/:accountID/:userID",
+    "file": "src/endpoints/user/user-router.js",
+    "line": 186,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/user/updateUser/:accountID/:userID",
+    "file": "src/endpoints/user/user-router.js",
+    "line": 76,
+    "auth": [
+      "requireAuth",
+      "enforceAccountId",
+      "enforceSelfOrPrivileged",
+      "requireSuperAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesUserOnUpdate",
+      "assertNotLastSuperAdmin"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/workDescriptions/createWorkDescription/:accountID/:userID",
+    "file": "src/endpoints/workDescriptions/workDescriptions-router.js",
+    "line": 14,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesWorkDescriptionTableOnCreate"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/workDescriptions/deleteWorkDescription/:workDescriptionID/:accountID/:userID",
+    "file": "src/endpoints/workDescriptions/workDescriptions-router.js",
+    "line": 92,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/workDescriptions/getSingleWorkDescription/:workDescriptionID/:accountID/:userID",
+    "file": "src/endpoints/workDescriptions/workDescriptions-router.js",
+    "line": 36,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/workDescriptions/updateWorkDescription/:accountID/:userID",
+    "file": "src/endpoints/workDescriptions/workDescriptions-router.js",
+    "line": 64,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesWorkDescriptionTableOnUpdate"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "POST",
+    "path": "/writeOffs/createWriteOffs/:accountID/:userID",
+    "file": "src/endpoints/writeOffs/writeOffs-router.js",
+    "line": 21,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "validateLedgerInput",
+      "sanitizeFields",
+      "restoreDataTypesWriteOffsTableOnCreate"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "DELETE",
+    "path": "/writeOffs/deleteWriteOffs/:accountID/:userID",
+    "file": "src/endpoints/writeOffs/writeOffs-router.js",
+    "line": 120,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "sanitizeFields",
+      "restoreDataTypesWriteOffsTableOnUpdate"
+    ],
+    "delegates": false
+  },
+  {
+    "method": "GET",
+    "path": "/writeOffs/getSingleWriteOff/:writeOffID/:accountID/:userID",
+    "file": "src/endpoints/writeOffs/writeOffs-router.js",
+    "line": 55,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/writeOffs/getWriteOffs/:accountID/:userID",
+    "file": "src/endpoints/writeOffs/writeOffs-router.js",
+    "line": 147,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json",
+      "getPaginationParams"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "PUT",
+    "path": "/writeOffs/updateWriteOffs/:accountID/:userID",
+    "file": "src/endpoints/writeOffs/writeOffs-router.js",
+    "line": 94,
+    "auth": [
+      "requireAuth",
+      "requireManagerOrAdmin",
+      "enforceAccountId",
+      "requireAdmin"
+    ],
+    "validation": [
+      "express.json",
+      "validateLedgerInput",
+      "sanitizeFields",
+      "restoreDataTypesWriteOffsTableOnUpdate"
+    ],
+    "delegates": true
+  }
+]
