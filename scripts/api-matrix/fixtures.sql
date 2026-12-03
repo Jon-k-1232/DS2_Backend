@@ -25,8 +25,8 @@ SELECT id,9001,900105,billing_entity_id,'matrix_' || id FROM billing_entities
 CROSS JOIN generate_series(91001,91002) id WHERE account_id=9001 AND is_default;
 INSERT INTO customer_payments_processed (payment_id,account_id,customer_id,matched_customer_id,payment_amount,payment_date,
    form_of_payment,source_file,created_by_user_id)
-SELECT id,9001,900101,900101,5,CURRENT_DATE,'Cash',CASE WHEN id=91001 THEN 'approve.pdf' ELSE 'matrix.pdf' END,90098
-FROM generate_series(91001,91003) id;
+SELECT id,9001,900101,900101,5,CURRENT_DATE,'Cash',source_file,90098
+FROM (VALUES (91001,'approve.pdf'),(91002,'soft-delete.pdf'),(91003,'matrix.pdf')) AS payments(id,source_file);
 INSERT INTO timesheet_entries (timesheet_entry_id,account_id,user_id,matched_user_id,employee_name,timesheet_name,time_tracker_start_date,
    time_tracker_end_date,date,entity,billing_entity_id,category,company_name,duration,notes,hold_reason,suggested_customer_id)
 SELECT id,9001,90011,90011,'Eliza Smith','matrix.xlsx',CURRENT_DATE,CURRENT_DATE,CURRENT_DATE,'TEST FIXTURE ACCOUNT',

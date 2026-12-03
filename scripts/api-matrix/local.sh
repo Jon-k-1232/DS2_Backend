@@ -66,11 +66,11 @@ trap 'exit 143' TERM
 mkdir "$scratch/home"
 export PGHOST="$scratch" PGPORT=5432 PGUSER=ds2 PGDATABASE=ds2_matrix
 pg() { env -i PATH="$PATH" HOME="$scratch/home" PGHOST="$PGHOST" PGPORT="$PGPORT" PGUSER=ds2 PGDATABASE=ds2_matrix "$@"; }
-pg initdb -D "$scratch/pg" -A trust -U ds2 >/dev/null
+pg initdb -D "$scratch/pg" -A trust -U ds2 -E UTF8 --no-locale >/dev/null
 pg pg_ctl -D "$scratch/pg" -l "$scratch/pg.log" -o "-k $scratch -c listen_addresses='' -p 5432" -w start >/dev/null
 pg_started=1
 pg createdb ds2_matrix
-pg psql -Xq -v ON_ERROR_STOP=1 -f - >/dev/null
+sed '/SET (pg_attver=/d' | pg psql -Xq -v ON_ERROR_STOP=1 -f - >/dev/null
 [[ $(pg psql -XAtc 'select count(*) from accounts') == 0 ]] || { echo 'Supply schema only.' >&2; exit 2; }
 for seed in seed foreign-account-seed; do pg psql -Xq -v ON_ERROR_STOP=1 -f "$root/test/fixtures/$seed.sql" >/dev/null; done
 pg psql -Xq -v ON_ERROR_STOP=1 -f "$root/scripts/api-matrix/fixtures.sql" >/dev/null
