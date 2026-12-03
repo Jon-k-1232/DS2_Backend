@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const rows = require('../../docs/platform/api-inventory.json');
 const { requestFor, initialFixtures, protectedByRole, missingId } = require('../../scripts/api-matrix/cases');
-const { target, invalidCases, resourcePath, diagnose, hasDiagnosticLeak, excerpt,
+const { capture, target, invalidCases, resourcePath, diagnose, hasDiagnosticLeak, excerpt,
    missingFixtures, moneyScenario, moneyCheck } = require('../../scripts/api-matrix/run');
 
 const route = (method, path) => {
@@ -109,6 +109,62 @@ describe('API matrix runner (offline)', function () {
       const redacted = excerpt('Customer Pat Example (pat@example.test) missing. '.repeat(40));
       assert.ok(redacted.includes('customer') && redacted.length <= 200);
       assert.doesNotMatch(redacted, /pat|example|@/i);
+   });
+
+   it('mutates the fields each billing action accepts', () => {
+      const spec = (method, path) => requestFor(route(method, path), { ...fixtures, writeOffID: 8, destinationID: 43 });
+      const del = spec('DELETE', '/writeOffs/deleteWriteOffs/:accountID/:userID');
+      assert.deepEqual(del.body.writeOff, { writeoffID: 8 });
+      const write = route('POST', '/writeOffs/createWriteOffs/:accountID/:userID');
+      const edits = variants(write, requestFor(write, fixtures));
+      assert.ok(edits.has('oversize text in writeOff.writeoffReason'));
+      assert.ok(!edits.has('oversize text in writeOff.reason'));
+      const transfer = route('POST', '/billing-entities/transfers');
+      const ends = variants(transfer, spec(transfer.method, transfer.path));
+      for (const key of ['sourceEntityId', 'destinationEntityId']) {
+         assert.equal(ends.get('other-account ID in ' + key).body[key], fixtures.foreignEntityID);
+         assert.ok(ends.has('fractional integer in ' + key));
+      }
+      assert.ok(!ends.has('wrong type in entityId'));
+      assert.ok(spec('POST', '/duplicates/scan/:accountID/:userID').body.reason);
+      const prepare = route('POST', '/recurringCustomer/prepare');
+      const crossBusiness = [...invalidCases(prepare, requestFor(prepare, fixtures), fixtures)].find(([label]) => label === 'prepare across businesses');
+      assert.equal(crossBusiness[2], '2xx');
+      assert.equal(crossBusiness[1].body.entityId, undefined);
+      for (const suffix of ['resolve', 'exceptions']) {
+         assert.ok(!('date' in spec('POST', '/payments/receipts/:receiptID/' + suffix).body));
+      }
+      assert.ok(!('amount' in spec('POST', '/credit-memos/:memoID/reversals').body));
+      const prefix = '/invoices/:invoiceID/exceptions/:exceptionID/';
+      assert.equal(spec('POST', prefix + 'reverse/:accountID/:userID').body, undefined);
+      assert.deepEqual(spec('POST', prefix + 'resolve/:accountID/:userID').body, { action: 'roll_forward' });
+   });
+
+   it('checks signed retainer input against the negative stored balance', () => {
+      const r = route('PUT', '/retainers/updateRetainer/:accountID/:userID');
+      const spec = requestFor(r, { ...fixtures, retainerID: 7 });
+      const signed = variants(r, spec).get('signed retainer deposit');
+      assert.equal(signed.body.retainer.unitCost, -50);
+      assert.ok(!variants(r, spec).has('negative money in retainer.unitCost'));
+      const result = n => ({ changed: { retainers: [{ starting_amount: n, current_amount: n }] } });
+      assert.equal(moneyCheck(r, signed, result(-50)), undefined);
+      assert.ok(moneyCheck(r, signed, result(50)));
+   });
+
+   it('uses the amendment guard, edited occurrence version, and a distinct work destination', () => {
+      const f = { ...fixtures, reclassTransactionID: 7, destinationID: 43, occurrenceVersion: 1 };
+      const path = '/billing-entities/cutover/amendment';
+      for (const [writes, expected] of [[0, undefined], [2, 409]]) {
+         capture(route('GET', path), { manifestHash: 'hash', manifest: { guards: { financialWrites: writes } } }, f);
+         assert.equal(requestFor(route('POST', path), f).expected, expected);
+      }
+      const work = requestFor(route('POST', '/billing-entities/work/:transactionID'), f);
+      assert.equal(work.body.entityId, 43);
+      assert.equal(work.params.transactionID, 7);
+      capture(route('PATCH', '/recurringCustomer/occurrences/:occurrenceID'), { occurrence: { version: 2 } }, f);
+      const skip = requestFor(route('POST', '/recurringCustomer/occurrences/:occurrenceID/skip'), f);
+      assert.equal(skip.body.expectedVersion, 2);
+      assert.ok(!('amount' in skip.body));
    });
 
    it('checks signed amounts even when the API returns success', function () {

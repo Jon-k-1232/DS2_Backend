@@ -1,6 +1,7 @@
-const { sendDatabaseError } = require('../../serverResponses/errors');
+const { errorHandler, sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const { validateLedgerInput } = require('../../utils/ledgerInput');
+const { id } = require('../../utils/ledgerAction');
 const express = require('express');
 const {requireAdmin} = require('../auth/jwt-auth');
 const jsonParser = express.json();
@@ -19,12 +20,12 @@ const { getPaginationParams, getPaginationMetadata } = require('../../utils/pagi
 // current chain only (absorbed references are remapped and annotated), same
 // customer only, snapshot + parent mirror in ONE transaction under the
 // customer's ledger lock (writeOffs-logic.createWriteOffCore).
-writeOffsRouter.route('/createWriteOffs/:accountID/:userID').post(requireAdmin, jsonParser, async (req, res) => {
+writeOffsRouter.route('/createWriteOffs/:accountID/:userID').post(requireAdmin, jsonParser, async (req, res, next) => {
    const db = req.app.get('db');
    const accountID = Number(req.params.accountID);
 
    try {
-      validateLedgerInput(req.body.writeOff, 'writeoff');
+      validateLedgerInput(req.body?.writeOff, 'writeoff');
       const sanitizedNewWriteOffs = sanitizeFields(req.body.writeOff || {});
       validateLedgerInput(sanitizedNewWriteOffs, 'writeoff', { update: false });
 
@@ -44,30 +45,20 @@ writeOffsRouter.route('/createWriteOffs/:accountID/:userID').post(requireAdmin, 
 
       await sendUpdatedTableWith200Response(db, res, accountID, message, {writeoffs:[writeOff]});
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.status(err.inputValidation ? 400 : 200).send({
-         message: err.message || 'An error occurred while creating the writeOff.',
-         status: err.inputValidation ? 400 : 500
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 
 // Get a single WriteOff
-writeOffsRouter.route('/getSingleWriteOff/:writeOffID/:accountID/:userID').get(async (req, res) => {
+writeOffsRouter.route('/getSingleWriteOff/:writeOffID/:accountID/:userID').get(async (req, res, next) => {
    const db = req.app.get('db');
    const { writeOffID, accountID } = req.params;
 
    try {
-      // Validate before querying: a malformed id must not reach SQL (it leaked
-      // the driver's error text) and an unknown/other-tenant id is a clean 404.
-      const writeOffId = Number(writeOffID);
-      if (!Number.isInteger(writeOffId) || writeOffId <= 0) {
-         return res.send({ message: 'No matching write-off record found.', status: 404 });
-      }
+      const writeOffId = id(writeOffID);
       const activeWriteOffs = await writeOffsService.getSingleWriteOff(db, writeOffId, accountID);
       if (!activeWriteOffs.length) {
-         return res.send({ message: 'No matching write-off record found.', status: 404 });
+         return res.status(404).send({ message: 'No matching write-off record found.', status: 404 });
       }
 
       // Return Object
@@ -82,22 +73,17 @@ writeOffsRouter.route('/getSingleWriteOff/:writeOffID/:accountID/:userID').get(a
          status: 200
       });
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.send({
-         message: err.message || 'An error occurred while retrieving the writeOff.',
-         status: 500
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 
 // update a writeOff. Refused once billed (stored-row customer, newest parent
 // created_at); linkage is server-owned; amount edits re-price the latest
 // snapshot + parent mirror (writeOffs-logic.updateWriteOffCore).
-writeOffsRouter.route('/updateWriteOffs/:accountID/:userID').put(requireAdmin, jsonParser, async (req, res) => {
+writeOffsRouter.route('/updateWriteOffs/:accountID/:userID').put(requireAdmin, jsonParser, async (req, res, next) => {
    const db = req.app.get('db');
    try {
-      validateLedgerInput(req.body.writeOff, 'writeoff', { update: true });
+      validateLedgerInput(req.body?.writeOff, 'writeoff', { update: true });
       const sanitizedUpdatedWriteOffs = sanitizeFields(req.body.writeOff || {});
       validateLedgerInput(sanitizedUpdatedWriteOffs, 'writeoff', { update: true });
 
@@ -111,38 +97,23 @@ writeOffsRouter.route('/updateWriteOffs/:accountID/:userID').put(requireAdmin, j
 
       await sendUpdatedTableWith200Response(db, res, account_id, message, async()=>({writeoffs:await writeOffsService.getSingleWriteOff(db,stored.writeoff_id,account_id)}));
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.status(err.inputValidation ? 400 : 200).send({
-         message: err.message || 'An error occurred while updating the writeOff.',
-         status: err.inputValidation ? 400 : 500
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 
 // delete a writeOff — symmetric to deletePayment (writeOffs-logic.deleteWriteOffCore).
-writeOffsRouter.route('/deleteWriteOffs/:accountID/:userID').delete(requireAdmin, async (req, res) => {
+writeOffsRouter.route('/deleteWriteOffs/:accountID/:userID').delete(requireAdmin, async (req, res, next) => {
    const db = req.app.get('db');
 
    try {
-      const sanitizedUpdatedWriteOffs = sanitizeFields(req.body.writeOff || {});
-
-      // Create new object with sanitized fields
-      const writeOffTableFields = restoreDataTypesWriteOffsTableOnUpdate(sanitizedUpdatedWriteOffs);
-      writeOffTableFields.account_id = Number(req.params.accountID);
-      const { writeoff_id, account_id } = writeOffTableFields;
-
-      // Only the id is taken from the body; the linkage comes from the stored row.
+      const writeOff = req.body?.writeOff;
+      const writeoff_id = id(writeOff?.writeoffID ?? writeOff?.writeOffID);
+      const account_id = Number(req.params.accountID);
       const { message, stored } = await deleteWriteOffCore(db, { accountId: account_id, writeoffId: writeoff_id });
 
       await sendUpdatedTableWith200Response(db, res, account_id, message, {deletedWriteoffs:[stored.writeoff_id]});
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.send({
-         message: err.message || 'An error occurred while deleting the writeOff.',
-         status: 500
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 

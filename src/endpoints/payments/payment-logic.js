@@ -1,3 +1,4 @@
+const { requireAccountRow } = require('../../utils/relatedAccount');
 const dayjs = require('dayjs');
 const { billingDateToday } = require('../invoice/billingDate');
 const { committedResponse } = require('../../utils/committedResponse');
@@ -913,6 +914,9 @@ const updatePaymentCore = (db, { accountId, paymentFields }) =>
       const amountDelta = round2(newAmount - Math.abs(Number(paymentRecord.payment_amount)));
       const invoiceChanged = paymentFields.customer_invoice_id && Number(paymentFields.customer_invoice_id) !== Number(paymentRecord.customer_invoice_id);
       const customerChanged = Number.isInteger(paymentFields.customer_id) && paymentFields.customer_id > 0 && paymentFields.customer_id !== Number(paymentRecord.customer_id);
+      if (customerChanged) {
+         await requireAccountRow(trx, 'customers', 'customer_id', paymentFields.customer_id, accountId, 'Client', 404);
+      }
       const jobChanged = paymentFields.customer_job_id !== undefined && Number(paymentFields.customer_job_id) !== Number(paymentRecord.customer_job_id);
       const date = paymentFields.payment_date;
       const validDate = date && dayjs(date).isValid();
@@ -937,7 +941,7 @@ const updatePaymentCore = (db, { accountId, paymentFields }) =>
          throw ruleError('Moving a payment to a different invoice is not supported. Delete the payment and re-enter it against the correct invoice.');
       }
       if (customerChanged) {
-         throw ruleError('Moving a payment to a different client is not supported. Delete the payment and re-enter it for the correct client.');
+         throw ruleError('Moving a payment to a different client is not supported. Delete the payment and re-enter it for the correct client.', 409);
       }
       if (paymentFields.retainer_id && Number(paymentFields.retainer_id) !== Number(paymentRecord.retainer_id)) {
          throw ruleError('Changing the retainer that funded a payment is not supported. Delete the payment and re-enter it.');

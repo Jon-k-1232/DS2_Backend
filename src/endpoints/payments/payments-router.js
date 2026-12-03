@@ -1,4 +1,4 @@
-const { sendDatabaseError } = require('../../serverResponses/errors');
+const { errorHandler, sendDatabaseError } = require('../../serverResponses/errors');
 const { validateLedgerInput } = require('../../utils/ledgerInput');
 const express = require('express');
 const jsonParser = express.json();
@@ -11,9 +11,7 @@ const { restoreDataTypesPaymentsTableOnUpdate } = require('./paymentsObjects');
 const { createGrid } = require('../../utils/gridFunctions');
 const { getPaginationParams, getPaginationMetadata } = require('../../utils/pagination');
 const { buildCreatePaymentInput, createPaymentCore, updatePaymentCore, deletePaymentCore, returnTablesWithSuccessResponse, reversePayment } = require('./payment-logic');
-const { positiveIntOrNull } = require('./ledger-helpers');
-const { clientSafeMessage } = require('../../utils/clientError');
-const {route}=require('../../utils/ledgerAction');
+const { id, text, route } = require('../../utils/ledgerAction');
 const {isAdmin,requireAdmin}=require('../auth/jwt-auth');
 const receipts=require('./receipts-service');
 const receiptArgs=req=>({accountId:Number(req.user.account_id),actorId:Number(req.user.user_id),body:req.body || {},query:req.query,receiptId:req.params.receiptID,applicationId:req.params.applicationID,key:req.get('Idempotency-Key')});
@@ -31,10 +29,10 @@ paymentsRouter.post('/receipts/:receiptID/resolve',requireAdmin,route(req=>recei
 // payment row, parent mirror, prepayment retainer) run in ONE transaction
 // under the customer's ledger lock — see payment-logic.createPaymentCore, which
 // POST /pending-payments/approve reuses.
-paymentsRouter.route('/createPayment/:accountID/:userID').post(jsonParser, async (req, res) => {
+paymentsRouter.route('/createPayment/:accountID/:userID').post(jsonParser, async (req, res, next) => {
    const db = req.app.get('db');
    try {
-      validateLedgerInput(req.body.payment, 'payment', { update: false });
+      validateLedgerInput(req.body?.payment, 'payment', { update: false });
       const sanitizedNewPayment = sanitizeFields(req.body.payment || {});
       validateLedgerInput(sanitizedNewPayment, 'payment', { update: false });
       const input = buildCreatePaymentInput(sanitizedNewPayment, req.params.accountID, req.user?.user_id);
@@ -50,12 +48,7 @@ paymentsRouter.route('/createPayment/:accountID/:userID').post(jsonParser, async
       });
       return returnTablesWithSuccessResponse(db, res, paymentTableFields, message, {payments:payment?[payment]:[],invoices:snapshot?[snapshot]:[],retainers:[prepaymentRetainer,retainerDraw].filter(Boolean)});
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.status(err.code==='RECEIPT_APPLICATION_LOCKED'?409:err.inputValidation ? 400 : 200).send({
-         message: err.message || 'An error occurred while creating the Payment.',
-         status: err.code==='RECEIPT_APPLICATION_LOCKED'?409:err.inputValidation ? 400 : 500
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 
@@ -64,41 +57,35 @@ paymentsRouter.route('/createPayment/:accountID/:userID').post(jsonParser, async
 // restores the debt on the customer's CURRENT chain (snapshot + parent
 // mirror), with both rows cross-annotated. The audit engine understands
 // positive payment rows as reversals (sign-aware paid sums).
-paymentsRouter.route('/reversePayment/:accountID/:userID').post(requireAdmin,jsonParser, async (req, res) => {
+paymentsRouter.route('/reversePayment/:accountID/:userID').post(requireAdmin,jsonParser, async (req, res, next) => {
    const db = req.app.get('db');
    try {
-      const sanitized = sanitizeFields(req.body.payment || {});
+      const paymentId = id(req.body?.payment?.paymentID);
+      const reversalReason = text(req.body.payment.reason, 'A reversal reason', 2000);
       const { message, reversalFields, reversal, cancelledPrepayment } = await reversePayment(db, {
          accountId: Number(req.params.accountID),
          // Audit trail: the AUTHENTICATED user, never the caller-supplied URL :userID.
          userId: Number(req.user?.user_id),
-         paymentId: Number(sanitized.paymentID),
-         reason: (sanitized.reason || '').trim()
+         paymentId,
+         reason: sanitizeFields({ reason: reversalReason }).reason
       });
       return returnTablesWithSuccessResponse(db, res, reversalFields, message, {payments:[reversal],retainers:cancelledPrepayment?[cancelledPrepayment]:[]});
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.status(err.code==='RECEIPT_APPLICATION_LOCKED'?409:200).send({
-         message: err.message || 'An error occurred while reversing the payment.',
-         status: err.code==='RECEIPT_APPLICATION_LOCKED'?409:500
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 
-// Get single payment. A malformed id is answered exactly like a missing one —
-// it never reaches Postgres (whose driver error would echo the SQL back).
+// Get a single payment in the selected account.
 const PAYMENT_NOT_FOUND = { message: 'No matching payment record found.', status: 404 };
-paymentsRouter.route('/getSinglePayment/:paymentID/:accountID/:userID').get(async (req, res) => {
+paymentsRouter.route('/getSinglePayment/:paymentID/:accountID/:userID').get(async (req, res, next) => {
    const db = req.app.get('db');
    try {
       const { accountID } = req.params;
-      const paymentID = positiveIntOrNull(req.params.paymentID);
-      if (!paymentID) return res.send(PAYMENT_NOT_FOUND);
+      const paymentID = id(req.params.paymentID);
 
       const activePayments = await paymentsService.getSinglePayment(db, paymentID, accountID);
 
-      if (!activePayments.length) return res.send(PAYMENT_NOT_FOUND);
+      if (!activePayments.length) return res.status(404).send(PAYMENT_NOT_FOUND);
 
       // Return Object
       const activePaymentData = {
@@ -112,22 +99,17 @@ paymentsRouter.route('/getSinglePayment/:paymentID/:accountID/:userID').get(asyn
          status: 200
       });
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.send({
-         message: clientSafeMessage(err, 'An error occurred while retrieving the payment.'),
-         status: err.code==='RECEIPT_APPLICATION_LOCKED'?409:500
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 
 // Update a payment. Linkage (customer, invoice snapshot, retainer) comes from
 // the STORED row; amount edits re-price the latest snapshot, the parent mirror
 // and a retainer draw together (payment-logic.updatePaymentCore).
-paymentsRouter.route('/updatePayment/:accountID/:userID').put(jsonParser, async (req, res) => {
+paymentsRouter.route('/updatePayment/:accountID/:userID').put(jsonParser, async (req, res, next) => {
    const db = req.app.get('db');
    try {
-      validateLedgerInput(req.body.payment, 'payment', { update: true });
+      validateLedgerInput(req.body?.payment, 'payment', { update: true });
       const sanitizedUpdatedPayment = sanitizeFields(req.body.payment || {});
       validateLedgerInput(sanitizedUpdatedPayment, 'payment', { update: true });
 
@@ -139,40 +121,22 @@ paymentsRouter.route('/updatePayment/:accountID/:userID').put(jsonParser, async 
       const { message } = await updatePaymentCore(db, { accountId: paymentTableFields.account_id, paymentFields: paymentTableFields });
       return returnTablesWithSuccessResponse(db, res, paymentTableFields, message, async()=>({payments:await paymentsService.getSinglePayment(db,paymentTableFields.payment_id,paymentTableFields.account_id)}));
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      const conflict = err.code === 'RECEIPT_APPLICATION_LOCKED' || err.code === 'SPLIT_PAYMENT';
-      const status = conflict ? 409 : err.inputValidation ? 400 : 200;
-      res.status(status).send({
-         message: err.message || 'An error occurred while updating the Payment.',
-         status: status === 200 ? 500 : status
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 
 // Delete a payment. Only the payment id is taken from the body; everything
 // else (customer, snapshot, retainer draw, prepayment, reversal link) comes from
 // the stored rows (payment-logic.deletePaymentCore).
-paymentsRouter.route('/deletePayment/:accountID/:userID').delete(jsonParser, async (req, res) => {
+paymentsRouter.route('/deletePayment/:accountID/:userID').delete(jsonParser, async (req, res, next) => {
    const db = req.app.get('db');
    try {
-      const sanitizedUpdatedPayment = sanitizeFields(req.body.payment || {});
-
-      // Create new object with sanitized fields
-      const paymentTableFields = restoreDataTypesPaymentsTableOnUpdate(sanitizedUpdatedPayment);
-      // Trust the account from the (guard-verified) URL, never the request body.
-      paymentTableFields.account_id = Number(req.params.accountID);
-
-      const { message } = await deletePaymentCore(db, { accountId: paymentTableFields.account_id, paymentId: paymentTableFields.payment_id, allowReversal: isAdmin(req.user) });
-      return returnTablesWithSuccessResponse(db, res, paymentTableFields, message, {deletedPayments:[paymentTableFields.payment_id]});
+      const accountId = Number(req.params.accountID);
+      const paymentId = id(req.body?.payment?.paymentID);
+      const { message } = await deletePaymentCore(db, { accountId, paymentId, allowReversal: isAdmin(req.user) });
+      return returnTablesWithSuccessResponse(db, res, { account_id: accountId }, message, {deletedPayments:[paymentId]});
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      const status = err.statusCode === 403 ? 403 : err.code === 'RECEIPT_APPLICATION_LOCKED' ? 409 : 200;
-      res.status(status).send({
-         message: err.message || 'An error occurred while deleting the Payment.',
-         status: status === 200 ? 500 : status
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 

@@ -276,6 +276,7 @@ describe('billingReview-service reprocessHeldEntryWithOverrides', () => {
       buildStubDb({
          timesheet_entries: [{ timesheet_entry_id: 21, account_id: ACCOUNT, is_processed: true, is_deleted: false, hold_reason: null, ai_attempted_at: new Date(), ...entry }],
          ai_category_training_examples: examples,
+         customers: [{ account_id: ACCOUNT, customer_id: 100 }, { account_id: ACCOUNT + 1, customer_id: 101 }],
          customer_transactions: transactions
       });
 
@@ -291,6 +292,16 @@ describe('billingReview-service reprocessHeldEntryWithOverrides', () => {
       expect(db._store.timesheet_entries[0].is_processed).to.equal(true);
       expect(processCalls).to.have.lengthOf(0);
    });
+
+   for (const [customer_id, statusCode] of [['bad', 400], [2.5, 400], [101, 404], [999, 404]]) {
+      it('refuses client override ' + customer_id + ' before resetting the entry', async () => {
+         const db = makeDb();
+         const err = await caught(billingReviewService.reprocessHeldEntryWithOverrides(db, ACCOUNT, 21, { customer_id }, 7));
+         expect(err.statusCode).to.equal(statusCode);
+         expect(db._store.timesheet_entries[0].is_processed).to.equal(true);
+         expect(processCalls).to.have.lengthOf(0);
+      });
+   }
 
    it('re-runs AI when the earlier transaction no longer exists', async () => {
       const db = makeDb({

@@ -89,7 +89,8 @@ describe('deleting a statement queues an integrity check after the commit', () =
       // The statement gained a line between the unlocked checks and the lock: the delete is refused inside the transaction.
       const db = world({ customer_transactions: [{ account_id: 9001, transaction_id: 1, customer_id: 7, customer_invoice_id: 5 }] });
       const res = await request(serve(db)).delete('/deleteInvoice/9001/5');
-      expect(res.body).to.include({ status: 500, message: 'Invoice gained linked activity while being deleted; refresh and try again.' });
+      expect(res.status).to.equal(409);
+      expect(res.body).to.include({ status: 409, message: 'Invoice gained linked activity while being deleted; refresh and try again.' });
       expect(db._store.customer_invoices).to.have.length(1);
       expect(queued).to.deep.equal([]);
    });

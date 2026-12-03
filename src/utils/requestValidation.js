@@ -1,6 +1,6 @@
 const { positiveIntOrNull } = require('../endpoints/payments/ledger-helpers');
 
-const positiveInteger = value => /^[0-9]+$/.test(value) &&
+const positiveInteger = value => ['number', 'string'].includes(typeof value) && /^[0-9]+$/.test(value) &&
    positiveIntOrNull(value) !== null && Number(value) <= 2147483647;
 const booleanFilter = value => value === 'true' || value === 'false';
 const textFilter = value => value.trim() !== '' && !value.includes('\0');

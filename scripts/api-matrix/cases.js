@@ -53,6 +53,7 @@ function requestFor(route, f) {
    if (p.includes('/billing-entities/review/')) params.entryID = f.entityReviewID;
    if (p.includes('/deleteJob/')) params.jobID = f.createdJobID;
    if (p.includes('/deleteJobCategory/')) params.jobCategoryID = f.createdCategoryID;
+   if (p.startsWith('/billing-entities/work/')) params.transactionID = f.reclassTransactionID;
    if (p.includes('/deleteInvoice/')) params.invoiceID = 91002;
    if (p.includes('/deleteRetainer/')) params.retainerID = f.unusedRetainerID;
    if (p.includes('/deleteJobType/')) params.jobTypeID = f.createdTypeID;
@@ -106,8 +107,9 @@ function requestFor(route, f) {
       ...(method === 'POST' ? { selectedInvoiceID: f.paymentInvoiceID } : { paymentID: f.paymentID }) } }, 'payment');
    if (/\/(create|update)Retainer\//.test(p)) return set({ entityId, retainer: { customerID: customer, unitCost: 50,
       typeOfHold: 'Retainer', formOfPayment: 'Cash', displayName: reason, ...idForUpdate('retainerID', f.retainerID) } }, 'retainer');
-   if (/\/(create|update|delete)WriteOffs\//.test(p)) return set({ entityId, writeOff: { customerID: customer, unitCost: 5,
-      writeoffReason: reason, selectedDate: date, reason, ...idForUpdate('writeoffID', f.writeOffID) } }, 'writeOff');
+   if (p.includes('/deleteWriteOffs/')) return set({ writeOff: { writeoffID: f.writeOffID } }, 'writeOff');
+   if (/\/(create|update)WriteOffs\//.test(p)) return set({ entityId, writeOff: { customerID: customer, unitCost: 5,
+      writeoffReason: reason, selectedDate: date, ...idForUpdate('writeoffID', f.writeOffID) } }, 'writeOff');
    if (p.includes('/events/') && p.startsWith('/retainers/')) return set({ kind: 'refund', date, amount: 10, method: 'cash', reference: 'Matrix', reason }, 'amount');
    if (p.includes('/createJob/') || p.includes('/updateJob/')) return set({ job: { customerID: customer,
       jobTypeID: method === 'POST' ? 900203 : 900201, quoteAmount: 0, agreedJobAmount: 10, isJobComplete: false,
@@ -130,8 +132,9 @@ function requestFor(route, f) {
    if (p.includes('rateAgreement')) return set({ customerId: customer, year: Number(date.slice(0, 4)), agreedRate: 150, notes: reason }, 'agreedRate');
    if (p === '/billing-entities/cutover') return set({ positions: [{ positionId: f.positionID, sourceHash: f.positionHash,
       slices: [{ entityId: f.destinationID, amount: 20 }] }], reason }, 'positions');
-   if (p === '/billing-entities/cutover/amendment') return set({ manifestHash: f.manifestHash, reason }, 'manifestHash');
-   if (p.startsWith('/billing-entities/work/')) return set({ entityId, expectedSourceHash: f.workHash, reason }, 'expectedSourceHash');
+   if (p === '/billing-entities/cutover/amendment') return { ...set({ manifestHash: f.manifestHash, reason }, 'manifestHash'),
+      ...(f.cutoverAlreadyInUse ? { expected: 409, label: 'cutover already in use' } : {}) };
+   if (p.startsWith('/billing-entities/work/')) return set({ entityId: f.destinationID, expectedSourceHash: f.workHash, reason }, 'expectedSourceHash');
    if (p.startsWith('/billing-entities/review/')) return set({ entityId, expectedSourceHash: f.reviewHash, reason }, 'expectedSourceHash');
    if (p === '/billing-entities') return set({ name: 'Matrix entity', legal_name: 'Matrix LLC', invoice_prefix: 'MTX', reason }, 'name');
    if (p === '/billing-entities/:entityID') return set({ name: 'Matrix billing', expectedVersion: f.entityVersion, reason }, 'expectedVersion');
@@ -149,8 +152,9 @@ function requestFor(route, f) {
    if (/\/(create|update)RecurringCustomer/.test(p)) return set({ entityId, recurringCustomer: { customerID: 900102,
       billingCycle: 1, startDate: date, recurringAmount: 20, subscriptionFrequency: 'Monthly', isActive: true,
       ...idForUpdate('recurringCustomerID', f.recurringCustomerId) } }, 'recurringCustomer');
-   if (p.includes('/recurringCustomer/prepare')) return set({ entityId, customerIds: [customer], reason }, 'entityId');
+   if (p.includes('/recurringCustomer/prepare')) return set({ entityId, customerIds: [customer], reason }, '');
    if (p.includes('/catch-up')) return set({ expectedVersion: f.planVersion, action: 'generate', reason }, 'expectedVersion');
+   if (p.endsWith('/skip') && p.includes('/occurrences/')) return set({ reason, expectedVersion: f.occurrenceVersion }, 'reason');
    if (p.includes('/occurrences/')) return set({ amount: 12, description: reason, reason, expectedVersion: f.occurrenceVersion }, 'reason');
    if (p.includes('/createInvoice/')) return set(invoice(f, customer, false), 'invoiceConfiguration');
    if (p.startsWith('/invoices/drafts/')) {
@@ -167,23 +171,28 @@ function requestFor(route, f) {
    if (/^\/(account-audit|accountAudit)\/run\//.test(p)) return set({ customer_ids: [customer], notes: reason }, 'customer_ids');
    if (p.includes('/acknowledge/')) return set({ reason }, 'reason');
    if (p.startsWith('/notifications/') || p.startsWith('/auth/')) return result;
-   if (p.includes('/duplicates/scan/')) return set({}, '');
+   if (p.includes('/duplicates/scan/')) return set({ reason }, 'reason');
    if (p.includes('/duplicates/:duplicateID')) return set({ reason, action: 'dismiss' }, 'reason');
    if (p.startsWith('/duplicates/')) return set({ kind: 'transaction', recordId: f.transactionID, canonicalId: f.secondTransactionID, reason }, 'recordId');
    if (p === '/payments/receipts') return set({ ...scope, amount: 15, date, method: 'check', reference: 'Matrix-held', allocations: [],
       reason, ledgerFingerprint: f.fingerprint }, 'amount');
-   if (p.startsWith('/payments/receipts/')) return set({ date, reason, ledgerFingerprint: f.receiptFingerprint,
+   if (p.startsWith('/payments/receipts/')) return set({ ...(!p.endsWith('/exceptions') && !p.endsWith('/resolve') ? { date } : {}), reason, ledgerFingerprint: f.receiptFingerprint,
       ...(p.endsWith('/exceptions') ? { condition: 'bounced_check' } : {}),
       ...(p.endsWith('/resolve') ? { action: 'roll_forward' } : {}),
       ...(p.endsWith('/correct') ? { obligationId: f.correctionTargetID, amount: 10 } : {}) }, 'reason');
    if (p.includes('/void-rebill')) return set({ entityId, replacementEntityId: entityId, date, reason,
       lines: [{ description: reason, amount: 120 }], ...(p.endsWith('/preview') ? {} : { previewFingerprint: f.previewFingerprint }) }, 'lines');
-   if (p.endsWith('/credit-memos') || p.endsWith('/refunds') || p.endsWith('/reversals'))
+   if (p === '/credit-memos/:memoID/reversals') return set({ entityId, reason, date, ledgerFingerprint: f.fingerprint }, 'ledgerFingerprint');
+   if (p.endsWith('/credit-memos') || p.endsWith('/refunds'))
       return set({ entityId, amount: 5, reason, date, method: 'cash', ledgerFingerprint: f.fingerprint }, 'ledgerFingerprint');
-   if (p.startsWith('/invoices/:invoiceID/exceptions')) return set({ reason, condition: 'bounced_check', paymentIds: [f.exceptionPaymentID], action: 'roll_forward' }, '');
-   if (p === '/credits/transfers' || p === '/billing-entities/transfers') return set({ ...scope, amount: 5,
+   if (p.includes('/exceptions/:exceptionID/reverse/')) return result;
+   if (p.includes('/exceptions/:exceptionID/resolve/')) return set({ action: 'roll_forward' }, 'action');
+   if (p.startsWith('/invoices/:invoiceID/exceptions')) return set({ reason, condition: 'bounced_check', paymentIds: [f.exceptionPaymentID] }, 'reason');
+   if (p === '/billing-entities/transfers') return set({ customerId: customer, amount: 5, sourceEntityId: entityId,
+      destinationEntityId: f.destinationID, retainerId: f.retainerID, expectedSnapshotId: f.retainerSnapshotID, reason }, 'amount');
+   if (p === '/credits/transfers') return set({ ...scope, amount: 5,
       sourceEntityId: entityId, destinationEntityId: f.destinationID, creditId: f.creditID, reason,
-      ...(p === '/credits/transfers' ? { ledgerFingerprint: f.fingerprint } : { retainerId: f.retainerID, expectedSnapshotId: f.retainerSnapshotID }) }, 'amount');
+      ledgerFingerprint: f.fingerprint }, 'amount');
    if (p.includes('/billing-review/bulk/')) return set({ action: 'post_not_billable', entryIds: [91007], payload: {}, reason }, 'entryIds');
    if (p.includes('/billing-review/create-job-and-post/')) {
       params.timesheetEntryID = 91008;

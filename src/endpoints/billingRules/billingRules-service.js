@@ -168,4 +168,4 @@ async function updateCategory(db, accountId, actorId, body) {
    });
 }
 
-module.exports = { businessIncrement, resolveRuleBillability, list, updateRule, updateEntity, updateCategory };
+module.exports = { pricingEntity, businessIncrement, resolveRuleBillability, list, updateRule, updateEntity, updateCategory };

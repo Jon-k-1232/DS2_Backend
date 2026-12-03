@@ -1,24 +1,26 @@
-const { sendDatabaseError, sendLegacyReadError } = require('../../serverResponses/errors');
+const { errorHandler, sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const { validateLedgerInput } = require('../../utils/ledgerInput');
+const { id } = require('../../utils/ledgerAction');
 const express = require('express');
 const jsonParser = express.json();
 const { sanitizeFields } = require('../../utils/sanitizeFields');
 const { enforceAccountId } = require('../auth/account-scope');
 const retainerRouter = express.Router();
 retainerRouter.param('accountID', enforceAccountId);
+const { requireAccountRow } = require('../../utils/relatedAccount');
 const retainerService = require('./retainer-service');
 const { restoreDataTypesRetainersTableOnCreate, restoreDataTypesRetainersTableOnUpdate } = require('./retainerObjects');
 const { createRetainerCore, updateRetainerCore, deleteRetainerCore } = require('./retainer-logic');
 const { createGrid, generateTreeGridData } = require('../../utils/gridFunctions');
 
 // Create a new retainer
-retainerRouter.route('/createRetainer/:accountID/:userID').post(jsonParser, async (req, res) => {
+retainerRouter.route('/createRetainer/:accountID/:userID').post(jsonParser, async (req, res, next) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
 
    try {
-      validateLedgerInput(req.body.retainer, 'retainer', { update: false });
+      validateLedgerInput(req.body?.retainer, 'retainer', { update: false });
       const sanitizedNewRetainer = sanitizeFields(req.body.retainer || {});
       validateLedgerInput(sanitizedNewRetainer, 'retainer', { update: false });
 
@@ -38,22 +40,17 @@ retainerRouter.route('/createRetainer/:accountID/:userID').post(jsonParser, asyn
       });
       await sendUpdatedTableWith200Response(db, res, accountID, 'Successfully created new retainer.', {retainers:[created]});
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.status(err.code === 'RETAINER_EVENT_LOCKED' ? 409 : err.inputValidation ? 400 : 200).send({
-         message: err.message || 'An error occurred while creating the Retainer.',
-         status: err.code === 'RETAINER_EVENT_LOCKED' ? 409 : err.inputValidation ? 400 : 500
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 
 // Update a retainer
-retainerRouter.route('/updateRetainer/:accountID/:userID').put(jsonParser, async (req, res) => {
+retainerRouter.route('/updateRetainer/:accountID/:userID').put(jsonParser, async (req, res, next) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
 
    try {
-      validateLedgerInput(req.body.retainer, 'retainer', { update: true });
+      validateLedgerInput(req.body?.retainer, 'retainer', { update: true });
       const sanitizedUpdatedRetainer = sanitizeFields(req.body.retainer || {});
       validateLedgerInput(sanitizedUpdatedRetainer, 'retainer', { update: true });
 
@@ -67,17 +64,12 @@ retainerRouter.route('/updateRetainer/:accountID/:userID').put(jsonParser, async
       await updateRetainerCore(db, { accountId: Number(accountID), retainerFields: retainerTableFields });
       await sendUpdatedTableWith200Response(db, res, accountID, 'Successfully updated retainer.', async()=>({retainers:await retainerService.getSingleRetainer(db,accountID,retainerTableFields.retainer_id)}));
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.status(err.code === 'RETAINER_EVENT_LOCKED' ? 409 : err.inputValidation ? 400 : 200).send({
-         message: err.message || 'An error occurred while updating the Retainer.',
-         status: err.code === 'RETAINER_EVENT_LOCKED' ? 409 : err.inputValidation ? 400 : 500
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 
 // Delete a retainer
-retainerRouter.route('/deleteRetainer/:retainerID/:accountID/:userID').delete(jsonParser, async (req, res) => {
+retainerRouter.route('/deleteRetainer/:retainerID/:accountID/:userID').delete(jsonParser, async (req, res, next) => {
    const db = req.app.get('db');
    const { retainerID, accountID } = req.params;
 
@@ -85,34 +77,24 @@ retainerRouter.route('/deleteRetainer/:retainerID/:accountID/:userID').delete(js
       // Refuses while ANY row of the retainer's chain is referenced by a
       // transaction or payment, or the chain has draw-down snapshots (draws
       // reference the snapshot ids, so checking only this row missed them).
-      await deleteRetainerCore(db, { accountId: Number(accountID), retainerId: Number(retainerID) });
+      await deleteRetainerCore(db, { accountId: Number(accountID), retainerId: id(retainerID) });
       await sendUpdatedTableWith200Response(db, res, accountID, 'Successfully deleted retainer.', {deletedRetainers:[Number(retainerID)]});
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.status(err.code === 'RETAINER_EVENT_LOCKED' ? 409 : 200).send({
-         message: err.message || 'An error occurred while deleting the Retainer.',
-         status: err.code === 'RETAINER_EVENT_LOCKED' ? 409 : 500
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 
 // get single retainer
-retainerRouter.route('/getSingleRetainer/:retainerID/:accountID/:userID').get(async (req, res) => {
+retainerRouter.route('/getSingleRetainer/:retainerID/:accountID/:userID').get(async (req, res, next) => {
    const db = req.app.get('db');
 
    try {
       const { retainerID, accountID } = req.params;
-      // Validate before querying: a malformed id must not reach SQL, and an
-      // unknown/other-tenant id is a clean 404 rather than a generic failure.
-      const retainerId = Number(retainerID);
-      if (!Number.isInteger(retainerId) || retainerId <= 0) {
-         return res.send({ message: 'No matching retainer record found.', status: 404 });
-      }
+      const retainerId = id(retainerID);
       const activeRetainer = await require('../../utils/actorNames')(db,accountID,await retainerService.getSingleRetainer(db, accountID, retainerId),'created_by_user_id','created_by_user_name');
 
       if (!activeRetainer.length) {
-         return res.send({ message: 'No matching retainer record found.', status: 404 });
+         return res.status(404).send({ message: 'No matching retainer record found.', status: 404 });
       }
 
       const activeRetainerData = {
@@ -127,15 +109,16 @@ retainerRouter.route('/getSingleRetainer/:retainerID/:accountID/:userID').get(as
          status: 200
       });
    } catch (err) {
-      sendLegacyReadError(err, req, res, 'Failure to retrieve single retainer.');
+      return errorHandler(err, req, res, next);
    }
 });
 
 // Get active retainers for a customer
-retainerRouter.route('/getActiveRetainers/:customerID/:accountID/:userID').get(async (req, res) => {
+retainerRouter.route('/getActiveRetainers/:customerID/:accountID/:userID').get(async (req, res, next) => {
    const db = req.app.get('db');
    const { accountID, customerID } = req.params;
    try {
+      await requireAccountRow(db, 'customers', 'customer_id', id(customerID), accountID, 'Client', 404);
       const activeRetainers = await retainerService.getMostRecentRecordOfCustomerRetainers(db, accountID, customerID);
 
       const activeRetainerData = {
@@ -150,11 +133,7 @@ retainerRouter.route('/getActiveRetainers/:customerID/:accountID/:userID').get(a
          status: 200
       });
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      res.send({
-         message: 'Failure to retrieve active retainers.',
-         status: 500
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 

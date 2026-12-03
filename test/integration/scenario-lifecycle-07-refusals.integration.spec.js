@@ -127,7 +127,10 @@ describe('scenario lifecycle X: input, permission, ownership and state refusals 
       });
    }
    for (const id of ['bogus', 999999, 70001]) it(`X read and mutation missing/foreign ID ${id}`, async () => {
-      for (const url of [`/payments/getSinglePayment/${id}/1/1`, `/retainers/getSingleRetainer/${id}/1/1`, `/writeOffs/getSingleWriteOff/${id}/1/1`, `/transactions/getSingleTransaction/${other.id}/${id}/1/1`]) await s.reject(() => s.get(url), /matching|found/i, c, balance, 404);
+      for (const url of [`/payments/getSinglePayment/${id}/1/1`, `/retainers/getSingleRetainer/${id}/1/1`, `/writeOffs/getSingleWriteOff/${id}/1/1`]) {
+         await s.reject(() => s.get(url), /record ID|matching|found/i, c, balance, id === 'bogus' ? 400 : 404);
+      }
+      await s.reject(() => s.get(`/transactions/getSingleTransaction/${other.id}/${id}/1/1`), /matching|found/i, c, balance, 404);
       await s.reject(() => s.del('/transactions/deleteTransaction/1/1', { transaction: { transactionID: id, customerID: other.id } }), /found/i, other, workBalance);
       await s.reject(() => s.put(`/billing-review/transaction/${id}/1/1`, { updates: { total_transaction: 20 } }), /found/i, other, workBalance, 404);
    });

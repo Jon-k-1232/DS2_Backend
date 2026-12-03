@@ -1,4 +1,4 @@
-const { sendDatabaseError } = require('../../serverResponses/errors');
+const { errorHandler, sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const path = require('path');
 const { enforceAccountId } = require('../auth/account-scope');
@@ -71,7 +71,7 @@ invoiceRouter.route('/getInvoices/:accountID/:invoiceID').get(async (req, res) =
 invoiceRouter
    .route('/deleteInvoice/:accountID/:invoiceID')
    .all(requireManagerOrAdmin)
-   .delete(async (req, res) => {
+   .delete(async (req, res, next) => {
       const db = req.app.get('db');
       const { accountID, invoiceID } = req.params;
 
@@ -79,12 +79,12 @@ invoiceRouter
          // Row type first: a snapshot always has its payment/write-off tagged, so
          // the generic "linked rows" refusal would hide the useful guidance.
          const [targetInvoice] = await invoiceService.getInvoiceByInvoiceRowID(db, accountID, invoiceID);
-         if (!targetInvoice) throw new Error('Invoice not found.');
+         if (!targetInvoice) throw ruleError('Invoice not found.', 404);
          await require('./sentInvoiceLocks').assertUnlocked(db, accountID, 'customer_invoices', invoiceID);
          if (targetInvoice.parent_invoice_id) {
             // Snapshot rows exist only as the ledger trail of a payment or
             // write-off; removing one directly desynchronises the chain.
-            throw new Error('This row is a payment/write-off snapshot. Delete or reverse the payment or write-off instead.');
+            throw ruleError('This row is a payment/write-off snapshot. Delete or reverse the payment or write-off instead.', 409);
          }
 
          // check from transactions, writeoffs, and retainers, payments, and writeoffs
@@ -93,7 +93,7 @@ invoiceRouter
          const foundWriteoffs = await writeOffsService.getWriteoffsForInvoice(db, accountID, invoiceID);
 
          if (foundTransactions.length || foundPayments.length || foundWriteoffs.length) {
-            throw new Error('Cannot delete invoice with transactions, retainers, payments, or writeoffs.');
+            throw ruleError('Cannot delete invoice with transactions, retainers, payments, or writeoffs.', 409);
          }
 
          // A parent statement that has payment/write-off snapshots, or that
@@ -101,17 +101,17 @@ invoiceRouter
          // zeroed and marked absorbed_by), IS the customer's ledger position.
          // Deleting it would erase collectible debt with nothing to fall back on.
          if (/\[absorbed_by:[^\]]+\]/.test(targetInvoice.notes || '')) {
-            throw new Error(`Invoice ${targetInvoice.invoice_number} was rolled into a later statement (see its notes) and is part of that statement's history; it cannot be deleted.`);
+            throw ruleError(`Invoice ${targetInvoice.invoice_number} was rolled into a later statement (see its notes) and is part of that statement's history; it cannot be deleted.`, 409);
          }
          if (!targetInvoice.parent_invoice_id) {
             const latestChild = await invoiceService.getLatestChildInvoice(db, accountID, invoiceID);
             if (latestChild) {
-               throw new Error(`Invoice ${targetInvoice.invoice_number} has payment or write-off activity recorded against it and cannot be deleted. Delete or reverse those entries first.`);
+               throw ruleError(`Invoice ${targetInvoice.invoice_number} has payment or write-off activity recorded against it and cannot be deleted. Delete or reverse those entries first.`, 409);
             }
             const absorbedRows = await invoiceService.countRowsAbsorbedBy(db, accountID, targetInvoice.customer_id, targetInvoice.invoice_number);
             if (absorbedRows > 0 || Number(targetInvoice.beginning_balance) !== 0) {
-               throw new Error(
-                  `Invoice ${targetInvoice.invoice_number} rolled ${absorbedRows} earlier statement row(s) into its beginning balance ($${Number(targetInvoice.beginning_balance).toFixed(2)}). Deleting it would erase that debt; void it with an adjustment instead.`
+               throw ruleError(
+                  `Invoice ${targetInvoice.invoice_number} rolled ${absorbedRows} earlier statement row(s) into its beginning balance ($${Number(targetInvoice.beginning_balance).toFixed(2)}). Deleting it would erase that debt; void it with an adjustment instead.`, 409
                );
             }
          }
@@ -131,11 +131,11 @@ invoiceRouter
             // and repeat them, or the successor's beginning balance loses the
             // statement that explains it.
             const current = await trx('customer_invoices').where({ account_id: accountID, customer_invoice_id: invoiceID }).forNoKeyUpdate().first();
-            if (!current) throw new Error('Invoice not found.');
-            if (Number(current.customer_id) !== Number(targetInvoice.customer_id)) throw new Error('Invoice changed client while being deleted; refresh and try again.');
+            if (!current) throw ruleError('Invoice not found.', 404);
+            if (Number(current.customer_id) !== Number(targetInvoice.customer_id)) throw ruleError('Invoice changed client while being deleted; refresh and try again.', 409);
             const absorbedNow = await invoiceService.countRowsAbsorbedBy(trx, accountID, current.customer_id, current.invoice_number);
             if (current.parent_invoice_id || /\[absorbed_by:[^\]]+\]/.test(current.notes || '') || Number(current.beginning_balance) !== 0 || absorbedNow > 0) {
-               throw new Error(`Invoice ${current.invoice_number} became part of statement history while being deleted (a later statement rolled it forward); it cannot be deleted.`);
+               throw ruleError(`Invoice ${current.invoice_number} became part of statement history while being deleted (a later statement rolled it forward); it cannot be deleted.`, 409);
             }
             const [txns, pays, wos, kids] = await Promise.all([
                trx('customer_transactions').where({ account_id: accountID, customer_invoice_id: invoiceID }).count({ count: '*' }).first(),
@@ -144,7 +144,7 @@ invoiceRouter
                trx('customer_invoices').where({ account_id: accountID, parent_invoice_id: invoiceID }).count({ count: '*' }).first()
             ]);
             if ([txns, pays, wos, kids].some(r => Number(r?.count || 0) > 0)) {
-               throw new Error('Invoice gained linked activity while being deleted; refresh and try again.');
+               throw ruleError('Invoice gained linked activity while being deleted; refresh and try again.', 409);
             }
             await invoiceService.deleteInvoice(trx, invoiceID, accountID);
          });
@@ -157,11 +157,7 @@ invoiceRouter
             } } };
          });
       } catch (error) {
-         if (sendDatabaseError(error, req, res)) return;
-         res.send({
-            message: error.message || 'An error occurred while deleting the invoice.',
-            status: 500
-         });
+         return errorHandler(error, req, res, next);
       }
    });
 

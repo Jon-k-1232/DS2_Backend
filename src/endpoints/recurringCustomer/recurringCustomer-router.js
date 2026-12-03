@@ -1,10 +1,11 @@
 const { committedResponse } = require('../../utils/committedResponse');
 const { lockCustomerLedger } = require('../payments/ledger-helpers');
-const { requireAccountRow } = require('../../utils/relatedAccount');
+const { requireAccountRow, refuseCustomerMove } = require('../../utils/relatedAccount');
 const express = require('express');
 const jsonParser = express.json();
 const asyncHandler = require('../../utils/asyncHandler');
 const { serverErrorResponse } = require('../../utils/clientError');
+const { id } = require('../../utils/ledgerAction');
 const { requireObjectBody } = require('../../utils/requestValidation');
 const { sanitizeFields } = require('../../utils/sanitizeFields');
 const { enforceAccountId } = require('../auth/account-scope');
@@ -89,7 +90,7 @@ recurringCustomerRouter.route('/getActiveRecurringCustomers/:accountID/:userID')
 });
 
 // Update a recurring customer
-recurringCustomerRouter.route('/updateRecurringCustomer').put(jsonParser, async (req, res) => {
+recurringCustomerRouter.route('/updateRecurringCustomer').put(jsonParser, requireObjectBody('recurringCustomer'), async (req, res) => {
    const db = req.app.get('db');
    const sanitizedUpdatedRecurringCustomer = sanitizeFields(req.body.recurringCustomer);
    // This route has no :accountID in the path, so scope to the authenticated
@@ -103,11 +104,16 @@ recurringCustomerRouter.route('/updateRecurringCustomer').put(jsonParser, async 
    // customer_id was always NaN and Postgres rejected every update; looking
    // the row up first also lets us 404 cleanly instead of running an UPDATE
    // that silently matches zero rows.
-   const [existingRecurringCustomer] = await recurringCustomerService.getRecurringCustomerByID(db, accountID, sanitizedUpdatedRecurringCustomer.recurringCustomerID);
+   const submittedClient = req.body.recurringCustomer.customerID;
+   const customerId = submittedClient === undefined ? undefined : id(submittedClient);
+   const [existingRecurringCustomer] = await recurringCustomerService.getRecurringCustomerByID(db, accountID, id(sanitizedUpdatedRecurringCustomer.recurringCustomerID));
    if (!existingRecurringCustomer) {
       return res.status(404).send({ message: 'Recurring client not found.', status: 404 });
    }
 
+   if (customerId !== undefined && customerId !== Number(existingRecurringCustomer.customer_id)) {
+      await refuseCustomerMove(db, accountID, customerId, 'A recurring plan cannot move to another client.');
+   }
    // Create new object with sanitized fields
    const recurringCustomerTableFields = restoreDataTypesRecurringCustomerTableOnUpdate(sanitizedUpdatedRecurringCustomer, existingRecurringCustomer.customer_id);
    recurringCustomerTableFields.account_id = accountID;
