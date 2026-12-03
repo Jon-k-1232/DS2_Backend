@@ -1,3 +1,4 @@
+const { refuseCustomerMove } = require('../../utils/relatedAccount');
 const dayjs = require('dayjs');
 const { validateWriteOffDate } = require('../../utils/ledgerInput');
 const writeOffsService = require('./writeOffs-service');
@@ -148,7 +149,7 @@ const updateWriteOffCore = (db, { accountId, writeOffFields }) =>
       const { stored, linkedRow } = await loadUnbilledWriteOff(trx, accountId, writeOffFields.writeoff_id);
 
       if (Number.isInteger(writeOffFields.customer_id) && writeOffFields.customer_id > 0 && writeOffFields.customer_id !== Number(stored.customer_id)) {
-         throw ruleError('Moving a write-off to a different client is not supported. Delete the write-off and re-enter it for the correct client.');
+         await refuseCustomerMove(trx, accountId, writeOffFields.customer_id, 'Moving a write-off to a different client is not supported. Delete the write-off and re-enter it for the correct client.');
       }
       if (writeOffFields.customer_invoice_id && stored.customer_invoice_id && Number(writeOffFields.customer_invoice_id) !== Number(stored.customer_invoice_id)) {
          throw ruleError('Moving a write-off to a different invoice is not supported. Delete the write-off and re-enter it against the correct invoice.');

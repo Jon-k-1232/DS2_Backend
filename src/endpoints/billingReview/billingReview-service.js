@@ -1,3 +1,5 @@
+const { id } = require('../../utils/ledgerAction');
+const { requireAccountRow } = require('../../utils/relatedAccount');
 const { computeTimeAmounts } = require('../../utils/timeAmounts');
 const { businessIncrement } = require('../billingRules/billingRules-service');
 const { NOT_PROCESSED } = require('./held-groups');
@@ -585,6 +587,9 @@ const reprocessHeldEntryWithOverrides = async (db, accountId, entryId, overrides
       const appliedTransactionId = await findAppliedTransactionId(trx, accountId, entryId);
       if (appliedTransactionId) throw _alreadyAppliedError(appliedTransactionId);
 
+      if (overrides?.customer_id !== undefined) {
+         await requireAccountRow(trx, 'customers', 'customer_id', id(overrides.customer_id), accountId, 'Client', 404);
+      }
       await require('../../utils/ledgerAction').actionContext(trx, editingUserId, 'Correct held tracker work before processing.');
       await require('../timesheets/review-work-provenance')(trx, accountId, entryId, { employeeId: overrides?.logged_for_user_id, minutes: overrides?.duration_minutes, costChangeReason: overrides?.costChangeReason });
 

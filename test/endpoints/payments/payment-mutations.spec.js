@@ -11,7 +11,7 @@ const payment = { account_id: 1, customer_id: 2, payment_id: 3, payment_amount: 
 
 function fixture(row = payment, retainers = [{ account_id: 1, customer_id: 2, retainer_id: 4, current_amount: -500 }]) {
    const db = buildFakeDb({
-      customers: [{ account_id: 1, customer_id: 2 }],
+      customers: [{ account_id: 1, customer_id: 2 }, { account_id: 1, customer_id: 9 }],
       customer_payments: [{ ...row }],
       customer_retainers_and_prepayments: retainers,
       customer_invoices: [{ account_id: 1, customer_id: 2, customer_invoice_id: 5, parent_invoice_id: 1 }]

@@ -1048,16 +1048,16 @@ describe('integration: transactions / retainers / write-offs route coverage', fu
 
       it('not-found: a nonexistent retainer id returns a clean 404 envelope', async () => {
          const res = await h.as('admin').get(routes.getSingleRetainer(999999999));
-         expect(res.status).to.equal(200);
+         expect(res.status).to.equal(404);
          expect(res.body.status).to.equal(404);
          expect(res.body.message).to.equal('No matching retainer record found.');
       });
 
-      it('not-found: a malformed retainer id is refused before any SQL runs (no driver text leaks)', async () => {
+      it('validation: a malformed retainer id is refused before any SQL runs (no driver text leaks)', async () => {
          const res = await h.as('admin').get(routes.getSingleRetainer('not-a-number'));
-         expect(res.status).to.equal(200);
-         expect(res.body.status).to.equal(404);
-         expect(res.body.message).to.equal('No matching retainer record found.');
+         expect(res.status).to.equal(400);
+         expect(res.body.status).to.equal(400);
+         expect(res.body.message).to.equal('A positive record ID is required.');
          expect(JSON.stringify(res.body)).to.not.match(/invalid input syntax|select|from "/i);
       });
 
@@ -1340,15 +1340,15 @@ describe('integration: transactions / retainers / write-offs route coverage', fu
 
       it('not-found: a nonexistent write-off id returns a clean 404 envelope (same contract as getSingleRetainer)', async () => {
          const res = await h.as('admin').get(routes.getSingleWriteOff(999999999));
-         expect(res.status).to.equal(200);
+         expect(res.status).to.equal(404);
          expect(res.body.status).to.equal(404);
          expect(res.body.message).to.equal('No matching write-off record found.');
       });
 
-      it('not-found: a malformed write-off id is refused before any SQL runs (no driver text leaks)', async () => {
+      it('validation: a malformed write-off id is refused before any SQL runs (no driver text leaks)', async () => {
          const res = await h.as('admin').get(routes.getSingleWriteOff('abc'));
-         expect(res.status).to.equal(200);
-         expect(res.body.status).to.equal(404);
+         expect(res.status).to.equal(400);
+         expect(res.body.status).to.equal(400);
          expect(JSON.stringify(res.body)).to.not.match(/invalid input syntax|select|from "/i);
       });
    });

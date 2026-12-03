@@ -71,6 +71,12 @@ describe('what-if V: explicit inputs, cent rounding and unchanged-state refusals
       });
    }
    for (const kind of kinds) for (const [input, expected] of [[10, '-10.00'], [-10, '-10.00'], [0.005, '-0.01'], [-0.005, '-0.01'], [1.005, '-1.01'], [-1.005, '-1.01'], [1.015, '-1.02'], [2.675, '-2.68'], [12.345, '-12.35']]) {
+      if (input < 0 && kind !== 'retainer') {
+         it(`V02/V03 ${kind} refuses negative entry ${input} on create and edit`, async () => {
+            for (const edit of [false, true]) await invalid(() => send(kind, { unitCost: input }, edit), /amount/i);
+         });
+         continue;
+      }
       it(`V02/V03 ${kind} create and edit ${input} stores ${expected}`, async () => {
          // Each pair gets a fresh record; amount edits are always on the latest child.
          ok(await send(kind, { unitCost: input }));

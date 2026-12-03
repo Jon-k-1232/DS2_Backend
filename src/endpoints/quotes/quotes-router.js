@@ -1,4 +1,4 @@
-const { sendDatabaseError, sendLegacyReadError } = require('../../serverResponses/errors');
+const { errorHandler, sendDatabaseError, sendLegacyReadError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const { requireCustomerJob } = require('../../utils/relatedAccount');
 const express = require('express');
@@ -11,10 +11,25 @@ const { sanitizeFields } = require('../../utils/sanitizeFields');
 const { restoreDataTypesQuotesTableOnCreate, restoreDataTypesQuotesTableOnUpdate } = require('./quotesObjects');
 const { createGrid } = require('../../utils/gridFunctions');
 
+const { id } = require('../../utils/ledgerAction');
+const { requireObjectBody } = require('../../utils/requestValidation');
+const { ruleError } = require('../payments/ledger-helpers');
+
+function validateQuote(quote) {
+   id(quote.customer_id);
+   id(quote.customer_job_id);
+   const amount = quote.amount_quoted;
+   if (!['number', 'string'].includes(typeof amount) || !String(amount).trim() ||
+       !Number.isFinite(Number(amount)) || Number(amount) < 0 || Number(amount) > 99999999.99) {
+      throw ruleError('Enter a quote amount between $0.00 and $99999999.99.', 400);
+   }
+}
+
 // Create a new quote
-quotesRouter.route('/createQuote').post(jsonParser, async (req, res) => {
+quotesRouter.route('/createQuote').post(jsonParser, requireObjectBody('quote'), async (req, res, next) => {
    const db = req.app.get('db');
    try {
+      validateQuote(req.body.quote);
       const sanitizedNewQuote = sanitizeFields(req.body.quote);
 
       // Create new object with sanitized fields
@@ -47,12 +62,7 @@ quotesRouter.route('/createQuote').post(jsonParser, async (req, res) => {
          };
       });
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.send({
-         message: err.message || 'An error occurred while creating the quote.',
-         status: 500
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 
@@ -84,9 +94,11 @@ quotesRouter.route('/getActiveQuotes/:accountID/:quoteID').get(async (req, res) 
 });
 
 // Update a quote
-quotesRouter.route('/updateQuote').put(jsonParser, async (req, res) => {
+quotesRouter.route('/updateQuote').put(jsonParser, requireObjectBody('quote'), async (req, res, next) => {
    const db = req.app.get('db');
    try {
+      id(req.body.quote.customer_quote_id);
+      validateQuote(req.body.quote);
       const sanitizedUpdatedQuote = sanitizeFields(req.body.quote);
 
       // Create new object with sanitized fields
@@ -121,12 +133,7 @@ quotesRouter.route('/updateQuote').put(jsonParser, async (req, res) => {
          };
       });
    } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      console.log(err);
-      res.send({
-         message: err.message || 'An error occurred while updating the quote.',
-         status: 500
-      });
+      return errorHandler(err, req, res, next);
    }
 });
 

@@ -179,6 +179,7 @@ async function prepareInside(trx, args) {
 }
 async function prepare(db, args) {
   filters(args.body);
+  if (args.body.reason !== undefined) reason(args.body.reason);
   return ctx.unscoped(() => request(db, args, 'recurring_prepare', async trx => {
     const result = await prepareInside(trx, args);
     // Create invoices uses bulk preparation's excludedPeriods to render catch-up notices.

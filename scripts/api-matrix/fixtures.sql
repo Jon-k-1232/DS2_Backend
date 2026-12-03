@@ -63,4 +63,9 @@ SELECT i.account_id,i.customer_id,e.billing_entity_id,c.cutover_id,i.customer_in
 FROM customer_invoices i JOIN billing_entities e ON e.account_id=i.account_id AND e.is_default
 JOIN billing_cutovers c ON c.account_id=i.account_id AND c.source='migration/028/default'
 WHERE i.account_id=9001 AND i.customer_invoice_id=91001;
+
+-- Reclassification requires an unfunded entry on a job shared by both businesses.
+SELECT set_config('app.billing_entity_id', '', true);
+INSERT INTO customer_jobs(customer_job_id,account_id,customer_id,job_type_id,current_job_total,is_quote,is_job_complete,created_by_user_id)
+VALUES (91201,9001,91107,900203,0,false,false,90098);
 COMMIT;

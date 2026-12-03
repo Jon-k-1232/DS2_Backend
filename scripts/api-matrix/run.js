@@ -169,6 +169,14 @@ function* invalidCases(route, spec, f) {
    } else if (spec.skip && !spec.disabled && route.method !== 'GET' && route.path !== '/auth/google') {
       yield ['missing workflow input', { ...spec, body: {} }, '4xx'];
    }
+   if (route.path === '/recurringCustomer/prepare') {
+      const { entityId, ...body } = spec.body;
+      yield ['prepare across businesses', { ...spec, body }, '2xx'];
+   }
+   if (spec.body?.retainer && /\/(create|update)Retainer\//.test(route.path)) {
+      const retainer = { ...spec.body.retainer, unitCost: -Math.abs(spec.body.retainer.unitCost) };
+      yield ['signed retainer deposit', { ...spec, body: { ...spec.body, retainer } }, '2xx'];
+   }
    if (spec.binary) yield ['missing upload bytes', { ...spec, binary: undefined, raw: '', headers: spec.headers }, '4xx'];
    const changes = [];
    function fields(obj, keys = []) {
@@ -179,17 +187,19 @@ function* invalidCases(route, spec, f) {
          if (k === 'entityId' && keys.length && spec.body.entityId != null) continue;
          // Only mutate inputs the handler owns. Ignore posted actor/account IDs
          // that the contract explicitly replaces with the authenticated identity.
-         if (/^(?:entityId|selectedInvoiceID|customerID|customer_id|selectedJobID|customerJobID|loggedForUserID|subjectId|categoryId|customerJobCategory|jobTypeID|pendingPaymentId|paymentID|expectedVersion|billDay|estimatedStraightTime|estimatedTime)$/i.test(k)) {
+         if (/^(?:entityId|sourceEntityId|destinationEntityId|writeoffID|selectedInvoiceID|customerID|customer_id|selectedJobID|customerJobID|loggedForUserID|subjectId|categoryId|customerJobCategory|jobTypeID|pendingPaymentId|paymentID|expectedVersion|billDay|estimatedStraightTime|estimatedTime)$/i.test(k)) {
             changes.push([at, 'wrong type', 'not-a-number'], [at, 'fractional integer', 2.5]);
             if (/^(?:customerID|customer_id|jobTypeID|loggedForUserID)$/i.test(k)) {
                changes.push([at, 'nonexistent ID', missingId], [at, 'other-account ID', /user/i.test(k) ? 90021 : 900211]);
             }
-            if (k === 'entityId' && f.foreignEntityID) changes.push([at, 'other-account ID', f.foreignEntityID]);
+            if (['sourceEntityId', 'destinationEntityId', 'writeoffID'].includes(k)) changes.push([at, 'nonexistent ID', missingId]);
+            if (['entityId', 'sourceEntityId', 'destinationEntityId'].includes(k) && f.foreignEntityID) changes.push([at, 'other-account ID', f.foreignEntityID]);
          } else if (/^(amount|unitCost|totalTransaction|bookRate|agreedRate|billingRate|costRate|recurringAmount|amount_quoted)$/i.test(k)) {
-            changes.push([at, 'negative money', -0.01], [at, 'wrong type', 'not-a-number']);
+            if (!(keys[0] === 'retainer' && k === 'unitCost')) changes.push([at, 'negative money', -0.01]);
+            changes.push([at, 'wrong type', 'not-a-number']);
          } else if (/^(?:date|selectedDate|transactionDate|startDate|workThroughDate)$/.test(k)) {
             changes.push([at, 'bad calendar date', '2026-02-31']);
-         } else if (/^(?:reference|reason|customerName|account_name|jobDescription|generalWorkDescription|paymentReferenceNumber)$/.test(k)) {
+         } else if (/^(?:reference|reason|writeoffReason|customerName|account_name|jobDescription|generalWorkDescription|paymentReferenceNumber)$/.test(k)) {
             changes.push([at, 'oversize text', 'x'.repeat(8192)]);
          }
       }
@@ -234,7 +244,8 @@ function moneyCheck(route, spec, data) {
       if (!amountMatches(changed?.writeoffs?.[0]?.writeoff_amount, -body.writeOff.unitCost)) return 'incorrect signed write-off amount';
    } else if (/\/(create|update)Retainer\//.test(route.path)) {
       const row = changed?.retainers?.[0];
-      if (!amountMatches(row?.starting_amount, -body.retainer.unitCost) || !amountMatches(row?.current_amount, -body.retainer.unitCost)) return 'incorrect starting or current retainer credit';
+      const stored = -Math.abs(body.retainer.unitCost);
+      if (!amountMatches(row?.starting_amount, stored) || !amountMatches(row?.current_amount, stored)) return 'incorrect starting or current retainer credit';
    } else if (route.method === 'POST' && route.path === '/payments/receipts') {
       if (!amountMatches(data?.receipt?.amount, body.amount) || !amountMatches(data?.applied, 0) ||
           !amountMatches(data?.remainingCredit, body.amount)) return 'unallocated receipt must be held in full';
@@ -254,7 +265,10 @@ function capture(r, d, f) {
    if (p === '/billing-entities/cutover' && d.positions?.length) {
       mark(f, 'positionID', d.positions[0].position_id); mark(f, 'positionHash', d.positions[0].source_sha256);
    }
-   if (p === '/billing-entities/cutover/amendment') mark(f, 'manifestHash', d.manifestHash);
+   if (p === '/billing-entities/cutover/amendment' && r.method === 'GET') {
+      mark(f, 'manifestHash', d.manifestHash);
+      f.cutoverAlreadyInUse = Boolean(d.applied) || Object.values(d.manifest.guards).some(Number);
+   }
    if (p === '/billing-entities/review') {
       mark(f, 'entityReviewID', d.reviews?.[0]?.review_id); mark(f, 'reviewHash', d.reviews?.[0]?.sourceHash);
    }
@@ -283,6 +297,7 @@ function capture(r, d, f) {
       mark(f, 'planID', d.plan?.recurring_customer_id); mark(f, 'planVersion', d.plan?.version);
    }
    if (p.endsWith('/prepare')) { mark(f, 'occurrenceID', d.generatedPeriods?.[0]?.occurrenceId); if (f.occurrenceID) f.occurrenceVersion = 1; }
+   if (p === '/recurringCustomer/occurrences/:occurrenceID' && r.method === 'PATCH') mark(f, 'occurrenceVersion', d.occurrence?.version);
    if (p.startsWith('/invoices/drafts/') && Array.isArray(d.drafts)) {
       mark(f, 'draftId', d.drafts.find(row => row.customerId === 91105)?.draftId);
       mark(f, 'discardDraftID', d.drafts.find(row => row.customerId === 91106)?.draftId);
@@ -377,11 +392,11 @@ async function matrix(env, report) {
       else f.foreignEntityID = entity.billing_entity_id;
    }
 
-   async function check(r, label, s, expected, role = 'admin', oracle) {
+   async function check(r, label, s, expected, role = 'admin', oracle, isolateVariant = false) {
       const row = { route: keyOf(r), case: label, expected, actualStatus: null, bodyExcerpt: '', result: 'pass' };
       let res;
       try {
-         const isolated = !['GET','HEAD','ALL'].includes(r.method) && expected !== '2xx';
+         const isolated = !['GET','HEAD','ALL'].includes(r.method) && (isolateVariant || expected !== '2xx');
          res = await call(r, s, role, isolated);
          row.actualStatus = res.status;
          if (res.fixtureError) {
@@ -449,11 +464,12 @@ async function matrix(env, report) {
             gap(r, label, 'Missing fixture: ' + lacks.join(', '));
             continue;
          }
-         await check(r, label, variant, expected, r.auth.length ? 'admin' : null);
+         await check(r, label, variant, expected, r.auth.length ? 'admin' : null,
+            expected === '2xx' ? data => moneyCheck(r, variant, data) : undefined, true);
       }
       if (spec.skip || missing.length) gap(r, 'happy path', spec.skip || 'Missing fixture: ' + missing.join(', '));
       else {
-         const label = spec.expected === 410 ? 'retired route' : spec.expected === 403 ? 'tenant-restricted route' : 'happy path';
+         const label = spec.expected === 410 ? 'retired route' : spec.expected === 403 ? 'tenant-restricted route' : spec.label || 'happy path';
          const res = await check(r, label, spec, spec.expected || '2xx', r.auth.length ? 'admin' : null,
             data => moneyCheck(r, spec, data));
          if (res) {
@@ -528,6 +544,8 @@ async function prepareWorkflows(f, check) {
    mark(f, 'cancelReceiptID', (await receipt(91107, 'Matrix-cancel', 7, false))?.receipt?.receipt_id);
    await work(91105);
    await work(91106);
+   const movable = await work(91107, 91201);
+   mark(f, 'reclassTransactionID', movable?.data?.changed?.transactions?.[0]?.transaction_id);
    const duplicate = await work(900101, 9001001);
    mark(f, 'secondTransactionID', duplicate?.data?.changed?.transactions?.[0]?.transaction_id);
 }

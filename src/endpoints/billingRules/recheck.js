@@ -69,6 +69,7 @@ async function recheck(db, accountId, actorId, body) {
    const reason = text(body.reason, 'Reason', 500);
    if (reason.length < 3) throw ruleError('Reason must be at least three characters.', 400);
    const entityId = body.entityId == null ? null : id(body.entityId);
+   if (entityId !== null) await require('./billingRules-service').pricingEntity(db, accountId, entityId);
    const rows = await candidates(db, accountId, entityId);
    if (body.dryRun) return rows.map(present);
    const results = [];

@@ -1,5 +1,6 @@
 'use strict';
 const dayjs = require('dayjs');
+const { positiveInteger } = require('./requestValidation');
 const { round2, ruleError } = require('../endpoints/payments/ledger-helpers');
 const { billingDateToday } = require('../endpoints/invoice/billingDate');
 
@@ -67,9 +68,15 @@ function validateLedgerInput(data, kind, { update = false } = {}) {
    const label = { payment: 'Payment', writeoff: 'Write-off', retainer: 'Retainer' }[kind];
    if (!(kind === 'retainer' && update && data.unitCost === undefined)) {
       if (!scalarNumber(data.unitCost)) invalid(`${label} amount must be a finite number.`);
-      const amount = round2(Math.abs(Number(data.unitCost)));
+      const entered = Number(data.unitCost);
+      const amount = round2(kind === 'retainer' ? Math.abs(entered) : entered);
       if (!(amount > 0)) invalid(`${label} amount must be greater than $0.00.`);
       if (amount > 99999999.99) invalid(`${label} amount exceeds the supported maximum of $99999999.99.`);
+   }
+
+   if (update) {
+      const recordId = kind === 'writeoff' ? data.writeoffID ?? data.writeOffID : data[kind + 'ID'];
+      if (!positiveInteger(recordId)) invalid(`${label} ID must be a positive integer.`);
    }
 
    if (!update || data.customerID !== undefined) {

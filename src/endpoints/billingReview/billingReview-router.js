@@ -10,7 +10,7 @@ const billingReviewService = require('./billingReview-service');
 const { applyTransactionEdit, ERRORS } = require('./cascadeEdit');
 const { kickOffAutoIngestForEntryIds, _isAccountAllowed: _isAutoIngestAllowed } = require('../timesheets/auto-ingest-runner');
 
-const { positiveInteger, booleanFilter, textFilter, validateQuery } = require('../../utils/requestValidation');
+const { positiveInteger, booleanFilter, textFilter, validateQuery, requireObjectBody } = require('../../utils/requestValidation');
 const { validLedgerDate } = require('../../utils/ledgerInput');
 const { MAX_PAGE_LIMIT } = require('../../utils/pagination');
 
@@ -367,7 +367,7 @@ billingReviewRouter.route('/reprocess-with-overrides/:entryID/:accountID/:userID
 
 // PUT /billing-review/transaction/:transactionID/:accountID/:userID — cascade-aware edit
 billingReviewRouter.route('/transaction/:transactionID/:accountID/:userID').put(
-   jsonParser,
+   jsonParser, requireObjectBody('updates'),
    asyncHandler(async (req, res) => {
       const db = req.app.get('db');
       const accountId = Number(req.params.accountID);

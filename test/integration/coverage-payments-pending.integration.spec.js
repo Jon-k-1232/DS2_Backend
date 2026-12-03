@@ -427,7 +427,8 @@ describe('integration: coverage — payments & pending payments (HTTP)', functio
       it('validation failure: a missing payment id is refused', async () => {
          const res = await h.as('admin').post(`/payments/reversePayment/${A}/${U}`).send({ payment: { reason: 'NSF' } });
          expectEnvelopeRefused(res, null, 'reversePayment no id');
-         expect(res.body.message).to.include('No payment ID provided for the reversal.');
+         expect(res.status).to.equal(400);
+         expect(res.body.message).to.include('A positive record ID is required.');
       });
 
       it('401 / 403', async () => {
@@ -509,13 +510,14 @@ describe('integration: coverage — payments & pending payments (HTTP)', functio
          expect(body.activePaymentData.grid).to.exist;
       });
 
-      it('validation failure: a non-numeric payment id is refused as not-found, without leaking SQL', async () => {
+      it('validation failure: a non-numeric payment id is refused as invalid, without leaking SQL', async () => {
          const res = await h.as('admin').get(`/payments/getSinglePayment/not-a-number/${A}/${U}`);
-         expectEnvelopeRefused(res, /No matching payment record found\./, 'getSinglePayment malformed id');
+         expect(res.status).to.equal(400);
+         expectEnvelopeRefused(res, /positive record ID/i, 'getSinglePayment malformed id');
          // The id is validated before any query: the raw driver error (which used
          // to come back verbatim, SQL text included — "invalid input syntax for
          // type integer") can no longer reach the client.
-         expect(res.body.status).to.equal(404);
+         expect(res.body.status).to.equal(400);
          expect(res.body.message).to.not.include('invalid input syntax');
          expect(res.body.message).to.not.match(/select|customer_payments/i);
       });
@@ -955,7 +957,7 @@ describe('integration: coverage — payments & pending payments (HTTP)', functio
          expect(num(res.body.payment.payment_amount)).to.equal(250);
       });
 
-      it('validation failure: a non-numeric payment id is refused as not-found (HTTP 404), without leaking SQL', async () => {
+      it('validation failure: a non-numeric payment id is refused as invalid (HTTP 404), without leaking SQL', async () => {
          const res = await h.as('admin').get(`/pending-payments/single/not-a-number/${A}/${U}`);
          // validatePendingPaymentExists checks the id before any query, so the raw
          // driver error ("invalid input syntax for type integer", SQL text

@@ -1,3 +1,4 @@
+const { refuseCustomerMove } = require('../../utils/relatedAccount');
 const retainerService = require('./retainer-service');
 const {
    round2,
@@ -89,7 +90,7 @@ const updateRetainerCore = (db, { accountId, retainerFields }) =>
       const [row] = await retainerService.getSingleRetainer(trx, accountId, retainerID);
 
       if (Number.isInteger(retainerFields.customer_id) && retainerFields.customer_id > 0 && retainerFields.customer_id !== Number(row.customer_id)) {
-         throw ruleError('Moving a retainer to a different client is not supported. Delete it and re-enter it for the correct client.');
+         await refuseCustomerMove(trx, accountId, retainerFields.customer_id, 'Moving a retainer to a different client is not supported. Delete it and re-enter it for the correct client.');
       }
 
       const rootID = row.parent_retainer_id || row.retainer_id;

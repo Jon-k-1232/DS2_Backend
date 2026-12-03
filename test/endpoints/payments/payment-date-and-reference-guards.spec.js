@@ -30,7 +30,7 @@ describe('payment date may not be after today (America/Phoenix)', () => {
    it('refuses a future date when a payment is created and still allows an update to omit the date', () => {
       assert.throws(() => validateLedgerInput({ unitCost: 500, customerID: 2, transactionDate: tomorrow }, 'payment'), { statusCode: 400, message: /future/i });
       validateLedgerInput({ unitCost: 500, customerID: 2, transactionDate: today }, 'payment');
-      validateLedgerInput({ unitCost: 500, customerID: 2, transactionDate: tomorrow }, 'payment', { update: true });
+      validateLedgerInput({ paymentID: 3, unitCost: 500, customerID: 2, transactionDate: tomorrow }, 'payment', { update: true });
    });
 });
 

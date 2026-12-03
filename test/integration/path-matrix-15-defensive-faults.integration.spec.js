@@ -18,7 +18,7 @@ describe('Path matrix: defensive database and configuration failures', function 
    it('DELETE payment | second lookup loses a stored payment: refusal and no writes', async () => {
       const pc = await s.customer('PM payment lookup'), pj = await s.job(pc); await s.work(pc, pj, 100); const invoice = (await s.finalize([pc])).committedInvoices[0];
       const p = (await s.pay(pc, 25, { selectedInvoiceID: invoice.customer_invoice_id })).row;
-      await s.stub(payments, 'getSinglePayment', async () => [], () => s.refused(() => s.del('/payments/deletePayment/1/1', { payment: { paymentID: p.payment_id, customerID: pc.id } }), 200, 500, /No matching payment/));
+      await s.stub(payments, 'getSinglePayment', async () => [], () => s.refused(() => s.del('/payments/deletePayment/1/1', { payment: { paymentID: p.payment_id, customerID: pc.id } }), 404, 404, /No matching payment/));
    });
    it('PUT cascade edit | second customer lookup disappears: invalid reference and no writes', async () => {
       const other = await s.customer('PM disappeared reference'), job = await s.job(other);
