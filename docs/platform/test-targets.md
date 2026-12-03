@@ -34,7 +34,25 @@ bash scripts/dev/start-test-backend.sh shared [port]
 node scripts/dev/test-target.js shared                 # validate and print the banner only
 ```
 
-The script validates the target and prints a one-line banner. The banner shows the target, the database host:port/name and the S3 endpoint and bucket. It never shows passwords. The script then runs `node -r dotenv/config src/server.js` with the target's env file. It forces `SEND_REAL_EMAIL=false`, `RUN_SCHEDULED_AUTOMATIONS=false`, `AWS_PROFILE=ds2-sandbox-no-aws`, `DISABLE_RATE_LIMIT=true` and `NODE_PORT_DEV=<port>` in the environment, so these beat the env file. It also clears any AWS credentials from the environment. It refuses to start when `DS2_ENV_FILE` points at `.env.prod`.
+The script validates the target and prints a one-line banner. The banner shows the target, the database host:port/name and the S3 endpoint and bucket. It never shows passwords. The script then runs `node -r dotenv/config src/server.js` with the target's env file. It forces `SEND_REAL_EMAIL=false`, `RUN_SCHEDULED_AUTOMATIONS=false`, `AWS_PROFILE=ds2-sandbox-no-aws`, `DISABLE_RATE_LIMIT=true` and `NODE_PORT_DEV=<port>` in the environment, so these beat the env file. It also clears any AWS credentials from the environment. It refuses to start when `DS2_ENV_FILE` points at `.env.prod`. It also refuses a port that is already listening, or one that a local tunnel publishes (see below).
+
+## macOS: keep the shared backend attached
+
+**Symptom.** A `shared` backend starts and its first database connection works. Every later connection to the LAN test host then fails with `connect EHOSTUNREACH <host>:<port>`.
+
+**Cause.** The process was detached from the terminal or SSH session that launched it (`nohup`, `&` followed by `exit`, or a closed SSH session). macOS Local Network privacy re-evaluates the detached process and blocks its LAN connections. Loopback is not affected, so the `gate` target keeps working.
+
+**Fix.** Run the shared backend in a session that stays open, such as a terminal window, or an SSH session with a TTY that you keep open. On macOS the script prints a reminder under the banner. When you close a no-TTY SSH session, the node process can keep running and hold its port. Stop it explicitly: find it with `lsof -nP -iTCP:<port> -sTCP:LISTEN` and end it with `kill <pid>`.
+
+## Pick an unpublished port
+
+A local tunnel or reverse proxy on the gate machine can publish a localhost port to the internet. A test backend started on that port becomes publicly reachable. On the gate machine, choose a port that no local tunnel or reverse proxy publishes. The script refuses a port that appears as `localhost:<port>` or `127.0.0.1:<port>` in `~/.cloudflared/*.yml`. `ALLOW_PUBLISHED_PORT=1` overrides this check, but only use it when you know the port is safe. The script cannot see other tunnels or proxies, so check those yourself.
+
+The browser suite still uses `127.0.0.1:8003` on the laptop. Forward that port to the backend's port on the gate machine:
+
+```
+ssh -L 8003:127.0.0.1:<backend port> <gate machine>
+```
 
 ## Browser suite (DS2_Frontend/e2e)
 

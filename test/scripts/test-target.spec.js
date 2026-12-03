@@ -7,7 +7,8 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { expect } = require('chai');
-const { resolveTarget, banner, TargetError } = require('../../scripts/dev/test-target');
+const net = require('net');
+const { resolveTarget, banner, TargetError, portListening, portPublishedByTunnel, checkPort } = require('../../scripts/dev/test-target');
 
 const REPO_ROOT = path.resolve(__dirname, '../..');
 const DB_PASSWORD = 'pw-Zq81-never-print';
@@ -202,6 +203,73 @@ describe('scripts/dev/test-target.js', () => {
             expect(e.message).to.not.include(DB_PASSWORD);
          }
       });
+   });
+});
+
+describe('scripts/dev/test-target.js port checks', () => {
+   const homes = [];
+   let server;
+   after(() => homes.forEach(h => fs.rmSync(h, { recursive: true, force: true })));
+   afterEach(done => (server ? server.close(() => { server = null; done(); }) : done()));
+
+   // A temp HOME with .cloudflared/<name> files: { 'config.yml': 'text' }.
+   function makeHome(files = {}) {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ds2-test-home-'));
+      homes.push(home);
+      if (Object.keys(files).length) fs.mkdirSync(path.join(home, '.cloudflared'));
+      for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(home, '.cloudflared', name), text);
+      return home;
+   }
+   const tunnelConfig = service => `tunnel: example\ningress:\n  - hostname: app.example.invalid\n    service: ${service}\n  - service: http_status:404\n`;
+   const listen = () => new Promise((resolve, reject) => {
+      server = net.createServer();
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => resolve(server.address().port));
+   });
+
+   it('portListening sees a listening socket', async function () {
+      if (spawnSync('lsof', ['-v']).error) this.skip();
+      const port = await listen();
+      expect(portListening(port)).to.equal(true);
+      expect(() => checkPort(port, { homeDir: makeHome(), env: {} })).to.throw(TargetError, new RegExp(`port ${port} is already listening`));
+      await new Promise(resolve => server.close(resolve));
+      server = null;
+      expect(portListening(port)).to.equal(false);
+   });
+
+   it('portPublishedByTunnel finds localhost:<port> and 127.0.0.1:<port> in ~/.cloudflared/*.yml', () => {
+      const home = makeHome({ 'config.yml': tunnelConfig('http://localhost:8003'), 'other.yml': tunnelConfig('http://127.0.0.1:9100') });
+      expect(portPublishedByTunnel(home, 8003)).to.deep.equal([path.join(home, '.cloudflared', 'config.yml')]);
+      expect(portPublishedByTunnel(home, 9100)).to.deep.equal([path.join(home, '.cloudflared', 'other.yml')]);
+      // Not a prefix match, not another host, not a non-yml file.
+      for (const port of [800, 80030, 8004]) expect(portPublishedByTunnel(home, port), String(port)).to.deep.equal([]);
+      const other = makeHome({ 'config.yml': tunnelConfig('http://mylocalhost:8003'), 'notes.txt': 'localhost:8003' });
+      expect(portPublishedByTunnel(other, 8003)).to.deep.equal([]);
+      expect(portPublishedByTunnel(makeHome(), 8003)).to.deep.equal([]);
+   });
+
+   it('checkPort refuses a tunnel-published port unless ALLOW_PUBLISHED_PORT=1', () => {
+      const home = makeHome({ 'config.yml': tunnelConfig('http://localhost:8003') });
+      const notListening = () => false;
+      expect(() => checkPort(8003, { homeDir: home, env: {}, portListening: notListening }))
+         .to.throw(TargetError, /port 8003 is published by a local tunnel .*Pick another port/);
+      expect(() => checkPort(8003, { homeDir: home, env: { ALLOW_PUBLISHED_PORT: 'true' }, portListening: notListening })).to.throw(TargetError);
+      expect(checkPort(8003, { homeDir: home, env: { ALLOW_PUBLISHED_PORT: '1' }, portListening: notListening })).to.have.length(1);
+      expect(checkPort(8004, { homeDir: home, env: {}, portListening: notListening })).to.deep.equal([]);
+      // The override never covers a listening port.
+      expect(() => checkPort(8004, { homeDir: home, env: { ALLOW_PUBLISHED_PORT: '1' }, portListening: () => true }))
+         .to.throw(TargetError, /port 8004 is already listening/);
+   });
+
+   it('the CLI --check-port exits 2 for a published port, using HOME', () => {
+      const home = makeHome({ 'config.yml': tunnelConfig('http://127.0.0.1:8003') });
+      // A port nothing listens on is not guaranteed; 8003 may be in use on a dev machine, so accept either refusal.
+      const res = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts/dev/test-target.js'), '--check-port', '8003'], {
+         encoding: 'utf8',
+         env: { ...process.env, HOME: home, ALLOW_PUBLISHED_PORT: '' }
+      });
+      expect(res.status).to.equal(2);
+      expect(res.stderr).to.match(/port 8003 is (published by a local tunnel|already listening)/);
    });
 });
 

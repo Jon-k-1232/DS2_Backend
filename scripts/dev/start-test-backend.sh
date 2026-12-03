@@ -6,7 +6,8 @@
 #
 # port defaults to 8003. The target is resolved and validated by scripts/dev/test-target.js, which prints a
 # one-line banner (never passwords). Outbound email, scheduled automations, AWS credentials and rate limits are
-# forced off in the environment, which beats the env file (dotenv never overwrites).
+# forced off in the environment, which beats the env file (dotenv never overwrites). Refuses a port that is already
+# listening or that a local cloudflared tunnel publishes (ALLOW_PUBLISHED_PORT=1 overrides the tunnel check only).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
@@ -35,6 +36,12 @@ unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 # Validates the target (including the caller's environment overrides); exits 2 with the reason when refused.
 ENV_FILE="$(node scripts/dev/test-target.js "$TARGET" --env-file)" || exit 2
 node scripts/dev/test-target.js "$TARGET" || exit 2
+if [[ "$TARGET" == shared && "$(uname)" == Darwin ]]; then
+   echo "keep this session open: macOS blocks LAN connections for detached processes (EHOSTUNREACH)"
+fi
+
+# Refuses a port that is already listening, or one a local cloudflared tunnel publishes (override: ALLOW_PUBLISHED_PORT=1).
+node scripts/dev/test-target.js --check-port "$PORT" || exit 2
 
 export PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 NODE_V="$(node -v 2>/dev/null || true)"

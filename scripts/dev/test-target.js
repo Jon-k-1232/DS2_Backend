@@ -3,6 +3,7 @@
 //
 //   node scripts/dev/test-target.js gate|shared              # prints the one-line banner
 //   node scripts/dev/test-target.js gate|shared --env-file   # prints the absolute env file path
+//   node scripts/dev/test-target.js --check-port <port>      # refuses a listening or tunnel-published port
 //
 // Exit code 2 (message on stderr, naming keys but never values) when the target is unknown or its settings are
 // refused. Targets:
@@ -10,7 +11,9 @@
 //   shared  .env.shared  the shared LAN test host; refuses loopback DB hosts and anything production-looking.
 // The release gate (scripts/release/*.sh) never uses this module and never reads .env.shared.
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { spawnSync } = require('child_process');
 const dotenv = require('dotenv');
 
 const ROOT = path.resolve(__dirname, '../..');
@@ -155,10 +158,69 @@ function banner(resolved) {
    return `target: ${label} | db ${host}:${resolved.db.port}/${resolved.db.name} | s3 ${safeOrigin(resolved.s3.endpoint)} bucket ${resolved.s3.bucket || '(unset)'}`;
 }
 
-module.exports = { TARGETS, TargetError, resolveTarget, banner, isLoopbackUrl, isGateLoopbackHost, looksLocalHost };
+// True when something is already listening on the TCP port (lsof -nP -iTCP:<port> -sTCP:LISTEN -t).
+function portListening(port) {
+   const res = spawnSync('lsof', ['-nP', `-iTCP:${Number(port)}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8' });
+   return !res.error && String(res.stdout || '').trim() !== '';
+}
+
+// The cloudflared config files (~/.cloudflared/*.yml, *.yaml) that publish localhost:<port> or 127.0.0.1:<port>.
+// Returns their paths; empty when none (or no ~/.cloudflared directory).
+function portPublishedByTunnel(homeDir, port) {
+   const dir = path.join(homeDir, '.cloudflared');
+   let names;
+   try {
+      names = fs.readdirSync(dir);
+   } catch (e) {
+      return [];
+   }
+   const re = new RegExp(`(?<![\\w.-])(?:localhost|127\\.0\\.0\\.1):${Number(port)}(?!\\d)`, 'i');
+   const hits = [];
+   for (const name of names.filter(n => /\.ya?ml$/i.test(n)).sort()) {
+      const file = path.join(dir, name);
+      let text;
+      try {
+         text = fs.readFileSync(file, 'utf8');
+      } catch (e) {
+         continue;
+      }
+      if (re.test(text)) hits.push(file);
+   }
+   return hits;
+}
+
+// Refuses (TargetError) a port that is already listening, or one a local tunnel publishes unless
+// ALLOW_PUBLISHED_PORT=1. Returns the tunnel files that were overridden (empty normally).
+function checkPort(port, options = {}) {
+   const env = options.env || process.env;
+   const homeDir = options.homeDir || os.homedir();
+   const listening = options.portListening || portListening;
+   if (listening(port)) throw new TargetError(`port ${port} is already listening. Stop that process or pick another port.`);
+   const files = portPublishedByTunnel(homeDir, port);
+   if (files.length && env.ALLOW_PUBLISHED_PORT !== '1') {
+      throw new TargetError(`port ${port} is published by a local tunnel (${files.join(', ')}). Pick another port.`);
+   }
+   return files;
+}
+
+module.exports = {
+   TARGETS, TargetError, resolveTarget, banner, isLoopbackUrl, isGateLoopbackHost, looksLocalHost,
+   portListening, portPublishedByTunnel, checkPort
+};
 
 if (require.main === module) {
    const args = process.argv.slice(2);
+   if (args[0] === '--check-port') {
+      try {
+         const overridden = checkPort(args[1]);
+         if (overridden.length) console.error(`test target: ALLOW_PUBLISHED_PORT=1: port ${args[1]} is published by a local tunnel; starting anyway.`);
+      } catch (e) {
+         if (!(e instanceof TargetError)) throw e;
+         console.error(`test target: ${e.message}`);
+         process.exit(2);
+      }
+      process.exit(0);
+   }
    const name = args.find(a => !a.startsWith('--'));
    try {
       const resolved = resolveTarget(name);
