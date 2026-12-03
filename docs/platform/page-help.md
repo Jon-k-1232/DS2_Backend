@@ -17,7 +17,7 @@ Route: `/clients`
 Route: `/work/entries`
 
 - What: Record time and charges for a client and the business doing the work.
-- Use: Choose the client, our business and job before entering work. For money received, open Receive payment from the Payments & Credits menu.
+- Use: Choose the client, our business and job before entering work. For money received, open Receive payment from the Payments & credits menu.
 - Business effect: Billable work adds to unbilled work, not billed revenue until finalized. A billing rule can save a line as not billable; the form then says why. Time rounds up once to the business’s billing increment (six minutes unless the business is set to 1, 5, 10 or 15); actual effort and captured staff cost support reports.
 - Who: Managers, admins, super admins and the legacy owner role can use this page. Only admins and super admins may use Bill anyway, with a reason.
 - Correcting mistakes: Edit or delete unissued work. Bill anyway re-saves the same line as billable; save or undo other edits first. Finalized work is locked; an admin uses a credit memo or Void and rebill. Generated recurring fees are changed through their period controls.
@@ -39,7 +39,7 @@ Route: `/work/review`
 - What: Review imported time, client and job matches, rates and held entries before billing.
 - Use: Resolve missing or incorrect information here; use Business assignments for unresolved tracker business names. A “No matching job” hold lists up to three suggested job types, each with a “Post to …” button that posts the entry to an open job of that type, created only if none exists.
 - Business effect: Only accepted billable work reaches billing. A suggestion counts as posted only when the entry is actually posted; otherwise it stays held. Covered recurring time remains separate from excess billable work; saved corrections retain their actor and reason.
-- Who: Managers, admins, super admins and the legacy owner role can use this page. Managers and admins may use the “Post to …” buttons. In Grouped, managers and admins can post up to 200 lines with the same suggested action and a reason. Check the result for each line. Open entries that need a client match one by one in Needs Review.
+- Who: Managers, admins, super admins and the legacy owner role can use this page. Managers and admins may use the “Post to …” buttons. In Grouped, managers and admins can post up to 200 lines with the same suggested action and a reason. Check the result for each line. Open entries that need a client match one by one in Needs review.
 - Correcting mistakes: Fix unissued work with a reason and recheck the client and business. If a post cannot be confirmed, retry it: the retry cannot post twice. Issued work requires an admin correction document.
 
 ## Business assignments
@@ -172,7 +172,7 @@ Route: `/payments/credits`
 - Who: Managers and admins may view these records. Only admins and super admins may apply adjustments, acting alone with a reason.
 - Correcting mistakes: Admins record actual money returned with date, method, reference and reason. Refunds are permanent journal entries; used or exhausted credit cannot be refunded again.
 
-## Retainers and credits
+## Retainers and deposits
 
 Route: `/payments/retainers`
 
@@ -287,7 +287,7 @@ Route: `/reports/tax-capacity`
 Route: `/reports/account-audit`
 
 - What: Reconcile balances, unbilled work and available funds across clients and businesses.
-- Use: Run a reconciliation when investigating a difference. Choose Explain on a row to open that client’s Explain this account tab, in the business selected here, for the statement-by-statement story and suggested fixes; an Explain fix that sends you here opens the list searched to that client in that business, with Hide $0 app balance off so the client is listed even at a $0 balance. Use the client’s Audit Record for the deterministic change history and immutable evidence documents.
+- Use: Run a reconciliation when investigating a difference. Choose Explain on a row to open that client’s Explain this account tab, in the business selected here, for the statement-by-statement story and suggested fixes; an Explain fix that sends you here opens the list searched to that client in that business, with Hide $0 app balance off so the client is listed even at a $0 balance. Use the client’s Audit record for the deterministic change history and immutable evidence documents.
 - Business effect: The audit compares next-statement and issued-balance calculations without adding duplicate debt. It creates review evidence, not a payment, invoice or adjustment. Full audits run in the background.
 - Who: Super admins can use these reports. Opening or exporting a report does not change the ledger.
 - Correcting mistakes: Investigate findings and correct underlying records through authorized workflows. An audit is not permission to edit sent records or apply non-admin adjustments.
@@ -447,7 +447,7 @@ Route: `/dashboard/app`
 Route: `/clients/:customerId/statements`
 
 - What: The client profile opens on Statements. Review issued statements and their balance history beneath the summary card.
-- Use: Select a business in the card to update the balances and every tab. Hover over a tile for its calculation. Use Hide details or Show details for contact, billing and recurring information. Open a statement for line details and correction documents. Set Statement from and to, then choose Download Statement (PDF) for that business.
+- Use: Select a business in the card to update the balances and every tab. Hover over a tile for its calculation. Use Hide details or Show details for contact, billing and recurring information. Open a statement for line details and correction documents. Set the Statement from and To dates, then choose Download statement (PDF) for that business.
 - Business effect: Original totals stay frozen. Payments and corrections change the current balance. Carry-forward does not reset aging. Records without a business belong to the default business.
 - Who: Managers, admins, super admins and the legacy owner role can use this page.
 - Correcting mistakes: Reprints change nothing. Admins correct sent invoices with linked documents. Use Edit client for contact changes.
@@ -502,24 +502,24 @@ Route: `/clients/:customerId/explain`
 - Who: Managers, admins and super admins can use this tab; employees and the legacy owner role cannot. Fixes marked admin only, and acknowledging an integrity flag, are for admins and super admins; managers can still open the lines behind a tracker-link flag. The Account audit fix is for super admins.
 - Correcting mistakes: Make each correction on the page its fix button opens, then come back and check the card has cleared. An admin can acknowledge an integrity flag with a reason of 3 to 500 characters; each flag shows its business and number, and the confirmation names them, so check you are clearing the right one. The flag opens again if the next check still fails.
 
-## Client AI Audit
+## Client AI audit
 
 Route: `/clients/:customerId/aiAudit`
 
 - What: Review a reconciliation and explanatory findings for this client.
-- Use: Use this to investigate discrepancies. Use Audit Record for the deterministic record-by-record change history.
+- Use: Use this to investigate discrepancies. Use Audit record for the deterministic record-by-record change history.
 - Business effect: An audit reads balances and creates review evidence; it does not issue invoices, record cash or change the amount owed. Findings need review against the underlying records.
 - Who: Super admins can use these reports. Opening or exporting a report does not change the ledger.
 - Correcting mistakes: Correct source records through their supported workflows. An audit finding does not unlock a sent invoice or authorize a non-admin adjustment.
 
-## Audit Record
+## Audit record
 
 Route: `/clients/:customerId/auditRecord`
 
 - What: Read who changed this client’s records, when and why, and create an immutable evidence document.
 - Use: Use the timeline and verification tools to trace an entry. Choose a readable client record or the full evidence record when printing.
 - Business effect: The append-only history links financial changes without posting additional debt, cash or revenue. Printed records preserve the evidence available when created.
-- Who: Admins and super admins can view, verify and print the Audit Record.
+- Who: Admins and super admins can view, verify and print the Audit record.
 - Correcting mistakes: History and printed evidence cannot be edited or deleted. Correct the underlying record through an authorized new action; the original change remains visible.
 
 ## Edit client
