@@ -13,7 +13,7 @@ const protectedByRole = r => r.auth.some(g => /require(?:Manager|Admin|SuperAdmi
 function initialFixtures() {
    return { accountID: 9001, userID: admin, queryUserID: 90011, customerID: customer,
       jobID: job, customerJobID: job, jobCategoryID: 90003, jobTypeID: 900204, workDescriptionID: 90034, notificationID: 91001, pendingID: 91001, flagId: 91001, timesheetEntryID: 91001, entryID: 91002,
-      startDate: '2025-01-01', endDate: today(), staffID: 90011, paymentAmount: 5 };
+      startDate: '2025-01-01', endDate: today(), paymentAmount: 5 };
 }
 
 function transaction(date, fields = {}) {
@@ -160,7 +160,7 @@ function requestFor(route, f) {
       return set({ entityId, customerIds: [91105, 91106], workThroughDate: date }, 'customerIds');
    }
    if (p.startsWith('/time-tracker-staff/')) {
-      if (method === 'POST') return set({ userIds: [90011] }, 'userIds');
+      if (method === 'POST') return set({ userIds: [f.queryUserID] }, 'userIds');
       if (method === 'PUT') return set({ isActive: true }, 'isActive');
    }
    if (p.includes('/records') && p.startsWith('/auditRecord/')) return set({ recordType: 'full_evidence' }, '');

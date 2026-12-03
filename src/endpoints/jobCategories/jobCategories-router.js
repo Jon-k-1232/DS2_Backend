@@ -5,6 +5,7 @@ const { enforceAccountId } = require('../auth/account-scope');
 const jobCategoriesRouter = express.Router();
 jobCategoriesRouter.param('accountID', enforceAccountId);
 const jobCategoriesService = require('./jobCategories-service');
+const { requireObjectBody } = require('../../utils/requestValidation');
 const jsonParser = express.json();
 const { sanitizeFields } = require('../../utils/sanitizeFields');
 const { createGrid } = require('../../utils/gridFunctions');
@@ -12,7 +13,7 @@ const { restoreDataTypesJobCategoriesOnCreate, restoreDataTypesJobCategoriesOnUp
 const jobTypeService = require('../jobType/jobType-service');
 
 // Create a new job category
-jobCategoriesRouter.route('/createJobCategory/:accountID/:userID').post(jsonParser, async (req, res) => {
+jobCategoriesRouter.route('/createJobCategory/:accountID/:userID').post(jsonParser, requireObjectBody('jobCategory'), async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
 
@@ -39,7 +40,7 @@ jobCategoriesRouter.route('/createJobCategory/:accountID/:userID').post(jsonPars
 });
 
 // Edit a job category
-jobCategoriesRouter.route('/updateJobCategory/:accountID/:userID').put(jsonParser, async (req, res) => {
+jobCategoriesRouter.route('/updateJobCategory/:accountID/:userID').put(jsonParser, requireObjectBody('jobCategory'), async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
 
@@ -97,6 +98,7 @@ jobCategoriesRouter.route('/getSingleJobCategory/:jobCategoryID/:accountID/:user
    const db = req.app.get('db');
    const { jobCategoryID, accountID } = req.params;
    const activeJobCategory = await require('../../utils/actorNames')(db,accountID,await jobCategoriesService.getSingleJobCategory(db, jobCategoryID, accountID),'created_by_user_id','created_by_user_name');
+   if (!activeJobCategory.length) return res.status(404).send({ status: 404, message: 'Job category not found.' });
 
    const activeJobCategoriesData = {
       activeJobCategory,

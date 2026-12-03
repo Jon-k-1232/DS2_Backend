@@ -875,6 +875,12 @@ describe('integration: coverage — account / user / auth / notifications / heal
          expect(await db('users').where({ account_id: A }).orderBy('user_id')).to.deep.equal(before);
       });
 
+      it('requires a user object for an update', async () => {
+         const res = await withToken(superToken).put(`/user/updateUser/${A}/${SUPER_ID}`).send({});
+         expect(res.status).to.equal(400);
+         expect(res.body.message).to.match(/user.*object/i);
+      });
+
       itRejectsUnauthenticated('put', () => `/user/updateUser/${A}/${SUPER_ID}`);
 
       it('403s when the URL account is not the caller\'s own (cross-tenant)', async () => {
@@ -1555,9 +1561,10 @@ describe('integration: coverage — account / user / auth / notifications / heal
          expect(res.status).to.equal(400);
       });
 
-      it('not-found: a nonexistent staffID silently no-ops with 200 (GAP — no 404)', async () => {
+      it('not-found: a nonexistent staffID returns 404', async () => {
          const res = await h.as('admin').put(`/time-tracker-staff/${A}/${ADMIN_ID}/999999999`).send({ isActive: true });
-         expect(res.status).to.equal(200);
+         expect(res.status).to.equal(404);
+         expect(res.body.message).to.match(/staff member not found/i);
       });
 
       itRejectsUnauthenticated('put', () => `/time-tracker-staff/${A}/${ADMIN_ID}/${staffId}`);
@@ -1592,9 +1599,10 @@ describe('integration: coverage — account / user / auth / notifications / heal
          expect(row).to.not.exist;
       });
 
-      it('not-found: a nonexistent staffID silently no-ops with 200 (GAP — no 404)', async () => {
+      it('not-found: a nonexistent staffID returns 404', async () => {
          const res = await h.as('admin').delete(`/time-tracker-staff/${A}/${ADMIN_ID}/999999999`);
-         expect(res.status).to.equal(200);
+         expect(res.status).to.equal(404);
+         expect(res.body.message).to.match(/staff member not found/i);
       });
 
       itRejectsUnauthenticated('delete', () => `/time-tracker-staff/${A}/${ADMIN_ID}/999999998`);

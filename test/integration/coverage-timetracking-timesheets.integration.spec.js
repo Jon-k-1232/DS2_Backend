@@ -1247,14 +1247,13 @@ describe('time-tracking + timesheets routes: HTTP coverage (account 9001)', func
          expect(res.body.pagination.totalItems).to.equal(total);
       });
 
-      it('employee may read their own queue; an unknown employee is an empty page', async () => {
+      it('employee may read their own queue and an unknown employee returns 404', async () => {
          const own = await h.as('employee').get(`/timesheets/getTimesheetEntriesByUserID/${ELIZA}/${A}/${ELIZA}`).query({ limit: 500 });
          expect(own.status).to.equal(200);
          own.body.outstandingTimesheetEntries.forEach(r => expect(r.user_id).to.equal(ELIZA));
          const unknown = await h.as('admin').get(`/timesheets/getTimesheetEntriesByUserID/${NOT_FOUND_ID}/${A}/${ADMIN}`);
-         expect(unknown.status).to.equal(200);
-         expect(unknown.body.outstandingTimesheetEntries).to.deep.equal([]);
-         expect(unknown.body.pagination.totalItems).to.equal(0);
+         expect(unknown.status).to.equal(404);
+         expect(unknown.body.message).to.match(/employee not found/i);
       });
 
       it('401 without a valid identity; 403 across tenants', async () => {

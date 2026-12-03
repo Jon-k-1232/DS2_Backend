@@ -1,7 +1,18 @@
-const { positiveIntOrNull } = require('../endpoints/payments/ledger-helpers');
+const { positiveIntOrNull, ruleError } = require('../endpoints/payments/ledger-helpers');
 
-const positiveInteger = value => /^[0-9]+$/.test(value) &&
+const positiveInteger = value => (typeof value === 'number' || typeof value === 'string') && /^[0-9]+$/.test(value) &&
    positiveIntOrNull(value) !== null && Number(value) <= 2147483647;
+
+// Ledger quantities can use four decimals. Currency amounts use cents.
+function nonnegativeAmount(value, label, decimals = 2) {
+   const n = typeof value === 'number' || (typeof value === 'string' && value.trim()) ? Number(value) : NaN;
+   if (!Number.isFinite(n) || n < 0 || n > 99999999.99) {
+      throw ruleError(`${label} must be a number between 0 and 99,999,999.99.`, 400);
+   }
+   if (n !== Number(n.toFixed(decimals))) throw ruleError(`${label} supports at most ${decimals} decimal places.`, 400);
+   return n;
+}
+
 const booleanFilter = value => value === 'true' || value === 'false';
 const textFilter = value => value.trim() !== '' && !value.includes('\0');
 
@@ -27,4 +38,4 @@ const requireObjectBody = (key, message = `${key} must be a non-empty object.`) 
    next();
 };
 
-module.exports = { positiveInteger, booleanFilter, textFilter, validateQuery, requireObjectBody };
+module.exports = { positiveInteger, nonnegativeAmount, booleanFilter, textFilter, validateQuery, requireObjectBody };

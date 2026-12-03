@@ -100,9 +100,9 @@ const isPaymentBilled = async (trx, payment, newestParent) =>
  */
 const assertJobBelongsToCustomer = async (db, customerJobID, customerID, accountID) => {
    const [job] = await jobService.getSingleJob(db, customerJobID, accountID);
-   if (!job) throw new Error('Selected job was not found.');
+   if (!job) throw ruleError('Selected job was not found.', 404);
    if (Number(job.customer_id) !== Number(customerID)) {
-      throw new Error('Selected job does not belong to this client.');
+      throw ruleError('Selected job does not belong to this client.', 409);
    }
    return job;
 };
@@ -767,8 +767,8 @@ const addNewTransaction = async (db, sanitizedNewTransaction) => {
          if (await trx('public.customer_transactions').where({account_id,source_timesheet_entry_id:source.timesheet_entry_id}).first()) throw ruleError('This tracker entry has already been posted.',409);
       }
 
-      await requireAccountRow(trx, 'users', 'user_id', fields.logged_for_user_id, fields.account_id, 'Employee');
-      await requireAccountRow(trx, 'customer_general_work_descriptions', 'general_work_description_id', fields.general_work_description_id, fields.account_id, 'Work description');
+      await requireAccountRow(trx, 'users', 'user_id', fields.logged_for_user_id, fields.account_id, 'Employee', 404);
+      await requireAccountRow(trx, 'customer_general_work_descriptions', 'general_work_description_id', fields.general_work_description_id, fields.account_id, 'Work description', 404);
 
       // Cross-customer job guard - refuse before any writes happen.
       await assertJobBelongsToCustomer(trx, customer_job_id, customer_id, account_id);
@@ -827,14 +827,14 @@ const updateTransactionCore = async (db, { accountId, transaction, actorId, mark
       const fields = markNotBillable ? { ...stored, is_transaction_billable: false } :
          { ...restoreDataTypesTransactionsTableOnUpdate(validateTransactionPrice(transaction, increment, stored)), account_id: accountID };
 
-      await requireAccountRow(trx, 'users', 'user_id', fields.logged_for_user_id, fields.account_id, 'Employee');
+      await requireAccountRow(trx, 'users', 'user_id', fields.logged_for_user_id, fields.account_id, 'Employee', 404);
       if (Number(stored.logged_for_user_id) !== Number(fields.logged_for_user_id)) {
          const reason = String(transaction.costChangeReason || '').trim();
          if (!reason || reason.length > 2000) throw ruleError('Explain the employee change (1 to 2000 characters); their cost rate will be captured for this work.', 400);
          await trx.raw("SELECT set_config('app.cost_change_reason', ?, true)", [reason]);
       }
 
-      await requireAccountRow(trx, 'customer_general_work_descriptions', 'general_work_description_id', fields.general_work_description_id, fields.account_id, 'Work description');
+      await requireAccountRow(trx, 'customer_general_work_descriptions', 'general_work_description_id', fields.general_work_description_id, fields.account_id, 'Work description', 404);
 
       // Cross-customer job guard - refuse before any writes happen.
       await assertJobBelongsToCustomer(trx, fields.customer_job_id, fields.customer_id, accountID);

@@ -9,6 +9,7 @@ jobRouter.param('accountID', enforceAccountId);
 const jobService = require('./job-service');
 const transactionsService = require('../transactions/transactions-service');
 const writeOffsService = require('../writeOffs/writeOffs-service');
+const { requireObjectBody } = require('../../utils/requestValidation');
 const jsonParser = express.json();
 const { sanitizeFields } = require('../../utils/sanitizeFields');
 const { restoreDataTypesJobTableOnCreate, restoreDataTypesJobTableOnUpdate } = require('./jobObjects');
@@ -87,7 +88,7 @@ const sendJobWriteError = (req, res, err) => {
 };
 
 // Create a new job
-jobRouter.route('/createJob/:accountID/:userID').post(jsonParser, async (req, res) => {
+jobRouter.route('/createJob/:accountID/:userID').post(jsonParser, requireObjectBody('job'), async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
 
@@ -132,23 +133,22 @@ jobRouter.route('/getSingleJob/:customerJobID/:accountID/:userID').get(async (re
 
    const activeJobs = await require('../../utils/actorNames')(db,accountID,await jobService.getSingleJob(db, customerJobID, accountID),'created_by_user_id','created_by_user_name');
 
-   if(activeJobs.length){
-      const job=activeJobs[0],root=job.parent_job_id || job.customer_job_id;
-      // An edit may refer to an older version that is absent from the first
-      // page. Hydrate that exact row's labels without loading its client's
-      // history, and keep the raw service used by ledger writers unchanged.
-      const [details] = await jobService.getActiveCustomerJobs(db, accountID, job.customer_id)
-         .where('customer_jobs.customer_job_id', job.customer_job_id);
-      if (details) Object.assign(job, details);
-      const family=db('customer_jobs').where({account_id:Number(accountID)}).where(b=>b.where('customer_job_id',root).orWhere('parent_job_id',root)).select('customer_job_id');
-      job.unbilledBillableLineCount = await jobService.countUnbilledBillableLines(db, accountID, root);
-      job.dependencies={};
-      for(const [kind,table,key] of [['transactions','customer_transactions','transaction_id'],['writeoffs','customer_writeoffs','writeoff_id'],['payments','customer_payments','payment_id']]){
-         const query=db(table).where({account_id:Number(accountID)}).whereIn('customer_job_id',family.clone());
-         const count=await query.clone().count('* as count').first();
-         job.dependencies[kind]=await query.select('*').orderBy(key,'desc').limit(100);
-         job.dependencies[kind+'Count']=Number(count.count);
-      }
+   if (!activeJobs.length) return res.status(404).send({ status: 404, message: 'Job not found.' });
+   const job=activeJobs[0],root=job.parent_job_id || job.customer_job_id;
+   // An edit may refer to an older version that is absent from the first
+   // page. Hydrate that exact row's labels without loading its client's
+   // history, and keep the raw service used by ledger writers unchanged.
+   const [details] = await jobService.getActiveCustomerJobs(db, accountID, job.customer_id)
+      .where('customer_jobs.customer_job_id', job.customer_job_id);
+   if (details) Object.assign(job, details);
+   const family=db('customer_jobs').where({account_id:Number(accountID)}).where(b=>b.where('customer_job_id',root).orWhere('parent_job_id',root)).select('customer_job_id');
+   job.unbilledBillableLineCount = await jobService.countUnbilledBillableLines(db, accountID, root);
+   job.dependencies={};
+   for(const [kind,table,key] of [['transactions','customer_transactions','transaction_id'],['writeoffs','customer_writeoffs','writeoff_id'],['payments','customer_payments','payment_id']]){
+      const query=db(table).where({account_id:Number(accountID)}).whereIn('customer_job_id',family.clone());
+      const count=await query.clone().count('* as count').first();
+      job.dependencies[kind]=await query.select('*').orderBy(key,'desc').limit(100);
+      job.dependencies[kind+'Count']=Number(count.count);
    }
    const activeJobData = {
       activeJobs,
@@ -189,7 +189,7 @@ jobRouter.get('/getJobs/:accountID/:userID',readJobs);
 jobRouter.get('/getActiveCustomerJobs/:accountID/:userID/:customerID',readJobs);
 
 // Update a job
-jobRouter.route('/updateJob/:accountID/:userID').put(jsonParser, async (req, res) => {
+jobRouter.route('/updateJob/:accountID/:userID').put(jsonParser, requireObjectBody('job'), async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
 

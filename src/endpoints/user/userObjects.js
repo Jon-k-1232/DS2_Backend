@@ -1,3 +1,5 @@
+const { nonnegativeAmount } = require('../../utils/requestValidation');
+
 // Canonical access_level values. Must match DS2_Frontend's AccessSelections.js
 // dropdown (`['Super Admin', 'Admin', 'Manager', 'User']`) exactly, since the
 // frontend's role gates (SuperAdminAccess.js / AdminProtectedAccess.js /
@@ -23,12 +25,16 @@ const normalizeAccessLevel = rawValue => {
   return match;
 };
 
+// Both rate columns are nullable NUMERIC(10,2). Keep omitted update fields
+// undefined so a partial edit preserves the employee's existing rates.
+const userRate = (value, label) => value == null ? value : nonnegativeAmount(value, label);
+
 const restoreDataTypesUserOnCreate = userData => ({
   account_id: Number(userData.accountID),
   email: userData.userEmail,
   display_name: userData.userDisplayName,
-  cost_rate: Number(userData.costRate),
-  billing_rate: Number(userData.billingRate),
+  cost_rate: userRate(userData.costRate, 'Cost rate'),
+  billing_rate: userRate(userData.billingRate, 'Billing rate'),
   job_title: userData.role,
   access_level: userData.accessLevel,
   // Default to active only when the caller omits the field entirely;
@@ -52,8 +58,8 @@ const restoreDataTypesUserOnUpdate = userData => ({
   account_id: userData.accountID,
   email: userData.userEmail,
   display_name: userData.userDisplayName,
-  cost_rate: userData.costRate,
-  billing_rate: userData.billingRate,
+  cost_rate: userRate(userData.costRate, 'Cost rate'),
+  billing_rate: userRate(userData.billingRate, 'Billing rate'),
   job_title: userData.role,
   access_level: userData.accessLevel,
   is_user_active: optionalActiveBoolean(userData.isUserActive),

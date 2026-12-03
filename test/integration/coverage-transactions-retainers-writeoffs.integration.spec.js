@@ -840,21 +840,21 @@ describe('integration: transactions / retainers / write-offs route coverage', fu
          expect(employeeRes.status).to.equal(403);
       });
 
-      it('not-found: a nonexistent transaction id is refused in the app envelope ({ status: 404 }), like getSingleRetainer', async () => {
+      it('not-found: a nonexistent transaction id returns HTTP 404', async () => {
          const cust = await makeCustomer('txn-single-notfound');
          const res = await h.as('admin').get(routes.getSingleTransaction(cust.customerId, 999999999));
-         expect(res.status).to.equal(200);
+         expect(res.status).to.equal(404);
          const body = expectEnvelopeRefused(res, /No matching transaction record found/, 'getSingleTransaction missing row');
          expect(body.status).to.equal(404);
          expect(body.activeTransactionsData).to.equal(undefined);
       });
 
-      it('validation failure: a non-numeric transaction id is the same clean 404 refusal, not a raw HTTP 500', async () => {
+      it('validation failure: a non-numeric transaction id returns HTTP 400', async () => {
          const cust = await makeCustomer('txn-single-badid');
          const res = await h.as('admin').get(routes.getSingleTransaction(cust.customerId, 'not-a-number'));
-         expect(res.status).to.equal(200);
-         const body = expectEnvelopeRefused(res, /No matching transaction record found/, 'getSingleTransaction non-numeric id');
-         expect(body.status).to.equal(404);
+         expect(res.status).to.equal(400);
+         const body = expectEnvelopeRefused(res, /valid client and transaction IDs/, 'getSingleTransaction non-numeric id');
+         expect(body.status).to.equal(400);
       });
    });
 
