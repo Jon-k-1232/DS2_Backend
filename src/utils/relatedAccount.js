@@ -1,13 +1,13 @@
 // Resolve submitted references using the authenticated account. Individual FKs
 // alone cannot prove that two rows belong to the same tenant.
-const requireAccountRow = async (db, table, idColumn, id, accountId, label) => {
+const requireAccountRow = async (db, table, idColumn, id, accountId, label, missingStatus = 422) => {
    const numericId = Number(id);
    const row = Number.isInteger(numericId) && numericId > 0
       ? await db(table).where({ [idColumn]: numericId, account_id: Number(accountId) }).first()
       : null;
    if (!row) {
       const error = new Error(`${label} not found in this account.`);
-      error.status = error.statusCode = 422;
+      error.status = error.statusCode = missingStatus;
       throw error;
    }
    return row;

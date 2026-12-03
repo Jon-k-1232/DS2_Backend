@@ -1,6 +1,9 @@
 const { sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const express = require('express');
+const { requireObjectBody, positiveInteger } = require('../../utils/requestValidation');
+const { validLedgerDate } = require('../../utils/ledgerInput');
+const { validateTransactionIds } = require('./transactionsObjects');
 const jsonParser = express.json();
 const { sanitizeFields } = require('../../utils/sanitizeFields');
 const { enforceAccountId } = require('../auth/account-scope');
@@ -25,6 +28,11 @@ async function recurringChange(req, res) {
    try {
       const row = await req.app.get('db')('recurring_charge_occurrences').where({ account_id: req.user.account_id, transaction_id: Number(transactionId) }).first();
       if (!row) return false;
+      const { customerID } = req.body.transaction;
+      if (customerID !== undefined) {
+         if (!positiveInteger(customerID)) return res.status(400).send({ status: 400, message: 'Enter a valid client ID.' });
+         if (Number(customerID) !== Number(row.customer_id)) return res.status(404).send({ status: 404, message: 'Transaction was not found.' });
+      }
       if (req.method !== 'DELETE') return res.status(409).send({ status: 409, message: 'Edit recurring charges in Billing → Recurring plans so the period and reason stay together.' });
       const result = await require('../recurringCustomer/recurring-billing').changeOccurrence(req.app.get('db'), {
          accountId: Number(req.user.account_id), actorId: Number(req.user.user_id), occurrenceId: row.occurrence_id,
@@ -75,9 +83,10 @@ function manualFields(body = {}) {
 }
 
 // Create a new transaction
-transactionsRouter.route('/createTransaction/:accountID/:userID').post(jsonParser, async (req, res) => {
+transactionsRouter.route('/createTransaction/:accountID/:userID').post(jsonParser, requireObjectBody('transaction'), async (req, res, next) => {
    const db = req.app.get('db');
    try {
+      validateTransactionIds(req.body.transaction);
       const sanitizedNewTransaction = manualFields(req.body);
       // Trust the account from the (guard-verified) URL, never the request body.
       const accountID = Number(req.params.accountID);
@@ -95,22 +104,17 @@ transactionsRouter.route('/createTransaction/:accountID/:userID').post(jsonParse
 
       const { billableBlockedBy, ...row } = created;
       return sendUpdatedTableWith200Response(db, res, accountID, { billableBlockedBy, changed: { transactions: [row] } });
-   } catch (err) {
-      if (sendDatabaseError(err, req, res)) return;
-      if (err.code === 'BILLABILITY_OVERRIDE') return res.status(err.statusCode).send({ status: err.statusCode, message: err.message });
-      console.log(err);
-      res.send({
-         message: err.message || 'An error occurred while creating the transaction.',
-         status: 500
-      });
+   } catch (error) {
+      if (!sendDatabaseError(error, req, res)) next(error);
    }
 });
 
 // Update a transaction
-transactionsRouter.route('/updateTransaction/:accountID/:userID').put(jsonParser, async (req, res) => {
+transactionsRouter.route('/updateTransaction/:accountID/:userID').put(jsonParser, requireObjectBody('transaction'), async (req, res, next) => {
    const db = req.app.get('db');
    try {
       if (await recurringChange(req, res)) return;
+      validateTransactionIds(req.body.transaction, req.method);
       // Trust the account from the (guard-verified) URL, never the request body.
       const accountID = Number(req.params.accountID);
       const { warning, transaction, billableBlockedBy } = await updateTransactionCore(db, {
@@ -121,18 +125,16 @@ transactionsRouter.route('/updateTransaction/:accountID/:userID').put(jsonParser
 
       await sendUpdatedTableWith200Response(db, res, accountID, {warning,billableBlockedBy,changed:{transactions:[transaction]}});
    } catch (error) {
-      if (sendDatabaseError(error, req, res)) return;
-      // P0409: the database refused to change frozen retainer evidence (a conflict, not a server fault).
-      const status = error.statusCode || (error.code === 'P0409' ? 409 : 500);
-      res.status(status).send({ message: error.message || 'An error occurred while updating the transaction.', status });
+      if (!sendDatabaseError(error, req, res)) next(error);
    }
 });
 
 // Delete a transaction
-transactionsRouter.route('/deleteTransaction/:accountID/:userID').delete(async (req, res) => {
+transactionsRouter.route('/deleteTransaction/:accountID/:userID').delete(requireObjectBody('transaction'), async (req, res, next) => {
    const db = req.app.get('db');
    try {
       if (await recurringChange(req, res)) return;
+      validateTransactionIds(req.body.transaction, req.method);
       // Trust the account from the (guard-verified) URL, never the request body.
       const accountID = Number(req.params.accountID);
       const { warning, transaction } = await deleteTransactionCore(db, {
@@ -143,14 +145,7 @@ transactionsRouter.route('/deleteTransaction/:accountID/:userID').delete(async (
 
       await sendUpdatedTableWith200Response(db, res, accountID, {warning,changed:{deletedTransactions:[transaction.transaction_id]}});
    } catch (error) {
-      if (sendDatabaseError(error, req, res)) return;
-      console.log(error);
-      // The frontend reads the outcome from the body of an HTTP 200 envelope; the body carries the error's real status.
-      const status = error.statusCode || (error.code === 'P0409' ? 409 : 500);
-      res.send({
-         message: error.message || 'An error occurred while deleting the transaction.',
-         status
-      });
+      if (!sendDatabaseError(error, req, res)) next(error);
    }
 });
 
@@ -214,20 +209,19 @@ transactionsRouter.route('/exportTransactions/:accountID/:userID').get(async (re
    }
 });
 
-// Get a specific transaction. A non-numeric or unknown id is a clean refusal
-// in the app's envelope (like getSingleRetainer), never an empty success or a
-// raw 500 from Postgres rejecting the cast.
+// Get a specific transaction.
 transactionsRouter.route('/getSingleTransaction/:customerID/:transactionID/:accountID/:userID').get(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
-   const customerID = Number(req.params.customerID);
-   const transactionID = Number(req.params.transactionID);
+   const { customerID, transactionID } = req.params;
 
    try {
-      const isId = value => Number.isSafeInteger(value) && value > 0;
-      const transactionData = isId(customerID) && isId(transactionID) ? await transactionsService.getSingleTransaction(db, accountID, customerID, transactionID) : [];
+      if (!positiveInteger(customerID) || !positiveInteger(transactionID)) {
+         return res.status(400).send({ status: 400, message: 'Enter valid client and transaction IDs.' });
+      }
+      const transactionData = await transactionsService.getSingleTransaction(db, accountID, Number(customerID), Number(transactionID));
       if (!transactionData.length) {
-         return res.send({ message: 'No matching transaction record found.', status: 404 });
+         return res.status(404).send({ message: 'No matching transaction record found.', status: 404 });
       }
 
       const activeTransactionsData = {
@@ -243,7 +237,7 @@ transactionsRouter.route('/getSingleTransaction/:customerID/:transactionID/:acco
    } catch (error) {
       if (sendDatabaseError(error, req, res)) return;
       console.log(error);
-      res.send({
+      res.status(500).send({
          message: 'Failure to retrieve single transaction.',
          status: 500
       });
@@ -254,13 +248,14 @@ transactionsRouter.route('/getSingleTransaction/:customerID/:transactionID/:acco
 transactionsRouter.route('/fetchEmployeeTransactions/:startDate/:endDate/:accountID/:userID').get(async (req, res) => {
    const db = req.app.get('db');
    const { startDate, endDate, accountID } = req.params;
-   const startingDate = startDate ? startDate : dayjs(startDate).format();
-   const endingDate = endDate ? endDate : dayjs(endDate).format();
+   if (!validLedgerDate(startDate) || !validLedgerDate(endDate)) {
+      return res.status(400).send({ status: 400, message: 'Enter valid start and end dates.' });
+   }
 
    try {
       const [activeUsers, transactions] = await Promise.all([
          await accountUserService.getActiveAccountUsers(db, accountID),
-         await transactionsService.getTransactionsBetweenDates(db, accountID, dayjs(startingDate).format(), dayjs(endingDate).format())
+         await transactionsService.getTransactionsBetweenDates(db, accountID, dayjs(startDate).format(), dayjs(endDate).format())
       ]);
 
       const userTime = fetchUserTime(activeUsers, transactions, 'Time');

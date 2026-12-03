@@ -244,6 +244,9 @@ function moneyCheck(route, spec, data) {
 function capture(r, d, f) {
    if (!d || r.method === 'DELETE') return;
    const p = r.path;
+   if (p === '/time-tracker-staff/:accountID/:userID' && r.method === 'POST') {
+      mark(f, 'staffID', d.staff?.find(row => Number(row.user_id) === f.queryUserID)?.id);
+   }
    if (p === '/billing-entities' && r.method === 'POST') mark(f, 'destinationID', d.entity?.billing_entity_id);
    if (p === '/billing-entities/:entityID' || p.endsWith('/logo')) mark(f, 'entityVersion', d.entity?.version);
    if (p.endsWith('/aliases')) mark(f, 'aliasID', d.alias?.alias_id);
@@ -643,5 +646,5 @@ async function main() {
       process.exitCode = report.incomplete ? 2 : report.counts.failed ? 1 : report.counts.skipped ? 2 : 0;
    }
 }
-module.exports = { runId, target, resourcePath, diagnose, hasDiagnosticLeak, excerpt, invalidCases, missingFixtures, moneyScenario, moneyCheck };
+module.exports = { runId, target, resourcePath, diagnose, hasDiagnosticLeak, excerpt, invalidCases, missingFixtures, moneyScenario, moneyCheck, capture };
 if (require.main === module) main().catch(() => { console.error('Could not write the API matrix report.'); process.exitCode = 1; });

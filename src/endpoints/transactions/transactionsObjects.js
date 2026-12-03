@@ -1,3 +1,18 @@
+const { ruleError } = require('../payments/ledger-helpers');
+const { positiveInteger } = require('../../utils/requestValidation');
+
+function validateTransactionIds(transaction, method) {
+   const fields = { customerID: 'client' };
+   if (method === 'PUT' || method === 'DELETE') fields.transactionID = 'transaction';
+   if (method !== 'DELETE') {
+      Object.assign(fields, { customerJobID: 'job', loggedForUserID: 'employee', selectedGeneralWorkDescriptionID: 'work description' });
+      if (transaction.selectedJobID != null) fields.selectedJobID = 'job';
+   }
+   for (const [field, label] of Object.entries(fields)) {
+      if (!positiveInteger(transaction[field])) throw ruleError(`Enter a valid ${label} ID.`, 400);
+   }
+}
+
 /**
  * Normalizes a transaction_type value to the canonical casing the rest of
  * the app expects ('Time' / 'Charge'), case-insensitively. Throws a clear
@@ -10,7 +25,7 @@ const normalizeTransactionType = value => {
    const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
    if (normalized === 'time') return 'Time';
    if (normalized === 'charge') return 'Charge';
-   throw new Error(`Invalid transaction_type: "${value}". Must be "Time" or "Charge".`);
+   throw ruleError('Invalid transaction_type. Must be "Time" or "Charge".', 400);
 };
 
 /**
@@ -137,6 +152,7 @@ const createPaymentObjectFromTransaction = data => ({
 
 module.exports = {
    normalizeTransactionType,
+   validateTransactionIds,
    nullableString,
    parseBooleanFlag,
    restoreDataTypesTransactionsTableOnCreate,

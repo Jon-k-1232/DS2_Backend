@@ -51,6 +51,17 @@ function expectPosted(db) {
    });
 }
 
+function postTracker(db, patch = {}) {
+   const route = router.stack.find(layer => layer.route?.path.startsWith('/moveToTransactions/')).route;
+   const request = { app: { get: () => db }, user: { access_level: 'Manager', user_id: 7 }, params: { accountID: accountId },
+      body: { entry: { timesheetEntryID: 42, customerID: 55, customerJobID: 3, loggedForUserID: 7,
+         selectedGeneralWorkDescriptionID: 4, transactionType: 'Time', transactionDate: entry.date, quantity: 0.2, totalTransaction: 27.50, ...patch } } };
+   return new Promise((resolve, reject) => {
+      const res = { status(code) { this.code = code; return this; }, json(body) { resolve({ code: this.code, body }); } };
+      route.stack[1].handle(request, res, reject);
+   });
+}
+
 describe('tracker posting uses the resolved business increment', () => {
    it('auto-inserts seven minutes at five-minute increments', async () => {
       const db = fixture();
@@ -63,15 +74,31 @@ describe('tracker posting uses the resolved business increment', () => {
 
    it('recomputes a manual tracker post from the claimed duration and business', async () => {
       const db = fixture();
-      const route = router.stack.find(layer => layer.route?.path.startsWith('/moveToTransactions/')).route;
-      const request = { app: { get: () => db }, user: { access_level: 'Manager', user_id: 7 }, params: { accountID: accountId },
-         body: { entry: { timesheetEntryID: 42, customerID: 55, customerJobID: 3, loggedForUserID: 7,
-            selectedGeneralWorkDescriptionID: 4, transactionType: 'Time', transactionDate: entry.date, quantity: 0.2, totalTransaction: 27.50 } } };
-      const result = await new Promise((resolve, reject) => {
-         const res = { status(code) { this.code = code; return this; }, json(body) { resolve({ code: this.code, body }); } };
-         route.stack[1].handle(request, res, reject);
-      });
+      const result = await postTracker(db);
       expect(result.code, result.body.message).to.equal(200);
       expectPosted(db);
+   });
+
+   it('rejects malformed selected jobs and totals before posting work', async () => {
+      for (const patch of [{ selectedJobID: 'abc' }, { selectedJobID: 2.5 }, { totalTransaction: -1 }, { totalTransaction: 'abc' }]) {
+         const db = fixture();
+         const result = await postTracker(db, patch);
+         expect(result.code).to.equal(400);
+         expect(result.body.message).to.match(/job ID|transaction total/i);
+         expect(db._store.timesheet_entries[0].is_processed).to.equal(false);
+         expect(db._store.customer_transactions).to.be.empty;
+      }
+   });
+
+   it('returns 404 and rolls back the claim for missing and other-account clients', async () => {
+      for (const customerID of [66, 99]) {
+         const db = fixture();
+         db._store.customers.push({ account_id: accountId + 1, customer_id: 66 });
+         const result = await postTracker(db, { customerID });
+         expect(result.code, result.body.message).to.equal(404);
+         expect(result.body.message).to.match(/client not found/i);
+         expect(db._store.timesheet_entries[0].is_processed).to.equal(false);
+         expect(db._store.customer_transactions).to.be.empty;
+      }
    });
 });

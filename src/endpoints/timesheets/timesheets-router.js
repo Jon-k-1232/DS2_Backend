@@ -19,9 +19,11 @@ const transactionsService = require('../transactions/transactions-service');
 const accountUserService = require('../user/user-service');
 const jsonParser = express.json();
 const { sanitizeFields } = require('../../utils/sanitizeFields');
+const { positiveInteger, nonnegativeAmount } = require('../../utils/requestValidation');
+const { requireAccountRow } = require('../../utils/relatedAccount');
 const { addNewTransaction } = require('../transactions/sharedTransactionFunctions');
 const { createGrid } = require('../../utils/gridFunctions');
-const { restoreDataTypesTransactionsTableOnCreate } = require('../transactions/transactionsObjects');
+const { restoreDataTypesTransactionsTableOnCreate, validateTransactionIds } = require('../transactions/transactionsObjects');
 const dayjs = require('dayjs');
 const { kickOffAutoIngestForEntryIds, _isAccountAllowed: _isAutoIngestAllowed } = require('./auto-ingest-runner');
 const timesheetsServiceLocal = require('./timesheets-service');
@@ -148,8 +150,16 @@ timesheetsRouter.route('/ai/kickoff/:accountID/:userID').post(
    })
 );
 
+const requireEmployee = asyncHandler(async (req, res, next) => {
+   const { accountID, queryUserID } = req.params;
+   if (!positiveInteger(queryUserID)) return res.status(400).json({ status: 400, message: 'Enter a valid employee ID.' });
+   await requireAccountRow(req.app.get('db'), 'users', 'user_id', queryUserID, accountID, 'Employee', 404);
+   next();
+});
+
 // Get Timesheet Entries By User ID
 timesheetsRouter.route('/getTimesheetEntriesByUserID/:queryUserID/:accountID/:userID').get(
+   requireEmployee,
    asyncHandler(async (req, res) => {
       const db = req.app.get('db');
       const { accountID, queryUserID } = req.params;
@@ -189,6 +199,7 @@ timesheetsRouter.route('/getTimesheetEntriesByUserID/:queryUserID/:accountID/:us
 
 // getTimesheetEntriesByUserID
 timesheetsRouter.route('/getAllTimesheetsForEmployeeByUserID/:queryUserID/:accountID/:userID').get(
+   requireEmployee,
    asyncHandler(async (req, res) => {
       const db = req.app.get('db');
       const { accountID, queryUserID } = req.params;
@@ -217,6 +228,7 @@ timesheetsRouter.route('/getAllTimesheetsForEmployeeByUserID/:queryUserID/:accou
 );
 
 timesheetsRouter.route('/fetchTimesheetsByMonth/:queryUserID/:accountID/:userID').get(
+   requireEmployee,
    asyncHandler(async (req, res) => {
       const db = req.app.get('db');
       const { accountID, queryUserID } = req.params;
@@ -306,6 +318,8 @@ timesheetsRouter.route('/moveToTransactions/:accountID/:userID').post(
             return res.status(400).json({ status: 400, message: 'A valid timesheetEntryID is required to move a timesheet entry to transactions.' });
          }
 
+         validateTransactionIds(sanitizedEntry);
+         if (sanitizedEntry.totalTransaction !== undefined) nonnegativeAmount(sanitizedEntry.totalTransaction, 'Transaction total');
          const newTransaction = restoreDataTypesTransactionsTableOnCreate({ ...sanitizedEntry, account_id: accountIdNumber });
 
          // The actor who applied this entry is always the authenticated
@@ -402,7 +416,7 @@ timesheetsRouter.route('/moveToTransactions/:accountID/:userID').post(
       } catch (err) {
          if (sendDatabaseError(err, req, res)) return;
          if(err.statusCode)err.status=err.statusCode;
-         if ([400, 403, 409].includes(err.status)) {
+         if ([400, 403, 404, 409].includes(err.status)) {
             return res.status(err.status).json({ status: err.status, message: err.message });
          }
          console.error(`[${new Date().toISOString()}] Error moving timesheet entry to transactions: ${err.message}`);

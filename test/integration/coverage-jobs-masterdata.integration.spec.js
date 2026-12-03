@@ -363,10 +363,10 @@ describe('Jobs / master-data HTTP route coverage (job, jobCategories, jobTypes, 
          expect(res.status).to.equal(403);
       });
 
-      it('returns a clean empty result for a not-found id (no crash)', async () => {
+      it('returns 404 for a missing record', async () => {
          const res = await h.as('admin').get(`/jobs/getSingleJob/${NOT_FOUND_ID}/${h.accountID}/${h.adminUserID}`);
-         const body = expectEnvelopeOk(res, 'getSingleJob not-found');
-         expect(body.activeJobData.activeJobs).to.deep.equal([]);
+         expect(res.status).to.equal(404);
+         expectEnvelopeRefused(res, /not found/i, 'getSingleJob not-found');
       });
    });
 
@@ -1021,10 +1021,10 @@ describe('Jobs / master-data HTTP route coverage (job, jobCategories, jobTypes, 
          expect(res.status).to.equal(403);
       });
 
-      it('returns a clean empty result for a not-found id (no crash)', async () => {
+      it('returns 404 for a missing record', async () => {
          const res = await h.as('admin').get(`/jobCategories/getSingleJobCategory/${NOT_FOUND_ID}/${h.accountID}/${h.adminUserID}`);
-         const body = expectEnvelopeOk(res, 'getSingleJobCategory not-found');
-         expect(body.activeJobCategoriesData.activeJobCategory).to.deep.equal([]);
+         expect(res.status).to.equal(404);
+         expectEnvelopeRefused(res, /not found/i, 'getSingleJobCategory not-found');
       });
    });
 
@@ -1105,10 +1105,10 @@ describe('Jobs / master-data HTTP route coverage (job, jobCategories, jobTypes, 
          expect(res.status).to.equal(403);
       });
 
-      it('returns a clean empty result for a not-found id (no crash)', async () => {
+      it('returns 404 for a missing record', async () => {
          const res = await h.as('admin').get(`/jobTypes/getSingleJobType/${NOT_FOUND_ID}/${h.accountID}/${h.adminUserID}`);
-         const body = expectEnvelopeOk(res, 'getSingleJobType not-found');
-         expect(body.activeJobData.activeJobs).to.deep.equal([]);
+         expect(res.status).to.equal(404);
+         expectEnvelopeRefused(res, /not found/i, 'getSingleJobType not-found');
       });
    });
 
@@ -1318,10 +1318,10 @@ describe('Jobs / master-data HTTP route coverage (job, jobCategories, jobTypes, 
          expect(res.status).to.equal(403);
       });
 
-      it('returns a clean empty result for a not-found id (no crash)', async () => {
+      it('returns 404 for a missing record', async () => {
          const res = await h.as('admin').get(`/workDescriptions/getSingleWorkDescription/${NOT_FOUND_ID}/${h.accountID}/${h.adminUserID}`);
-         const body = expectEnvelopeOk(res, 'getSingleWorkDescription not-found');
-         expect(body.activeWorkDescriptionData.workDescriptionData).to.deep.equal([]);
+         expect(res.status).to.equal(404);
+         expectEnvelopeRefused(res, /not found/i, 'getSingleWorkDescription not-found');
       });
    });
 

@@ -14,6 +14,7 @@ userRouter.param('accountID', enforceAccountId);
 // including a user looking up their own record (see fix below).
 userRouter.param('userID', enforceSelfOrPrivileged);
 const accountUserService = require('./user-service');
+const { requireObjectBody } = require('../../utils/requestValidation');
 const jsonParser = express.json();
 const { sanitizeFields } = require('../../utils/sanitizeFields');
 const { createGrid } = require('../../utils/gridFunctions');
@@ -42,7 +43,7 @@ const assertNotLastSuperAdmin = async (db, accountID, targetUser, targetUserID, 
 userRouter
    .route('/createUser/:accountID/:userID')
    .all(requireSuperAdmin)
-   .post(jsonParser, async (req, res) => {
+   .post(jsonParser, requireObjectBody('user'), async (req, res) => {
       const db = req.app.get('db');
       const { accountID } = req.params;
 
@@ -63,7 +64,7 @@ userRouter
       } catch (err) {
          if (sendDatabaseError(err, req, res)) return;
          console.log(err);
-         const status = err.status || 500;
+         const status = err.statusCode || err.status || 500;
          res.status(status).send({
             message: err.message || 'An error occurred while creating the user.',
             status
@@ -75,7 +76,7 @@ userRouter
 userRouter
    .route('/updateUser/:accountID/:userID')
    .all(requireSuperAdmin)
-   .put(jsonParser, async (req, res) => {
+   .put(jsonParser, requireObjectBody('user'), async (req, res) => {
       const db = req.app.get('db');
       const { accountID } = req.params;
 
@@ -118,7 +119,7 @@ userRouter
       } catch (err) {
          if (sendDatabaseError(err, req, res)) return;
          console.log(err);
-         const status = err.status || 500;
+         const status = err.statusCode || err.status || 500;
          res.status(status).send({
             message: err.message || 'An error occurred while updating the user.',
             status

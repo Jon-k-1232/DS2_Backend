@@ -58,19 +58,21 @@ const timeTrackerStaffService = {
    },
 
    async updateStatus(db, accountID, staffID, isActive) {
-      await db('time_tracker_staff as tts')
+      const affected = await db('time_tracker_staff as tts')
          .update({ is_active: !!isActive })
          .where('tts.id', staffID)
          .whereIn('tts.user_id', filterToAccount(db, accountID));
+      if (!affected) throw Object.assign(new Error('Time tracker staff member not found.'), { status: 404 });
 
       return listBaseQuery(db, accountID);
    },
 
    async deleteById(db, accountID, staffID) {
-      await db('time_tracker_staff as tts')
+      const affected = await db('time_tracker_staff as tts')
          .where('tts.id', staffID)
          .whereIn('tts.user_id', filterToAccount(db, accountID))
          .delete();
+      if (!affected) throw Object.assign(new Error('Time tracker staff member not found.'), { status: 404 });
 
       return listBaseQuery(db, accountID);
    }

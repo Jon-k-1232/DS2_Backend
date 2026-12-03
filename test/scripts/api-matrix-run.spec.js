@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const rows = require('../../docs/platform/api-inventory.json');
 const { requestFor, initialFixtures, protectedByRole, missingId } = require('../../scripts/api-matrix/cases');
 const { target, invalidCases, resourcePath, diagnose, hasDiagnosticLeak, excerpt,
-   missingFixtures, moneyScenario, moneyCheck } = require('../../scripts/api-matrix/run');
+   missingFixtures, moneyScenario, moneyCheck, capture } = require('../../scripts/api-matrix/run');
 
 const route = (method, path) => {
    const row = rows.find(r => r.method === method && r.path === path);
@@ -16,6 +16,21 @@ const variants = (r, spec) => new Map([...invalidCases(r, spec, fixtures)].map((
 const json = (status, data) => ({ status, data, raw: JSON.stringify(data), type: 'application/json' });
 
 describe('API matrix runner (offline)', function () {
+   it('uses the created staff membership ID when updating and deleting staff', () => {
+      const f = initialFixtures();
+      const create = route('POST', '/time-tracker-staff/:accountID/:userID');
+      const [userId] = requestFor(create, f).body.userIds;
+      for (const method of ['PUT', 'DELETE']) {
+         const change = route(method, create.path + '/:staffID');
+         assert.deepEqual(missingFixtures(change, requestFor(change, f)), ['staffID']);
+      }
+      capture(create, { staff: [{ user_id: userId + 1, id: 71 }, { user_id: userId, id: 72 }] }, f);
+      for (const method of ['PUT', 'DELETE']) {
+         const change = route(method, create.path + '/:staffID');
+         assert.equal(requestFor(change, f).params.staffID, 72);
+      }
+   });
+
    it('accepts the default origin and the launcher private database', function () {
       assert.equal(target({}).origin, 'http://127.0.0.1:8003');
       assert.equal(target({ API_BASE: 'http://127.0.0.1:8123/', PGHOST: '/tmp/ds2-api-matrix.ABC123',
