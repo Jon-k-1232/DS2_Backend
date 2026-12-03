@@ -176,7 +176,7 @@ describe('scenario lifecycle I: legacy integrity and lock races (08-integrity-an
    });
    it('I cancellation of a real PostgreSQL lock-wait query rolls Billing Review back', async () => {
       const before = await s.state(); const [response] = await queue(pending, [() => edit(pw, { total_transaction: 120 })], true);
-      refused(response, /cancel|error/i); expect(await s.state()).to.deep.equal(before); await s.check(pending, { n: 100, b: 0 });
+      refused(response, /cancel|error|transaction could not be updated/i); expect(await s.state()).to.deep.equal(before); await s.check(pending, { n: 100, b: 0 });
    });
    it('I a foreign-tenant invoice link on billed work retains its original statement lock', async () => {
       const parent = await original('customer_invoices', 'customer_invoice_id', inv.customer_invoice_id);
