@@ -40,6 +40,14 @@ const scheduledAutomations = (getDb = () => null) => {
          catch (error) { console.error('[integrity] daily check failed:', error.message); }
       }
    });
+   // Nightly 2:30 AM AZ: full audit chain verification of every account (migration 064). The
+   // Audit record view only checks what is new since its last checkpoint; this re-hashes all of it.
+   schedule.scheduleJob({ rule: '30 2 * * *', tz: 'America/Phoenix' }, async () => {
+      const db = getDb();
+      if (!db) return;
+      try { await require('./automationScripts/auditVerification').runNightlyVerification(db); }
+      catch (error) { console.error('[audit] nightly verification failed:', error.message); }
+   });
 };
 
 module.exports = { scheduledAutomations };

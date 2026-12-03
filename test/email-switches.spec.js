@@ -24,7 +24,7 @@ const fresh = (relative, stubs = {}) => {
 };
 
 describe('H0 email and scheduled automation switches', () => {
-   const keys = ['NODE_ENV', 'SEND_REAL_EMAIL', 'RUN_SCHEDULED_AUTOMATIONS', 'EMAIL_OUTBOX_DIR', 'REPLY_TO_EMAIL'];
+   const keys = ['NODE_ENV', 'SEND_REAL_EMAIL', 'RUN_SCHEDULED_AUTOMATIONS', 'EMAIL_OUTBOX_DIR', 'REPLY_TO_EMAIL', 'METRICS_EMF'];
    let savedEnv, savedConsole, logs, warnings, temporaryDirectory, constructed, commands, sender, sesError;
    const suppressed = () => logs.filter(line => line.startsWith('{')).map(line => JSON.parse(line)).filter(row => row.event === 'email_suppressed');
    const makeSender = (from = 'sender@example.invalid') => fresh('src/utils/email/sendEmail.js', {
@@ -50,6 +50,7 @@ describe('H0 email and scheduled automation switches', () => {
       process.env.RUN_SCHEDULED_AUTOMATIONS = 'false';
       delete process.env.EMAIL_OUTBOX_DIR;
       delete process.env.REPLY_TO_EMAIL;
+      delete process.env.METRICS_EMF;
       logs = []; warnings = []; commands = []; constructed = 0; sesError = null;
       savedConsole = { log: console.log, warn: console.warn, error: console.error };
       console.log = (...args) => logs.push(args.join(' '));
@@ -285,10 +286,12 @@ describe('H0 email and scheduled automation switches', () => {
          let scheduled = 0;
          const orchestrator = fresh('src/automations/automationOrchestrator.js', {
             'node-schedule': { scheduleJob: () => { scheduled += 1; } },
-            './automationScripts/timeTrackerReminders': {}
+            './automationScripts/timeTrackerReminders': {},
+            './automationScripts/auditVerification': {}
          });
          orchestrator.scheduledAutomations();
-         expect(scheduled).to.equal(enabled ? 3 : 0);
+         // Thursday reminder, Friday reminder, daily 9 AM, nightly audit verification (metrics job off).
+         expect(scheduled).to.equal(enabled ? 4 : 0);
       });
       it(`app startup calls the scheduler only when enabled: ${nodeEnv}/${value || 'default'}`, () => {
          process.env.NODE_ENV = nodeEnv;

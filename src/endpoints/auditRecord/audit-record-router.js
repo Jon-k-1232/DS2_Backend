@@ -34,13 +34,30 @@ const handler=fn=>async(req,res)=>{
       if (sendDatabaseError(e, req, res)) return;
       const status=e.statusCode || (e.code==='P0409'?409:500);res.status(status).send({status,code:e.code,message:status===500?'Unable to complete the audit record request. Please retry.':e.message});}
 };
+// Verification timing (migration 064, docs/platform/audit-ledger.md "Verification timing"):
+// the view checks incrementally from the last checkpoint; Verify, printing and the nightly job
+// check the full chain.
 router.get(base,handler(async(req,res,a,c)=>{
-   const filter=options(req.query);
-   const data=await req.app.get('db').transaction(async trx=>{await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');return service.history(trx,a,c,filter);});
+   const filter=options(req.query),db=req.app.get('db');
+   await service.customer(db,a,c);
+   // Advance the checkpoint first, outside the READ ONLY snapshot (which cannot write). The
+   // snapshot then re-checks incrementally, from that checkpoint to its own chain head, so the
+   // verification it returns matches the entries it shows.
+   // If the checkpoint write itself fails (a database error, not valid:false), log it and carry
+   // on: the snapshot still verifies (incrementally from an existing checkpoint, or fully when
+   // there is none); it just cannot record a checkpoint. A returned valid:false is still a 409.
+   let advanced,checked=false;
+   try {advanced=await service.checkpoint(db,a,'incremental');checked=true;}
+   catch(e) {console.error(`[audit] checkpoint before viewing history for account ${a} failed:`,e.message);}
+   if(checked)service.requireValid(advanced);
+   const data=await db.transaction(async trx=>{await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');return service.history(trx,a,c,{...filter,verification:'incremental'});});
    res.send({status:200,...data});
 }));
 router.get(base+'/verify',handler(async(req,res,a,c)=>{
-   const result=await req.app.get('db').transaction(async trx=>{await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');await service.customer(trx,a,c);return service.verify(trx,a);});
+   const db=req.app.get('db');
+   await service.customer(db,a,c);
+   // One statement: the full check reads one snapshot, then records a 'full' checkpoint.
+   const result=await service.checkpoint(db,a,'full');
    res.send({status:200,verification:result});
 }));
 router.get(base+'/records',handler(async(req,res,a,c)=>{
@@ -59,7 +76,8 @@ router.post(base+'/records',handler(async(req,res,a,c)=>{
    const db=req.app.get('db');
    const snapshot=await db.transaction(async trx=>{
       await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const data=await service.history(trx,a,c,{...filter,limit:null,offset:0});
+      // Full check of exactly the snapshot being printed. READ ONLY: no checkpoint here.
+      const data=await service.history(trx,a,c,{...filter,limit:null,offset:0,verification:'full'});
       const firm=await trx('accounts').where({account_id:a}).first();
       return {data,firm};
    });
@@ -84,6 +102,12 @@ router.post(base+'/records',handler(async(req,res,a,c)=>{
       if(!saved)throw new Error('Audit record insert failed');
       return publicRecord(saved);
    });
+   // The printed snapshot was fully verified; record a checkpoint now that the print is stored
+   // (a refused print writes nothing). The record already exists, so this never fails the print.
+   try {
+      const after=await service.checkpoint(db,a,'incremental');
+      if(!after.valid)console.error(`[audit] chain verification failed after printing record ${record_id} for account ${a} (event ${after.failed_event_id}).`);
+   } catch(e) {console.error(`[audit] checkpoint after printing record ${record_id} for account ${a} failed:`,e.message);}
    res.status(201).send({status:201,record:result});
 }));
 async function recordRow(req,a,c) {

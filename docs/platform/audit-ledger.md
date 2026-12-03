@@ -44,19 +44,51 @@ Base: `/auditRecord/customer/:customerID/:accountID/:userID`. Every route requir
 
 | Method | Suffix | Contract |
 |---|---|---|
-| GET | (base) | `startDate`, `endDate` real YYYY-MM-DD dates, optional; `limit` 1–100, default25; `offset` 0–2147483647, default0. Returns customer, activation/timezone/methodology, opening/closing/current balances, verified chain anchor, total posting count, whole-range coverage counts and entries with raw changes plus their shared human `presentation`. Reference labels use captured name history at posting time; historical actor names are never inferred from today's user names. |
-| GET | `/verify` | Verifies the entire account chain after checking customer ownership. Returns verification status, checked count and anchor, or failed event ID. No other customers' event content is exposed. |
+| GET | (base) | `startDate`, `endDate` real YYYY-MM-DD dates, optional; `limit` 1–100, default25; `offset` 0–2147483647, default0. Returns customer, activation/timezone/methodology, opening/closing/current balances, verified chain anchor, total posting count, whole-range coverage counts and entries with raw changes plus their shared human `presentation`. Reference labels use captured name history at posting time; historical actor names are never inferred from today's user names. Verification is **incremental** from the last checkpoint ([verification timing](#verification-timing)). |
+| GET | `/verify` | Verifies the **entire** account chain after checking customer ownership, and records a full checkpoint when it is valid. Returns verification status, checked count and anchor, or failed event ID (200 either way). No other customers' event content is exposed. |
 | GET | `/records` | Paginated immutable record metadata for this customer. Returns total, generator ID/name/time, selected range, UUID, full-file and embedded-digest SHA-256, byte length, chain anchor, `record_type` and evidence SHA-256/byte length; neither storage key is exposed. |
 | POST | `/records` | JSON object with optional `startDate`/`endDate` and `recordType` (`client`, default, or `full_evidence`). Generates the entire selected range regardless of UI page, stores a new immutable PDF and returns **201** with metadata. Explicit printing creates a new record; reopening uses its ID. |
 | GET | `/records/:recordID/evidence` | Returns exact archived UTF-8 JSON after identity, SHA-256, byte length, account chain and retained anchor verification, with `X-Evidence-SHA256`. Read-only; private/no-store. Legacy records without an archive return 404. |
 | GET | `/records/:recordID/pdf` | Retrieves exact stored bytes, verifies both document digests, records a nonfinancial reopen action, then returns private/no-store PDF and `X-Document-SHA256`. Never rerenders it. |
 | GET | `/records/:recordID/verify` | Returns document/chain/anchor validity, expected and actual full-file hashes, embedded digest, record type and source-archive validity/hash (null for legacy PDFs). Corruption is reported as `valid:false`, not silently ignored. |
 
-Errors: 400 malformed ID/date/range/pagination/record type; 401 unauthenticated; 403 insufficient role or wrong account; 404 missing/foreign customer/record; 409 failed chain on history/new print, corrupted stored PDF, or failed evidence identity/digest/chain/anchor on evidence download; 500 database/storage/render/metadata failure. Failed requests write no financial data or metadata; a failed post-upload DB insert can leave an **unreferenced unique object**. A read of an existing customer's history performs no write. Customer deletion retains history and printable records, retrievable by their customer/record identity through the API.
+Errors: 400 malformed ID/date/range/pagination/record type; 401 unauthenticated; 403 insufficient role or wrong account; 404 missing/foreign customer/record; 409 failed chain on history/new print, corrupted stored PDF, or failed evidence identity/digest/chain/anchor on evidence download; 500 database/storage/render/metadata failure. Failed requests write no financial data or metadata; a failed post-upload DB insert can leave an **unreferenced unique object**. A read of an existing customer's history writes no business data or audit event. Its only write is a verification checkpoint (migration 064), which is not business data and is not audit-captured. Customer deletion retains history and printable records, retrievable by their customer/record identity through the API.
 
 ## Integrity and printing
 
 Database guards refuse log UPDATE/DELETE/TRUNCATE and direct log INSERT. Each account's writes serialize using a transaction advisory lock. The central request transaction boundary takes this lock before business-row locks, preventing employee-deletion/work-insert deadlocks; explicitly read-only snapshots stay nonblocking. Savepoint rollback invalidates the cached lock state so the next query reacquires it before business work. Capture triggers take the same lock for direct SQL writes. Every SHA-256 covers canonical PostgreSQL JSON of all event columns except its own hash, including the previous hash. `ds2_verify_audit(account_id)` checks every event and the head/count, detecting modified content, removed interior events and removed tails. Immutable metadata retains the anchor used to generate each record.
+
+### Verification timing
+
+Re-hashing a whole chain is slow on a large account: 270,591 events took about 14 s on RDS. So migration 064 adds **verification checkpoints**. A checkpoint is a verified point: an event ID, its hash, the event count up to it, the mode (`full` or `incremental`) and the time. It is written only after a valid check.
+
+| When | What is checked | Checkpoint written |
+|---|---|---|
+| Opening the Audit record tab (GET history) | **Incremental.** The newest checkpoint's anchor event is re-hashed and must still match it. Then only the events after it are checked (hashes and links), then the chain head and count. With no checkpoint yet, the full chain is checked. | `incremental` at the new head (`full` on the first check). |
+| Verify (GET `/verify`) | **Full chain**, every event. | `full`, when valid. |
+| Printing a record (POST `/records`) | **Full chain**, inside the same snapshot that is printed. | After the record is stored, an `incremental` checkpoint. A refused print writes none. |
+| Nightly, 02:30 America/Phoenix | **Full chain** of every account with audit events. | `full`, when valid. |
+| Record verification and evidence download | **Full chain** (`ds2_verify_audit`, read-only), plus the record's stored anchor. | None. |
+
+What this means:
+
+- **The view catches** an edit to the checkpoint's anchor event, an edit, insertion or broken link in any event after it, a removed tail, and a head that does not match.
+- **The view does not catch** an edit to, or removal of, an older event below the checkpoint. The full check catches those: Verify, the next print, and at the latest the next nightly run.
+- A failed check blocks history and printing with **409 `AUDIT_INTEGRITY_FAILED`**, as before. Verify reports `valid:false` with 200.
+- A failed nightly check logs an error. It also raises one in-app `audit_integrity_failed` notification for the account's admins, using the notifications the nightly integrity check uses. While that notification is unread, a failure at the same event raises no new one.
+
+`verification` keeps `valid`, `event_id`, `hash` and `checked_events` (or `failed_event_id` on failure). The view's result adds `mode`, `new_events_checked`, `checkpoint_event_id` and `checkpoint_verified_at`. An anchor failure adds `reason: "checkpoint_anchor"`. A print's archived evidence carries the full check's result, with `mode: "full"`.
+
+How it works:
+
+- The Audit record snapshots are `REPEATABLE READ READ ONLY`, so they never take the account chain lock or block postings. A read-only transaction cannot write a checkpoint.
+  - The view first runs one autocommit statement, `ds2_verify_audit_incremental`, outside the snapshot. It needs no chain lock, because a checkpoint is not a chain write. That statement advances the checkpoint. The snapshot then re-checks incrementally from that checkpoint to its own head, so the anchor it returns matches the entries it shows.
+  - Printing checks the full chain inside its snapshot. The checkpoint is written afterwards.
+- In a read-only transaction, both functions verify and skip the insert.
+- `ds2_verify_audit` is unchanged (`STABLE`, no writes).
+- Concurrent checks never wait on each other. Whoever holds the account's checkpoint advisory lock (260064) writes. A caller whose snapshot predates an identical committed checkpoint skips its insert.
+- `audit_verification_checkpoints` refuses UPDATE, DELETE and TRUNCATE (`ds2_audit_immutable`). It is not audit-captured: it holds verification metadata, not business data.
+- Like every evidence table here, checkpoints do not stop an owner or superuser who can disable triggers. Such a person could write a checkpoint that hides an older edit from the view, but not from the full check.
 
 ## Client and full evidence presentation (runs 5–6)
 
@@ -92,7 +124,7 @@ These controls do not prevent a database owner/superuser from disabling triggers
 
 ## H1 business scope (2026-09-26)
 
-Every H1 entity, alias, sequence, attribution, review/resolution, opening position/allocation/link, transfer and financial request write uses capture/integrity triggers. Human mutations carry the session actor and reason; migration/system sources are explicit. `audit_events.entity` still means record kind; `billing_entity_id` is the business dimension. Audit Record always verifies the complete account chain, then filters presentation by business while retaining company-setting events and transfer counterparts. Saved print records retain their entity scope; all original before/after payloads remain exact.
+Every H1 entity, alias, sequence, attribution, review/resolution, opening position/allocation/link, transfer and financial request write uses capture/integrity triggers. Human mutations carry the session actor and reason; migration/system sources are explicit. `audit_events.entity` still means record kind; `billing_entity_id` is the business dimension. Audit Record verifies the account chain (not a per-business slice; see [verification timing](#verification-timing) for full and incremental checks), then filters presentation by business while retaining company-setting events and transfer counterparts. Saved print records retain their entity scope; all original before/after payloads remain exact.
 
 [Business entity contracts and rules](../platform/billing-entities.md) and [H1 results](../decisions/2026-09-26-run-H1-results.md) supersede earlier account-wide scope descriptions.
 
