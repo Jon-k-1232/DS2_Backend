@@ -126,6 +126,21 @@ describe('AI monitoring summary and evidence', () => {
       }
    });
 
+   it('keeps fleet mode out of both HTTP queries and skips unfiltered per-row entity lookups', () => {
+      const p = service.parameters({ fleet: 'true' }, accountId);
+      expect(p).not.to.have.property('fleet');
+      for (const sql of [queries.summaryQuery(p), queries.rowsQuery({ ...p, metric: 'held' })]) {
+         expect(sql).to.include('e.account_id = :accountId AND');
+         expect(sql).to.include('e.ai_attempted_at >= CAST(:from AS date)');
+         expect(sql).to.include('updated_at >= CAST(:from AS date)');
+         expect(sql).not.to.include('changed_cohorts');
+         expect(sql).not.to.include('ds2_effective_entity(');
+         expect(sql).not.to.include('ds2_entity_match(');
+      }
+      expect(queries.rowsQuery({ ...p, metric: 'calls' })).not.to.include('JOIN public.timesheet_entries');
+      expect(queries.summaryQuery({ ...p, entityId: 'unassigned' })).to.include('ds2_effective_entity(');
+   });
+
    it('compiles every drill-down with bounded, bound account, date, entity and limit filters', () => {
       for (const metric of queries.metrics) {
          const params = service.parameters({ day: first, entityId: '4', limit: '500', metric }, accountId, true);

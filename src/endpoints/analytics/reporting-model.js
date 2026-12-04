@@ -133,15 +133,43 @@ async function readTablesOnSnapshot(db, main, readTable) {
  const failure = results.find(r => r.status === 'rejected');
  if (failure) throw failure.reason;
 }
-async function load(db, accountId, input = {}) {
+async function load(db, accountId, input = {}, {periodEvents = false, heldTrackersOnly = false} = {}) {
  const o = options(input);
  if(o.entityId)await context.requireEntity(db,accountId,o.entityId,{active:false});
  return context.unscoped(async () => {
   const d={options:o,accountId:Number(accountId)};
   const knowledge=Date.parse(o.recordedThrough);
+  // instant() compares whole milliseconds. Include every PostgreSQL microsecond
+  // in the cutoff millisecond, for both UTC wall-time and zoned created_at columns.
+  const createdThrough=new Date(knowledge).toISOString().replace('Z','999Z');
   const readTable = async (trx, name) => {
    const [table,key]=TABLES[name];
-   let rows=(await trx.raw(`SELECT row_to_json(r) AS row FROM (SELECT ${PROJECTIONS[name]} FROM ?? WHERE account_id=?) r`,[`public.${table}`,d.accountId])).rows.map(r=>r.row);
+   const bounds=['account_id=?'], bindings=[`public.${table}`,d.accountId];
+   if(PROJECTIONS[name].split(',').includes('created_at')){
+    bounds.push('(created_at IS NULL OR created_at <= ?)');
+    bindings.push(createdThrough);
+   }
+   // Only issued parents through asOf supply frozen payloads. A rewind can
+   // restore an older invoice date or a deleted parent from the audit trail.
+   if(name==='issues' && !input.recordedThrough){
+    bounds.push('invoice_id IN (SELECT customer_invoice_id FROM public.customer_invoices WHERE account_id=? AND invoice_date <= ?)');
+    bindings.push(d.accountId,o.asOf);
+   }
+   // Refunds and receipt reversals are period flows. Packet snapshots serve
+   // several reporting periods, so only a standalone report sets periodEvents.
+   if(periodEvents && ['refunds','receiptEvents'].includes(name)){
+    bounds.push('effective_date BETWEEN ? AND ?');
+    bindings.push(o.start,o.end < o.asOf ? o.end : o.asOf);
+   }
+   if(['creditEvents','memoReversals','voids','writeoffs'].includes(name)){
+    bounds.push(name==='writeoffs' ? 'writeoff_date <= ?' : 'effective_date <= ?');
+    bindings.push(o.asOf);
+   }
+   if(name==='trackers' && heldTrackersOnly){
+    bounds.push('is_processed IS NOT TRUE AND is_deleted IS NOT TRUE AND date <= ?');
+    bindings.push(o.asOf);
+   }
+   let rows=(await trx.raw(`SELECT row_to_json(r) AS row FROM (SELECT ${PROJECTIONS[name]} FROM ?? WHERE ${bounds.join(' AND ')}) r`,bindings)).rows.map(r=>r.row);
    if(input.recordedThrough && MUTABLE.has(name)) {
     // Rewind changed/deleted records to their first known value after the
     // requested knowledge boundary. A future insertion contributes nothing.
@@ -311,11 +339,12 @@ function prepare(d) {
  // A replacement without line references inherits its original's resolved
  // work, so originals resolve first regardless of database row order.
  const resolved=new Set();
+ const rebillByReplacement=map(d.rebills,'replacement_invoice_id');
  const resolve=doc=>{
   if(resolved.has(doc.id))return doc.work;
   resolved.add(doc.id);
   doc.work=[...(workByDocument.get(doc.id) || [])];
-  const linked=d.rebills.find(r=>r.replacement_invoice_id===doc.id);
+  const linked=rebillByReplacement.get(String(doc.id));
   if(linked){
    const refs=[...new Set((linked.lines || []).map(l=>id(l.originalTransactionId)).filter(Boolean))];
    const original=docs.get(String(linked.original_invoice_id));
@@ -353,12 +382,13 @@ function prepare(d) {
   doc.prebill=folded?-folded:pre.length?-sum(pre,w=>cents(w.writeoff_amount)):Math.max(0,doc.gross-cents(Number(doc.parent.total_charges || 0)+Number(doc.parent.total_write_offs || 0)));
   doc.net=doc.gross-doc.prebill;
   doc.fixed_fee=sum(doc.work.filter(w=>!w.isTime),w=>w.value);
-  doc.recurring_fee=sum(doc.work.filter(w=>d.occurrences.some(p=>p.transaction_id===w.transaction_id)),w=>w.value);
+  doc.recurring_fee=sum(doc.work.filter(w=>recurringWork.has(w.transaction_id)),w=>w.value);
  }
  d.billingEvents=d.documents.flatMap(doc=>[{date:doc.date,customer_id:doc.customer_id,billing_entity_id:doc.billing_entity_id,invoice_id:doc.id,gross:doc.gross,prebill:doc.prebill,memos:0,voids:0,net:doc.net,kind:'issued charges'}]);
+ const memoById=map(d.memos,'memo_id');
  const effect=(r,amount,field,kind)=>{
   if(day(r.effective_date)>o.asOf || !visibleCustomer(r.customer_id))return;
-  const invoiceId=r.original_invoice_id || d.memos.find(m=>m.memo_id===r.memo_id)?.original_invoice_id;
+  const invoiceId=r.original_invoice_id || memoById.get(String(r.memo_id))?.original_invoice_id;
   const doc=docs.get(String(invoiceId)); if(!doc)return;
   doc.corrections+=amount;
   d.billingEvents.push({date:day(r.effective_date),customer_id:r.customer_id,billing_entity_id:r.billing_entity_id,invoice_id:invoiceId,gross:0,prebill:0,memos:field==='memos'?amount:0,voids:field==='voids'?amount:0,net:-amount,kind});
@@ -367,7 +397,8 @@ function prepare(d) {
  for(const r of d.memoReversals)effect(r,-cents(r.amount),'memos','credit memo reversal');
  for(const v of d.voids)effect(v,cents(v.amount),'voids','voided new charges');
  const owner=new Map();
- const live=[...d.documents].sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id).filter(doc=>!d.voids.some(v=>v.original_invoice_id===doc.id && day(v.effective_date)<=o.asOf));
+ const voided=new Set(d.voids.filter(v=>day(v.effective_date)<=o.asOf).map(v=>v.original_invoice_id));
+ const live=[...d.documents].sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id).filter(doc=>!voided.has(doc.id));
  for(const doc of live)for(const w of doc.work)owner.set(w.transaction_id,doc.id);
  // Covered effort belongs to the surviving statement whose recurring service
  // period covered it, even when a later statement also lists that work.
@@ -378,11 +409,10 @@ function prepare(d) {
   // These are supporting-cohort measures. A voided document no longer owns
   // its work; its replacement must not count the original fee a second time.
   doc.fixed_fee=sum(doc.support.filter(w=>!w.isTime),w=>w.value);
-  doc.recurring_fee=sum(doc.support.filter(w=>d.occurrences.some(p=>p.transaction_id===w.transaction_id)),w=>w.value);
+  doc.recurring_fee=sum(doc.support.filter(w=>recurringWork.has(w.transaction_id)),w=>w.value);
   // Recurring fee value is allocated across covered work by standard value.
   // It is not added to that same denominator again.
-  const recurringIds=new Set(d.occurrences.map(p=>p.transaction_id));
-  doc.weights=doc.support.map(w=>doc.covered_hours && recurringIds.has(w.transaction_id)?0:w.standard);
+  doc.weights=doc.support.map(w=>doc.covered_hours && recurringWork.has(w.transaction_id)?0:w.standard);
   doc.standard=sum(doc.weights,n=>n);
   doc.hours=sum(doc.support,w=>w.hours);doc.labor=sum(doc.support,w=>w.labor);
   doc.estimated_count=doc.support.filter(w=>w.cost_status==='estimated').length;
@@ -431,7 +461,8 @@ function prepareCollections(d,docs,rootFor) {
  // Derived receipt headers are evidence for these originals, never more cash.
  for(const p of d.payments.filter(valid))if(isCash(p))d.cashEvents.push({date:day(p.payment_date),customer_id:p.customer_id,billing_entity_id:p.billing_entity_id,amount:-cents(p.payment_amount),kind:cents(p.payment_amount)>0?'cash reversal':'cash received',source:`payment/${p.payment_id}`});
  for(const r of d.retainers.filter(r=>valid(r) && !r.parent_retainer_id && String(r.form_of_payment).toLowerCase()!=='transfer'))d.cashEvents.push({date:depositDay(r.created_at),customer_id:r.customer_id,billing_entity_id:r.billing_entity_id,amount:-cents(r.starting_amount),kind:'retainer deposit',source:`retainer/${r.retainer_id}`});
- for(const e of d.receiptEvents.filter(e=>valid(e) && ['reversed','cancelled'].includes(e.kind))){const r=d.receipts.find(r=>r.receipt_id===e.receipt_id);if(r?.source_kind==='manual')d.cashEvents.push({date:day(e.effective_date),customer_id:e.customer_id,billing_entity_id:e.billing_entity_id,amount:-cents(r.amount),kind:'cash reversal',source:`receipt-event/${e.event_id}`});}
+ const receipts=map(d.receipts,'receipt_id');
+ for(const e of d.receiptEvents.filter(e=>valid(e) && ['reversed','cancelled'].includes(e.kind))){const r=receipts.get(String(e.receipt_id));if(r?.source_kind==='manual')d.cashEvents.push({date:day(e.effective_date),customer_id:e.customer_id,billing_entity_id:e.billing_entity_id,amount:-cents(r.amount),kind:'cash reversal',source:`receipt-event/${e.event_id}`});}
  d.collectionEvents=[];const linkedPayments=new Set();
  const pendingBudgets=new Map();
  for(const doc of d.documents){

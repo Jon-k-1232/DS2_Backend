@@ -546,5 +546,7 @@ There are 58 forward files through 060 (002–060, excluding 050). The billing i
 - **Behavior and the nightly job.** See [Audit Record verification timing](../docs/platform/audit-ledger.md#verification-timing).
 - **Tests.** `test/scripts/migration-064.spec.js` checks the file statically. `test/integration/audit-verification-checkpoints.integration.spec.js` checks the database behavior against a migrated scratch database.
 
-**The next free number is 065.**
+## 068 — reporting and billing lookup indexes
+
+`068.performance_indexes.sql` adds six account-scoped indexes for tracker attempt dates, suggestion update dates, audit record history and transaction lookup, latest parent invoices, and unbilled customer transactions. It uses plain `CREATE INDEX IF NOT EXISTS` inside the migration runner's transaction. The builds take ordinary index-build write locks on the affected tables until commit.
 

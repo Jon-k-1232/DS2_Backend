@@ -9,7 +9,7 @@ const cutoff = {year:2025, asOf:'2025-12-31', recordedThrough:'2025-12-31T23:59:
 const snapshot = '000003A1-00000F27-1';
 const importSql = `SET TRANSACTION SNAPSHOT '${snapshot}'`;
 const beginSql = 'BEGIN TRANSACTION ISOLATION LEVEL repeatable read READ ONLY;';
-const tableRead = /FROM \(SELECT (.+) FROM "public"\."(\w+)" WHERE account_id=\$1\) r$/;
+const tableRead = /FROM \(SELECT (.+) FROM "public"\."(\w+)" WHERE account_id=\$1(?: AND .+)?\) r$/;
 
 // Exercise Knex's actual transaction callbacks, pool and audit-context query
 // hooks. Only the PG connections are fakes. No server or sockets are involved.
@@ -64,9 +64,26 @@ describe('analytics snapshot loader', () => {
   const reads = calls.filter(c => tableRead.test(c.sql));
   expect(reads).to.have.length(30);
   expect(new Set(reads.map(c => c.sql.match(tableRead)[2])).size).to.equal(30);
-  for (const c of reads) expect(c.values).to.deep.equal([17]);
+  for (const c of reads) expect(c.values[0]).to.equal(17);
+  expect(reads.find(c => c.sql.match(tableRead)[2] === 'invoice_issues').sql).to.include('invoice_date <= $3');
   expect(calls.at(-1).connection).to.equal(main);
   expect(db.client.pool.numUsed()).to.equal(0);
+ });
+
+ it('bounds standalone flows and held trackers while retaining packet history', async () => {
+  setup();
+  const input={...cutoff,start:'2025-05-01',end:'2026-01-01',recordedThrough:'2025-12-31T23:59:59.123456Z'};
+  const read=table=>calls.find(c=>c.sql.match(tableRead)?.[2]===table);
+  await service.getWipAging(db,1,input);
+  expect(read('client_refunds').values).to.deep.equal([1,'2025-12-31T23:59:59.123999Z',input.start,input.asOf]);
+  expect(read('client_refunds').sql).to.include('effective_date BETWEEN $3 AND $4');
+  expect(read('timesheet_entries').sql).to.include('date <= $3');
+  expect(read('invoice_issues').sql).not.to.include('invoice_date <=');
+  expect(read('customer_transactions').sql).not.to.include('transaction_date <');
+  calls.length=0;
+  await model.load(db,1,input);
+  expect(read('timesheet_entries').sql).not.to.include('date <= $3');
+  expect(read('client_refunds').sql).not.to.include('BETWEEN');
  });
 
  it('uses the caller transaction sequentially and leaves it open for the packet', async () => {
