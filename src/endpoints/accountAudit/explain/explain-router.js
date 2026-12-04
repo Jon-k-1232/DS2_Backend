@@ -1,4 +1,5 @@
 'use strict';
+const { readHandler } = require('../../../utils/readCancellation');
 const { sendDatabaseError } = require('../../../serverResponses/errors');
 // Explain this account (Manager and up, read-only) and the domino guard's flag endpoints.
 // Mounted by account-audit-router BEFORE its super-admin gate: these routes carry their own roles.
@@ -32,13 +33,13 @@ const entityOf = req => {
 // GET /accountAudit/explain/:customerID/:accountID/:userID?entityId=&workThroughDate=
 // workThroughDate is the Create invoices grid's cutoff, validated exactly as the grid validates it (400 when
 // invalid or after the billing date), so Explain prices the same period as the grid it was opened from.
-router.get('/explain/:customerID/:accountID/:userID', requireManagerOrAdmin, handle('explain this account', async (db, accountId, req) => {
+router.get('/explain/:customerID/:accountID/:userID', requireManagerOrAdmin, readHandler(handle('explain this account', async (db, accountId, req) => {
    const period = workPeriod(req.query.workThroughDate === '' ? undefined : req.query.workThroughDate, billingDateToday());
    // The acknowledgement link names the authenticated requester, as the acknowledge handler records it, not the URL's userID.
    const body = await explainService.explain(db, accountId, id(req.params.customerID), { entityId: entityOf(req), period, userId: req.user ? Number(req.user.user_id) : null });
    delete body.status;
    return body;
-}));
+})));
 
 // GET /accountAudit/flags/:accountID/:userID?customerId=  (open flags, small payload)
 router.get('/flags/:accountID/:userID', requireManagerOrAdmin, handle('list integrity flags', async (db, accountId, req) => {

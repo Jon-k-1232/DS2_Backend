@@ -1,4 +1,5 @@
 'use strict';
+const { checkCancelled } = require('../../../utils/readCancellation');
 // Account explainer: one read-only REPEATABLE READ snapshot per request, no writes.
 const scope = require('../../billingEntities/entity-context');
 const auditSvc = require('../account-audit-service');
@@ -169,9 +170,9 @@ async function explain(db, accountId, customerId, { entityId = null, legacyGate 
                queries.loadCreditApplications(trx, accountId, [customerId], { entityId: entity.billing_entity_id })]);
             let engine = null, ar = null;
             try { engine = await trx.transaction(sp => computeEngine(sp, accountId, customerId, pricePeriod)); }
-            catch (e) { console.warn(`[explain] engine balance failed for ${customerId}: ${(e.message || e).slice(0, 200)}`); }
+            catch (e) { checkCancelled(); console.warn(`[explain] engine balance failed for ${customerId}: ${(e.message || e).slice(0, 200)}`); }
             try { ar = await trx.transaction(sp => arOutstanding(sp, accountId, customerId, entity.billing_entity_id)); }
-            catch (e) { console.warn(`[explain] AR balance failed for ${customerId}: ${(e.message || e).slice(0, 200)}`); }
+            catch (e) { checkCancelled(); console.warn(`[explain] AR balance failed for ${customerId}: ${(e.message || e).slice(0, 200)}`); }
             return { includeLedger: false, customer, entity, rows, lines, statements, legacyGate, engine, ar, creditApplications,
                period: pricePeriod, requester: { accountId, userId },
                openFlags: flagsHere,

@@ -1,6 +1,8 @@
 'use strict';
 const { AsyncLocalStorage } = require('async_hooks');
 const { randomUUID } = require('crypto');
+const { currentSignal, checkCancelled, queryRead, pendingRead } = require('./readCancellation');
+const readTimeout = "SET LOCAL statement_timeout = '60s'";
 const storage = new AsyncLocalStorage();
 
 // Knex creates transaction clients from the dialect prototype, not the pool
@@ -46,9 +48,20 @@ const auditQuery = async function auditQuery(connection, query) {
    // SET TRANSACTION must precede the first query, including set_config.
    // Refresh context on transaction queries, after those control statements.
    if (control.test(sql)) {
+      const pending = pendingRead(connection);
+      if (pending) {
+         // Knex can give up waiting for ROLLBACK after 5s. If a sibling
+         // failed early, this backend must never be lent to another request
+         // while either its read or its cancellation is still outstanding.
+         if (/^\s*rollback\b/i.test(sql)) connection.__knex__disposed = 'Rollback overlapping a pending read';
+         await pending;
+      }
       if(/^\s*begin\b/i.test(sql)){connection.__ds2AuditAccountLocked=null;connection.__ds2AuditReadOnly=/read\s+only/i.test(sql);}
       if(/^\s*set\s+transaction\b/i.test(sql) && /read\s+(only|write)/i.test(sql))connection.__ds2AuditReadOnly=/read\s+only/i.test(sql);
       const result=await originalQuery.call(this, connection, query);
+      if (connection.__ds2AuditReadOnly && currentSignal() && /^\s*(begin|set\s+transaction)\b/i.test(sql)) {
+         await originalQuery.call(this, connection, readTimeout);
+      }
       // PostgreSQL releases locks obtained inside a rolled-back savepoint.
       // Reacquire before the next business query even when the outer request
       // transaction continues; any earlier surviving lock is simply reentrant.
@@ -59,17 +72,33 @@ const auditQuery = async function auditQuery(connection, query) {
    if (this.transacting) {
       // Remembered for the domino guard: the connection this context's transaction is using.
       ctx.integrityConnection = connection;
+      const signal = currentSignal();
+      if (signal && connection.__ds2AuditReadOnly) {
+         return queryRead(this, connection, signal, async () => {
+            await setContext(this, connection, ctx, sql);
+            checkCancelled(signal);
+            return originalQuery.call(this, connection, query);
+         });
+      }
       await setContext(this, connection, ctx, sql);
       return originalQuery.call(this, connection, query);
    }
-   if (!writes.test(sql) && !ctx.billingScope) return originalQuery.call(this, connection, query);
+   // Only explicitly opted-in standalone reads (including report CTEs) can
+   // take this path. PostgreSQL enforces READ ONLY for the full statement.
+   const signal = currentSignal();
+   const standaloneRead = signal && /^\s*(select|with)\b/i.test(sql) && !rowLock.test(sql);
+   if (standaloneRead) checkCancelled(signal);
+   if (!standaloneRead && !writes.test(sql) && !ctx.billingScope) return originalQuery.call(this, connection, query);
    // Legacy one-statement writes also get atomic context and trigger capture.
-   const readOnly = !writes.test(sql) && !rowLock.test(sql);
+   const readOnly = standaloneRead || (!writes.test(sql) && !rowLock.test(sql));
    connection.__ds2AuditAccountLocked=null;connection.__ds2AuditReadOnly=readOnly;
    await originalQuery.call(this, connection, readOnly ? 'BEGIN READ ONLY' : 'BEGIN');
    try {
+      if (standaloneRead) await originalQuery.call(this, connection, readTimeout);
       await setContext(this, connection, ctx, sql);
-      const result = await originalQuery.call(this, connection, query);
+      const result = standaloneRead
+         ? await queryRead(this, connection, signal, () => originalQuery.call(this, connection, query))
+         : await originalQuery.call(this, connection, query);
       await originalQuery.call(this, connection, 'COMMIT');
       return result;
    } catch (error) {

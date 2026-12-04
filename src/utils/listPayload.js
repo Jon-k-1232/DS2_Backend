@@ -1,4 +1,5 @@
 'use strict';
+const { runBatches, mapRows } = require('./cooperative');
 const { getPaginationMetadata } = require('./pagination');
 const PAGE_SIZE = 20;
 // One wire representation. Views are derived by the browser only when needed.
@@ -6,6 +7,17 @@ function compactPayload(value) {
    if (!value || typeof value !== 'object' || value instanceof Date || Buffer.isBuffer(value)) return value;
    if (Array.isArray(value)) return value.map(compactPayload);
    return Object.fromEntries(Object.entries(value).filter(([key]) => !['grid','treeGrid'].includes(key)).map(([key,v]) => [key,compactPayload(v)]));
+}
+
+// The initial blob nests its table rows beneath named list/section objects.
+async function compactReadPayload(value) {
+   if (Array.isArray(value)) return runBatches(mapRows(value, compactPayload));
+   if (!value || typeof value !== 'object' || value instanceof Date || Buffer.isBuffer(value)) return value;
+   const entries = [];
+   for (const [key, child] of Object.entries(value)) {
+      if (key !== 'grid' && key !== 'treeGrid') entries.push([key, await compactReadPayload(child)]);
+   }
+   return Object.fromEntries(entries);
 }
 async function firstPage(db, accountId, kind) {
    const options = { limit: PAGE_SIZE, offset: 0, searchTerm: '', latest:true };
@@ -25,4 +37,4 @@ async function firstPage(db, accountId, kind) {
 async function firstPages(db, accountId, kinds) {
    return Object.assign({}, ...await Promise.all(kinds.map(kind=>firstPage(db,accountId,kind))));
 }
-module.exports={compactPayload,firstPage,firstPages,PAGE_SIZE};
+module.exports={compactPayload,compactReadPayload,firstPage,firstPages,PAGE_SIZE};

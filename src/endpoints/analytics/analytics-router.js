@@ -1,3 +1,4 @@
+const { readHandler, checkCancelled, CancelledError } = require('../../utils/readCancellation');
 const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const { id } = require('../../utils/ledgerAction');
@@ -212,7 +213,7 @@ function pageBillingDetails(data, { page, limit, offset }) {
 }
 
 for (const suffix of ['', '/export']) {
-   analyticsRouter.get(`/billingPerformance/:accountID/:userID${suffix}`, async (req, res) => {
+   analyticsRouter.get(`/billingPerformance/:accountID/:userID${suffix}`, readHandler(async (req, res) => {
       try {
          if (suffix && req.query.format && !['csv','pdf'].includes(req.query.format)) throw Object.assign(new Error('Export format must be csv or pdf.'), { statusCode:400 });
          let pagination;
@@ -227,6 +228,7 @@ for (const suffix of ['', '/export']) {
          if (!suffix) return res.send({ status:200, billingPerformance:pageBillingDetails(data, pagination) });
          if (req.query.format === 'pdf') {
             const bytes = await performancePdf(data);
+            checkCancelled();
             return res.type('application/pdf').set('Content-Disposition','attachment; filename="billing_performance.pdf"').send(bytes);
          }
          return sendCsv(res, 'billing_performance.csv', performanceCsv(data));
@@ -235,12 +237,12 @@ for (const suffix of ['', '/export']) {
          const status=error.statusCode || 500;
          return res.status(status).send({status,message:status===500?'Unable to build billing performance. Please retry.':error.message});
       }
-   });
+   }));
 }
 
 // Per-client billing history: hours, billed, effective hourly rate per year,
 // firm percentile, and a suggested current-year rate.
-analyticsRouter.route('/clientRates/:accountID/:userID').get(async (req, res) => {
+analyticsRouter.route('/clientRates/:accountID/:userID').get(readHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
    try {
@@ -252,9 +254,9 @@ analyticsRouter.route('/clientRates/:accountID/:userID').get(async (req, res) =>
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while retrieving client rates.', status: err.statusCode || 500 });
    }
-});
+}));
 
-analyticsRouter.route('/clientRates/:accountID/:userID/export').get(async (req, res) => {
+analyticsRouter.route('/clientRates/:accountID/:userID/export').get(readHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
    try {
@@ -266,11 +268,11 @@ analyticsRouter.route('/clientRates/:accountID/:userID/export').get(async (req, 
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while exporting client rates.', status: err.statusCode || 500 });
    }
-});
+}));
 
 // Year time allocation: billable vs administrative and everything else,
 // by work description / employee / customer / month, plus the raw tracker view.
-analyticsRouter.route('/timeAllocation/:accountID/:userID').get(async (req, res) => {
+analyticsRouter.route('/timeAllocation/:accountID/:userID').get(readHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
    try {
@@ -281,9 +283,9 @@ analyticsRouter.route('/timeAllocation/:accountID/:userID').get(async (req, res)
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while retrieving time allocation.', status: err.statusCode || 500 });
    }
-});
+}));
 
-analyticsRouter.route('/timeAllocation/:accountID/:userID/export').get(async (req, res) => {
+analyticsRouter.route('/timeAllocation/:accountID/:userID/export').get(readHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
    try {
@@ -294,7 +296,7 @@ analyticsRouter.route('/timeAllocation/:accountID/:userID/export').get(async (re
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while exporting time allocation.', status: err.statusCode || 500 });
    }
-});
+}));
 
 // Record/update the agreed rate for a client-year (rate card).
 analyticsRouter.route('/rateAgreement/:accountID/:userID').post(express.json(), async (req, res, next) => {
@@ -322,7 +324,7 @@ analyticsRouter.route('/rateAgreement/:accountID/:userID').post(express.json(), 
 });
 
 // Unbilled work aged from transaction date.
-analyticsRouter.route('/wipAging/:accountID/:userID').get(async (req, res) => {
+analyticsRouter.route('/wipAging/:accountID/:userID').get(readHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
    try {
@@ -333,10 +335,10 @@ analyticsRouter.route('/wipAging/:accountID/:userID').get(async (req, res) => {
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while retrieving WIP aging.', status: err.statusCode || 500 });
    }
-});
+}));
 
 // Budget vs actual for parent jobs with an agreed amount.
-analyticsRouter.route('/jobBudgets/:accountID/:userID').get(async (req, res) => {
+analyticsRouter.route('/jobBudgets/:accountID/:userID').get(readHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
    try {
@@ -347,14 +349,20 @@ analyticsRouter.route('/jobBudgets/:accountID/:userID').get(async (req, res) => 
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while retrieving job budgets.', status: err.statusCode || 500 });
    }
-});
+}));
 
 // Year-end packet: one zip with the four review reports for the year —
 // client rates, time allocation, WIP aging, and AR aging.
-analyticsRouter.route('/yearEndPacket/:accountID/:userID').get(async (req, res) => {
+analyticsRouter.route('/yearEndPacket/:accountID/:userID').get(readHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
    let archive;
+   const disconnected = Promise.withResolvers();
+   const abortArchive = () => {
+      archive.unpipe(res);
+      archive.abort();
+      disconnected.resolve();
+   };
    const failExport = err => {
       if (archive) {
          archive.unpipe(res);
@@ -385,6 +393,7 @@ analyticsRouter.route('/yearEndPacket/:accountID/:userID').get(async (req, res) 
       const aging = await accountsReceivableService.getAging(db, accountID, { ...opts, limit: 10000, offset: 0 });
       const performancePdfBytes = await performancePdf(performance);
 
+      checkCancelled();
       const arLines = buildArAgingCsvLines(aging.rows);
 
       res.setHeader('Content-Type', 'application/zip');
@@ -395,6 +404,7 @@ analyticsRouter.route('/yearEndPacket/:accountID/:userID').get(async (req, res) 
          console.log(err);
          failExport(err);
       });
+      req.signal?.addEventListener('abort', abortArchive, { once: true });
       archive.pipe(res);
       archive.append(buildClientRatesCsvLines(clientRates.clients, clientRates.years).join('\n'), { name: `client_rates_${year}.csv` });
       archive.append(buildTimeAllocationCsvLines(timeAllocation).join('\n'), { name: `time_allocation_${year}.csv` });
@@ -403,15 +413,19 @@ analyticsRouter.route('/yearEndPacket/:accountID/:userID').get(async (req, res) 
       archive.append(performanceCsv(performance).join('\n'), { name: `billing_performance_${year}.csv` });
       archive.append(performancePdfBytes, { name: `billing_performance_${year}.pdf` });
       archive.append(JSON.stringify({ version: 2, period: performance.period, definitions: performance.definitions }, null, 2), { name: 'reporting_basis.json' });
-      await archive.finalize();
+      await Promise.race([archive.finalize(), disconnected.promise]);
+      checkCancelled();
    } catch (err) {
+      if (err instanceof CancelledError) throw err;
       console.log(err);
       failExport(err);
+   } finally {
+      req.signal?.removeEventListener('abort', abortArchive);
    }
-});
+}));
 
 // Tax-season hours per employee per week, this year vs last.
-analyticsRouter.route('/taxSeasonCapacity/:accountID/:userID').get(async (req, res) => {
+analyticsRouter.route('/taxSeasonCapacity/:accountID/:userID').get(readHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
    try {
@@ -422,10 +436,10 @@ analyticsRouter.route('/taxSeasonCapacity/:accountID/:userID').get(async (req, r
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while retrieving tax season capacity.', status: err.statusCode || 500 });
    }
-});
+}));
 
 // Customer list + default-excluded ids for the analytics "filter out" picker.
-analyticsRouter.route('/exclusions/:accountID/:userID').get(async (req, res) => {
+analyticsRouter.route('/exclusions/:accountID/:userID').get(readHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
    try {
@@ -436,7 +450,7 @@ analyticsRouter.route('/exclusions/:accountID/:userID').get(async (req, res) => 
       console.log(err);
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while retrieving exclusion options.', status: err.statusCode || 500 });
    }
-});
+}));
 
 module.exports = analyticsRouter;
 // Exposed for unit tests of the CSV builders.

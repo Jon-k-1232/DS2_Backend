@@ -1,3 +1,4 @@
+const { readHandler, runRead, checkCancelled, CancelledError } = require('../../utils/readCancellation');
 const { errorHandler, sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const path = require('path');
@@ -18,9 +19,10 @@ const jsonParser = express.json();
 const { sanitizeFields } = require('../../utils/sanitizeFields');
 const { findCustomersNeedingInvoices } = require('./invoiceEligibility/invoiceEligibility');
 const { loadInternalCustomerIds } = require('../timesheets/internal-customers');
-const { createGrid, filterGridByColumnName, generateTreeGridData } = require('../../utils/gridFunctions');
+const { createGrid, readGrid, filterGridByColumnName, generateTreeGridData, readTreeGrid } = require('../../utils/gridFunctions');
 const { fetchInitialQueryItems } = require('./createInvoice/createInvoiceQueries');
 const { readBillingSnapshot } = require('./createInvoice/billingSnapshot');
+const { runBatches, mapRows } = require('../../utils/cooperative');
 const { calculateInvoices } = require('./createInvoice/invoiceCalculations/calculateInvoices');
 const { addInvoiceDetails } = require('./createInvoice/addDetailToInvoice/addInvoiceDetail');
 const { createPDFInvoices } = require('../../utils/createAndSavePDFs');
@@ -45,6 +47,9 @@ const USE_GRID_INVOICE_INPUTS = true;
 
 // The firm's billing calendar day (America/Phoenix by default) — see billingDate.js.
 const { billingDateToday } = require('./billingDate');
+
+// Yield between clients while pricing a grid or preview.
+const priceInvoices = (rows, inputs) => runBatches(mapRows(rows, row => calculateInvoices([row], inputs)[0], 1));
 
 // GET all invoices
 invoiceRouter.route('/getInvoices/:accountID/:invoiceID').get(async (req, res) => {
@@ -162,7 +167,7 @@ invoiceRouter
    });
 
 // Get accounts with a balance to generate invoices
-invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').get(async (req, res) => {
+invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').get(readHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
 
@@ -191,11 +196,13 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
    const internalP = settle(phaseTiming.timed('internalIds', () => loadInternalCustomerIds(db, Number(accountID))));
    const foundP = settle(phaseTiming.timed('eligibility', () => findCustomersNeedingInvoices(db, accountID, billingDate, period)));
    const internal = await internalP;
+   checkCancelled();
    if (!internal.ok) {
       return res.status(500).send({ status: 500, message: 'Unable to identify internal clients. Refresh before selecting invoices.' });
    }
    const internalIds = internal.value;
    const found = await foundP;
+   checkCancelled();
    if (!found.ok) return res.status(500).send({ status: 500, message: 'Unable to load billing eligibility.' });
 
    // attachLateWork only adds late-work columns to each row (same rows, same order, same customer_id and
@@ -220,7 +227,7 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
             () => fetchInitialQueryItems(db, Object.fromEntries(invoicesToCreate.map(c => [c.customer_id, c])),
                accountID, { billingDate, ...period, gridOnly: USE_GRID_INVOICE_INPUTS }), { clients: invoicesToCreate.length });
          const t = phaseTiming.begin('engine.calculate', { clients: invoicesToCreate.length });
-         try { return { entityId, invoices: calculateInvoices(invoicesToCreate,invoiceQueryData) }; } finally { phaseTiming.end(t); }
+         try { return { entityId, invoices: await priceInvoices(invoicesToCreate, invoiceQueryData) }; } finally { phaseTiming.end(t); }
       })));
    }));
 
@@ -238,12 +245,14 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
    const preBillPreload = deferChecks ? null : explainService.preloadPreBillRows(db, accountID, listed, { period });
 
    const late = await lateP;
+   checkCancelled();
    if (!late.ok) return res.status(500).send({ status: 500, message: 'Unable to load billing eligibility.' });
    const eligibleRows = late.value;
    const activeOutstandingBalances = eligibleRows.filter(c => !internalIds.has(Number(c.customer_id)));
    const internalExcludedCount = new Set(eligibleRows.filter(c => internalIds.has(Number(c.customer_id))).map(c => Number(c.customer_id))).size;
 
    const engine = await engineP;
+   checkCancelled();
    if (!engine.ok) {
       return res.status(500).send({ status: 500, message: 'Unable to calculate statement balances. Refresh before selecting invoices.' });
    }
@@ -267,12 +276,14 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
    let lastAuditMap = {};
    try {
       const audits = await auditsP;
+      checkCancelled();
       if (!audits.ok) throw audits.error;
       // Same object as the former reduce with spread (a later row for a key replaces the value, the key keeps its
       // first position), built in linear instead of quadratic time.
       lastAuditMap = {};
       for (const a of audits.value) lastAuditMap[`${a.customer_id}:${a.billing_entity_id || ''}`] = a;
    } catch (e) {
+      checkCancelled();
       console.warn('[AccountsWithBalance] audit lookup failed:', e.message);
    }
 
@@ -301,7 +312,7 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
       };
    });
 
-   const fullGrid = createGrid(balancesWithAudits);
+   const fullGrid = await readGrid(balancesWithAudits);
 
    // Columns kept in the row payload:
    //   customer_id      — hidden in UI, needed for submission
@@ -327,7 +338,7 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
    });
    phaseTiming.end(responseStart);
    phaseTiming.end(routeStart);
-});
+}));
 
 // Pre-bill checks for rows of the Create invoices grid (progressive loading, second step after
 // AccountsWithBalance?checks=deferred). ?customerIds=7,8&entityIds=1,1 (parallel lists, max 500 rows; an empty
@@ -339,7 +350,7 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
 // (the two requests straddle billing midnight) nothing is checked and the answer is 409 BILLING_DATE_CHANGED, so the
 // frontend reloads the grid instead of mixing two periods. A warning only: it reads no money figure, takes no lock
 // and never blocks submission. :userID is ignored (the session identifies the user).
-invoiceRouter.route('/createInvoice/preBillChecks/:accountID/:userID').get(async (req, res) => {
+invoiceRouter.route('/createInvoice/preBillChecks/:accountID/:userID').get(readHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
    const today = billingDateToday();
@@ -396,7 +407,7 @@ invoiceRouter.route('/createInvoice/preBillChecks/:accountID/:userID').get(async
    for (const row of attached) checksByRow[gridChecks.checksKey(row)] = checksFor(row);
    res.set(gridChecks.BILLING_DATE_HEADER, billingDate);
    res.send({ checksByRow, message: 'Successfully retrieved pre-bill checks.', status: 200 });
-});
+}));
 
 // Create an invoice or multiple invoices
 invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAdmin, jsonParser, async (req, res) => {
@@ -406,10 +417,7 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
    const userID = req.user && req.user.user_id ? req.user.user_id : req.params.userID;
 
    let committedResult = null;
-   try {
-      const requestedIDs = validateSelection(req.body.invoiceConfiguration);
-      const sanitizedData = sanitizeFields(req.body.invoiceConfiguration);
-      const { invoicesToCreate: requestedInvoices, invoiceCreationSettings = {} } = sanitizedData;
+   async function generate(requestedIDs, requestedInvoices, invoiceCreationSettings, preview) {
       const { isFinalized, isRoughDraft, isCsvOnly, globalInvoiceNote, allowSameDayRebill = false } = invoiceCreationSettings;
       const owned = await db('customers').where('account_id', accountID).whereIn('customer_id', requestedIDs).select('customer_id');
       if (owned.length !== requestedIDs.length) throw ruleError('Selected client was not found in this account.', 404);
@@ -476,20 +484,22 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
          });
       }
 
+      const invoiceGrid = preview ? readGrid : createGrid;
+      const invoiceTree = preview ? readTreeGrid : generateTreeGridData;
       if (!invoicesToCreate.length) {
          const activeInvoices = await invoiceService.getInvoices(db, accountID);
          return res.send({
             invoicesWithDetail: [],
             fileLocation: '',
             skippedCustomers,
-            invoicesList: { activeInvoiceData: { activeInvoices, grid: createGrid(activeInvoices), treeGrid: generateTreeGridData(activeInvoices, 'customer_invoice_id', 'parent_invoice_id') } },
+            invoicesList: { activeInvoiceData: { activeInvoices, grid: await invoiceGrid(activeInvoices), treeGrid: await invoiceTree(activeInvoices, 'customer_invoice_id', 'parent_invoice_id') } },
             message: `No invoices created — ${skippedCustomers.length} customer(s) skipped (see details).`,
             status: 200
          });
       }
 
       // Create map of customer_id and object as value. Needed later when matching calculated invoices with invoice details
-      const invoicesToCreateMap = invoicesToCreate.reduce((map, obj) => ({ ...map, [obj.customer_id]: obj }), {});
+      const invoicesToCreateMap = Object.fromEntries(invoicesToCreate.map(obj => [obj.customer_id, obj]));
       // One consistent REPEATABLE READ snapshot for the ledger fingerprint, the
       // run start time and every pricing input (see billingSnapshot.js): a
       // payment edited and restored while the statements are being rendered can
@@ -503,7 +513,7 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
          period,
          billingDate
       });
-      let calculatedInvoices = calculateInvoices(invoicesToCreate, invoiceQueryData);
+      let calculatedInvoices = preview ? await priceInvoices(invoicesToCreate, invoiceQueryData) : calculateInvoices(invoicesToCreate, invoiceQueryData);
 
       // A credit is an explicit per-customer choice. Recompute server-side:
       // a debit that turned negative since the grid was loaded is skipped too.
@@ -528,7 +538,7 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
                invoicesWithDetail: [],
                fileLocation: '',
                skippedCustomers,
-               invoicesList: { activeInvoiceData: { activeInvoices, grid: createGrid(activeInvoices), treeGrid: generateTreeGridData(activeInvoices, 'customer_invoice_id', 'parent_invoice_id') } },
+               invoicesList: { activeInvoiceData: { activeInvoices, grid: await invoiceGrid(activeInvoices), treeGrid: await invoiceTree(activeInvoices, 'customer_invoice_id', 'parent_invoice_id') } },
                message: `No invoices created — ${skippedCustomers.length} customer(s) skipped (${skippedCustomers.some(c => c.code === 'INTERNAL_CLIENT') ? 'see details' : 'already finalized today or credit balance'}).`,
                status: 200
             });
@@ -567,8 +577,8 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
       // Return Object
       const activeInvoiceData = {
          activeInvoices,
-         grid: createGrid(activeInvoices),
-         treeGrid: generateTreeGridData(activeInvoices, 'customer_invoice_id', 'parent_invoice_id')
+         grid: await invoiceGrid(activeInvoices),
+         treeGrid: await invoiceTree(activeInvoices, 'customer_invoice_id', 'parent_invoice_id')
       };
 
       const createdCount = isFinalized ? invoicesWithDetail.length : 0;
@@ -585,7 +595,16 @@ invoiceRouter.route('/createInvoice/:accountID/:userID').post(requireManagerOrAd
          message,
          status: 200
       });
+   }
+   try {
+      const requestedIDs = validateSelection(req.body.invoiceConfiguration);
+      const { invoicesToCreate, invoiceCreationSettings = {} } = sanitizeFields(req.body.invoiceConfiguration);
+      const { isFinalized, isCsvOnly, isRoughDraft } = invoiceCreationSettings;
+      const preview = !isFinalized && !isCsvOnly && !isRoughDraft;
+      const run = () => generate(requestedIDs, invoicesToCreate, invoiceCreationSettings, preview);
+      return await (preview ? runRead(req.signal, run) : run());
    } catch (error) {
+      if (error instanceof CancelledError) throw error;
       console.error(`[createInvoice] ${error.message}`);
       if (committedResult) {
          return res.send({

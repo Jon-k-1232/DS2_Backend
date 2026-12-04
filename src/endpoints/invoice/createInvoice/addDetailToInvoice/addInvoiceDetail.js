@@ -1,3 +1,4 @@
+const { mapReadRows } = require('../../../../utils/cooperative');
 const { incrementAnInvoiceOrQuote } = require('../../sharedInvoiceFunctions');
 const fs = require('fs');
 const path = require('path');
@@ -114,7 +115,7 @@ const addInvoiceDetails = async (calculatedInvoices, invoiceQueryData, invoicesT
    const statementDate = billingDate ? dayjs(billingDate) : dayjs();
    const billingYear = invoiceQueryData.billingYear || statementDate.year();
 
-   return calculatedInvoices.map((invoiceCalculation, i) => {
+   return mapReadRows(calculatedInvoices, (invoiceCalculation, i) => {
       const { customer_id, invoiceNote, includeCreditStatement = false, issueReason = 'Finalize selected statement (sent and locked).' } = invoicesToCreateMap[invoiceCalculation.customer_id];
       const { lastInvoiceNumber, customerInformation } = invoiceQueryData;
       // No conforming statement yet for this year → the sequence restarts at 00001.
@@ -133,7 +134,7 @@ const addInvoiceDetails = async (calculatedInvoices, invoiceQueryData, invoicesT
             t.transaction_date && dayjs(t.transaction_date).isValid() && dayjs(t.transaction_date).format('YYYY-MM-DD') <= dayjs(lastWorkThrough).format('YYYY-MM-DD'))
          .map(t => ({ date: dayjs(t.transaction_date).format('YYYY-MM-DD'), description: t.detailed_work_description || t.job_description || '', amount: t.total_transaction })) : [];
       return { ...(options.lastWorkThrough && { lastWorkThrough, workThroughDate: invoiceQueryData.workThroughDate, lateEntries }), billing_entity_id:invoiceQueryData.billingEntity?.billing_entity_id, letterhead:invoiceQueryData.billingEntity, logo_sha256:require('crypto').createHash('sha256').update(companyLogo).digest('hex'), includeCreditStatement, issueReason, invoiceNumber, dueDate, billingDate: statementDate.format('YYYY-MM-DD'), globalInvoiceNote, invoiceNote, accountBillingInformation, customerContactInformation, companyLogo, ...invoiceCalculation };
-   });
+   }, 1);
 };
 
 // loadCompanyLogo is exported alongside the main entry point so its

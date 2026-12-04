@@ -1,5 +1,6 @@
 'use strict';
-const { auditCustomerLedger } = require('../accountAudit/account-audit-logic');
+const { readCheckpoint, runBatches, finish } = require('../../utils/cooperative');
+const { auditSteps } = require('../accountAudit/account-audit-logic');
 const { billingDateToday } = require('../invoice/billingDate');
 const presentation = require('./audit-record-presentation');
 const { ruleError } = require('../payments/ledger-helpers');
@@ -29,7 +30,7 @@ function exact(row) {
    if (!row) return row;
    return { ...row, created_at_exact: row.created_at_exact || row.created_at?.replace('T',' ').replace(/Z$/, '') };
 }
-function balance(state, customerId, billingDate, entityId=null, legacy=new Map()) {
+function* balanceSteps(state, customerId, billingDate, entityId=null, legacy=new Map()) {
    const openingScopes=new Map([...(state.legacy_billing_scopes?.values() || [])].map(r=>[`${r.table_name}:${r.record_id}`,r.billing_entity_id]));
    const rows = table => [...(state[table]?.values() || [])].map(row=>{
       const key=TABLES[table];
@@ -50,7 +51,7 @@ function balance(state, customerId, billingDate, entityId=null, legacy=new Map()
       return { ...t, recurring_occurrence_id: occurrence?.occurrence_id,
          billable_on_statement: occurrence ? occurrence.state !== 'skipped' : visibleJob };
    });
-   const result = auditCustomerLedger({ customer: rows('customers')[0] || { customer_id: customerId },
+   const result = yield* auditSteps({ customer: rows('customers')[0] || { customer_id: customerId },
       invoices, payments: rows('customer_payments'), writeoffs: rows('customer_writeoffs'),
       transactions, retainers: rows('customer_retainers_and_prepayments'),
       retainerEvents: rows('retainer_events'), corrections:rows('correction_postings'), billingDate });
@@ -60,6 +61,7 @@ function balance(state, customerId, billingDate, entityId=null, legacy=new Map()
       held_credit_available:heldCredit,proposed_statement_balance:money(result.totals.audit_balance-Math.min(Math.max(0,result.totals.audit_balance),heldCredit)),
       unbilled_balance: money(result.totals.audit_balance - result.totals.outstanding_invoices), retainer_available: result.totals.retainer_available };
 }
+const balance = (...args) => finish(balanceSteps(...args));
 function apply(state, event, before, customerId) {
    if (!state[event.entity]) return;
    const row = before ? event.before_value : event.after_value;
@@ -158,7 +160,11 @@ async function fullHistory(db, accountId, customerId, options={}) {
       const rows=[e.before_value,e.after_value].filter(Boolean);
       return rows.some(r=>Number(r.billing_entity_id ?? openingScopes.get(`${e.entity}:${e.entity_id}`) ?? legacy.get(`${e.entity}:${e.entity_id}`))===Number(options.entityId) || Number(r.destination_entity_id)===Number(options.entityId)) || ['customers','customer_information','billing_cutovers','billing_cutover_amendments','audit_actions'].includes(e.entity);
    };
-   const calculate=state=>balance(state,customerId,options.billingDate || billingDateToday(),options.entityId,legacy);
+   const checkpoint = readCheckpoint();
+   const calculate = state => {
+      const steps = balanceSteps(state, customerId, options.billingDate || billingDateToday(), options.entityId, legacy);
+      return checkpoint ? runBatches(steps) : finish(steps);
+   };
    const state={};
    for(const [table,key] of Object.entries(TABLES)) {
       // to_jsonb preserves timestamp microseconds and decimal amounts, unlike
@@ -175,12 +181,13 @@ async function fullHistory(db, accountId, customerId, options={}) {
       const rows=await query;
       state[table]=new Map(rows.map(({row})=>[key.split(':').map(k=>String(row[k])).join(':'),exact(row)]));
    }
-   const current=calculate(state);
+   const current=await calculate(state);
    // Invert every captured mutation, including deletes/moves, to recover the
    // rows that existed at activation without modifying or backfilling them.
    for(const e of events.slice().reverse()) apply(state,e,true,customerId);
    const baseline=[];
    for(const [table,rows] of Object.entries(state)) for(const [key,row] of rows) {
+    if (checkpoint) await checkpoint();
       const when=row.created_at || row.issued_at || row.applied_at || policy.started_at;
       const actor=row.created_by_user_id || row.actor_id || row.issued_by || row.created_by || null;
       baseline.push({event_id:`legacy:${table}:${key}`,entity:table,entity_id:key,action:'reconstructed',occurred_at:utcTimestamp(when),
@@ -191,10 +198,11 @@ async function fullHistory(db, accountId, customerId, options={}) {
    baseline.sort((a,b)=>String(a.occurred_at).localeCompare(String(b.occurred_at)) || a.event_id.localeCompare(b.event_id));
    const replay=Object.fromEntries(Object.keys(TABLES).map(t=>[t,new Map()]));
    const entries=[];
-   let previous=calculate(replay);
+   let previous=await calculate(replay);
    for(const e of baseline) {
+    if (checkpoint) await checkpoint();
       apply(replay,e,false,customerId);
-      const next=calculate(replay);
+      const next=await calculate(replay);
       entries.push({id:e.event_id,occurred_at:e.occurred_at,reconstructed:true,events:[{...e,...activity(e)}],...next,
          balance_change:money(next.running_balance-previous.running_balance)});
       previous=next;
@@ -203,14 +211,16 @@ async function fullHistory(db, accountId, customerId, options={}) {
    // advisory lock keeps committed chains serialized, including concurrent imports.
    const groups=[];
    for(const e of events) {
+    if (checkpoint) await checkpoint();
       let group=groups[groups.length-1];
       if(!group || group.transaction_id!==e.transaction_id) { group={transaction_id:e.transaction_id,events:[]}; groups.push(group); }
       group.events.push(e);
    }
    for(const g of groups) {
+    if (checkpoint) await checkpoint();
       for(const e of g.events) apply(replay,e,false,customerId);
       const last=g.events[g.events.length-1];
-      const next=calculate(replay);
+      const next=await calculate(replay);
       entries.push({id:last.event_id,occurred_at:last.occurred_at,transaction_id:g.transaction_id,
          correlation_id:last.correlation_id,events:g.events.map(e=>({...e,...activity(e)})),...next,
          balance_change:money(next.running_balance-previous.running_balance)});

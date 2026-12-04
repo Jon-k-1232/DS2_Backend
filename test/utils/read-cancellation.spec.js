@@ -1,0 +1,159 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const { setImmediate: nextTurn } = require('node:timers/promises');
+const { requestSignal, readHandler, currentSignal, runRead, CancelledError } = require('../../src/utils/readCancellation');
+const { runBatches } = require('../../src/utils/cooperative');
+const { errorHandler } = require('../../src/serverResponses/errors');
+const { storage } = require('../../src/utils/auditContext');
+const knex = require('knex');
+
+function request() {
+   const req = new EventEmitter(), res = new EventEmitter();
+   res.locals = {};
+   requestSignal(req, res, () => {});
+   assert.equal(req.signal, res.locals.signal);
+   return { req, res };
+}
+
+describe('abandoned read requests', () => {
+   it('stops a running CPU loop when the request closes', async () => {
+      const { req, res } = request();
+      let count = 0;
+      function* steps() {
+         for (; count < 10000000; count++) yield;
+      }
+      setImmediate(() => req.emit('close'));
+      await assert.rejects(readHandler(() => runBatches(steps()))(req, res), CancelledError);
+      assert.ok(count > 0 && count < 10000000);
+      // No response methods on this object. Sending or forwarding would fail.
+      errorHandler(new CancelledError(), req, res, assert.fail);
+   });
+
+   it('handles a complete POST body followed by either a normal finish or a disconnect', () => {
+      for (const finished of [false, true]) {
+         const { req, res } = request();
+         req.complete = true;
+         req.socket = { destroyed: false };
+         req.emit('close');
+         assert.equal(req.signal.aborted, false);
+         res.writableEnded = finished;
+         res.emit('close');
+         assert.equal(req.signal.aborted, !finished);
+      }
+   });
+
+   it('cancels one active snapshot query, drains cancellation before rollback, and skips queued work', async () => {
+      const { req, res } = request();
+      const client = knex({ client: 'pg' }).client;
+      client.transacting = true;
+      const connection = {}, statements = [];
+      const active = Promise.withResolvers(), result = Promise.withResolvers(), acknowledgement = Promise.withResolvers();
+      client._query = async (_conn, query) => {
+         statements.push(query.sql);
+         if (query.sql === 'select slow') {
+            active.resolve();
+            await result.promise;
+         }
+         return query;
+      };
+      let cancels = 0;
+      client.cancelQuery = async conn => {
+         assert.equal(conn, connection);
+         cancels++;
+         await acknowledgement.promise;
+      };
+      await storage.run({ request: req }, () => runRead(req.signal, async () => {
+         const sql = text => client.query(connection, text);
+         await sql('BEGIN');
+         await sql('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+         const reads = Promise.allSettled([sql('select slow'), sql('select queued')]);
+         await active.promise;
+         res.emit('close');
+         result.resolve();
+         const rollback = sql('ROLLBACK');
+         await nextTurn();
+         assert.equal(cancels, 1);
+         assert.ok(!statements.includes('ROLLBACK'));
+         acknowledgement.resolve();
+         for (const read of await reads) assert.ok(read.reason instanceof CancelledError);
+         await rollback;
+         assert.ok(statements.includes("SET LOCAL statement_timeout = '60s'"));
+         assert.ok(!statements.includes('select queued'));
+         assert.equal(statements.at(-1), 'ROLLBACK');
+      }));
+   });
+
+   it('cancels a standalone report CTE and rolls back before returning the connection', async () => {
+      const { req, res } = request();
+      const client = knex({ client: 'pg' }).client;
+      const connection = {}, statements = [];
+      const active = Promise.withResolvers(), result = Promise.withResolvers();
+      const cte = 'with report as (select 1) select * from report';
+      client._query = async (_conn, query) => {
+         statements.push(query.sql);
+         if (query.sql === cte) {
+            active.resolve();
+            await result.promise;
+         }
+         return query;
+      };
+      client.cancelQuery = async conn => {
+         assert.equal(conn, connection);
+         result.reject(Object.assign(new Error('query cancelled'), { code: '57014' }));
+      };
+      const read = storage.run({ request: req }, () => runRead(req.signal, () => client.query(connection, cte)));
+      await active.promise;
+      res.emit('close');
+      await assert.rejects(read, CancelledError);
+      assert.equal(statements[0], 'BEGIN READ ONLY');
+      assert.equal(statements.at(-1), 'ROLLBACK');
+   });
+
+   it('opts in only the preview mode of the real createInvoice POST', async () => {
+      const router = require('../../src/endpoints/invoice/invoice-router');
+      const route = router.stack.find(layer => layer.route?.path === '/createInvoice/:accountID/:userID').route;
+      const handler = route.stack.at(-1).handle;
+      for (const mode of [null, 'isFinalized', 'isCsvOnly', 'isRoughDraft']) {
+         const { req, res } = request();
+         req.params = { accountID: '1', userID: '1' };
+         req.body = { invoiceConfiguration: { invoicesToCreate: [{ customer_id: 1 }],
+            invoiceCreationSettings: mode ? { [mode]: true } : {} } };
+         const observed = [];
+         const query = { where: () => query, whereIn: () => query, select: () => [] };
+         req.app = { get: () => () => { observed.push(currentSignal()); return query; } };
+         res.status = () => res;
+         res.send = () => {};
+         res.emit('close');
+         if (mode) {
+            await handler(req, res);
+            assert.deepEqual(observed, [undefined], mode);
+         } else {
+            await assert.rejects(handler(req, res), CancelledError);
+            assert.deepEqual(observed, []);
+         }
+      }
+   });
+
+   it('lets an in-flight write and its transaction commit after the browser closes', async () => {
+      const { req, res } = request();
+      const client = knex({ client: 'pg' }).client;
+      client.transacting = true;
+      const connection = {}, statements = [];
+      client.cancelQuery = assert.fail;
+      client._query = async (_conn, query) => {
+         statements.push(query.sql);
+         if (query.sql.startsWith('update')) res.emit('close');
+         return query;
+      };
+      await storage.run({ request: req }, async () => {
+         assert.equal(currentSignal(), undefined);
+         await client.query(connection, 'BEGIN');
+         await client.query(connection, 'update test_table set amount = 2');
+         assert.equal(req.signal.aborted, true);
+         await client.query(connection, 'COMMIT');
+      });
+      assert.equal(statements.at(-1), 'COMMIT');
+      assert.ok(!statements.some(sql => sql.includes('statement_timeout')));
+   });
+});
