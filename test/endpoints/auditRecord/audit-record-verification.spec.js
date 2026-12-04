@@ -41,7 +41,7 @@ function fakeDb({ results = [], tables = {}, scope = 'outside', calls = [], onAw
       }
       return { rows: [] };
    };
-   return Object.assign(query, { raw, calls });
+   return Object.assign(query, { raw, with: query, calls });
 }
 const verifications = calls => calls.filter(c => /^SELECT (public\.)?ds2_verify_audit/.test(c.sql || ''));
 
@@ -93,6 +93,23 @@ describe('Audit record verification modes', () => {
          for (const bad of [INVALID, null, {}]) {
             let error; try { service.requireValid(bad); } catch (e) { error = e; }
             expect(error).to.include({ statusCode: 409, code: 'AUDIT_INTEGRITY_FAILED' });
+         }
+      });
+
+      it('reconstructs tagged snapshot rows in posting order with their composite keys and exact timestamps', async () => {
+         const db = fakeDb({ results: [VALID], tables: { customers: CUSTOMER, audit_policy: POLICY }, onAwait: 'empty' });
+         const row = { account_id: 1, invoice_id: 12, created_at: '2026-01-02T10:11:12.123456' };
+         db.with = () => ({ unionAll: () => [
+            { source_table: 'invoice_revisions', row: { ...row, revision: 1 } },
+            { source_table: 'invoice_issues', row: { ...row, customer_id: 7 } },
+            { source_table: 'invoice_revisions', row: { ...row, revision: 0 } }
+         ] });
+         const data = await service.history(db, 1, 7, { verification: 'full-snapshot' });
+         expect(data.entries.map(e => e.id)).to.deep.equal([
+            'legacy:invoice_issues:12', 'legacy:invoice_revisions:12:0', 'legacy:invoice_revisions:12:1'
+         ]);
+         for (const entry of data.entries) {
+            expect(entry.events[0].after_value.created_at_exact).to.equal('2026-01-02 10:11:12.123456');
          }
       });
 

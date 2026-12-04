@@ -51,7 +51,7 @@ function* balanceSteps(state, customerId, billingDate, entityId=null, legacy=new
       return { ...t, recurring_occurrence_id: occurrence?.occurrence_id,
          billable_on_statement: occurrence ? occurrence.state !== 'skipped' : visibleJob };
    });
-   const result = yield* auditSteps({ customer: rows('customers')[0] || { customer_id: customerId },
+   const result = yield* auditSteps({ balanceCards: true, includeLedger: false, customer: rows('customers')[0] || { customer_id: customerId },
       invoices, payments: rows('customer_payments'), writeoffs: rows('customer_writeoffs'),
       transactions, retainers: rows('customer_retainers_and_prepayments'),
       retainerEvents: rows('retainer_events'), corrections:rows('correction_postings'), billingDate });
@@ -135,6 +135,43 @@ async function history(db,accountId,customerId,options={}) {
    const entityId=entityContext.current();
    return entityContext.run(null,()=>fullHistory(db,accountId,customerId,{...options,entityId}));
 }
+async function snapshotState(db, accountId, customerId) {
+   const owner = {account_id: accountId, customer_id: customerId};
+   const tables = Object.keys(TABLES);
+   const queries = tables.map(table => {
+      // Preserve timestamp microseconds and the JSONB field order of each archived row.
+      const query = db({[table]: `public.${table}`})
+         .select(db.raw('?::text AS source_table, to_jsonb(??) AS row', [table, table]))
+         .where({account_id: accountId});
+      if (table === 'timesheet_entries' || table === 'ai_time_tracker_transaction_suggestions') {
+         return query.where('suggested_customer_id', customerId);
+      }
+      if (table === 'ai_category_training_examples') {
+         return query.whereIn('transaction_id', db('public.customer_transactions').select('transaction_id').where(owner));
+      }
+      if (INVOICE_CHILDREN.has(table)) {
+         return query.whereIn('invoice_id', db('owned_invoices').select('invoice_id'));
+      }
+      if (table === 'duplicate_history') {
+         return query.whereIn('duplicate_id', db('public.duplicate_flags').select('duplicate_id').where(owner));
+      }
+      return query.where({customer_id: customerId});
+   });
+   // The transaction uses one connection. Batch the independent reads into one
+   // statement and share the invoice ownership lookup across all five children.
+   const rows = await db.with('owned_invoices', db('public.invoice_issues').select('invoice_id').where(owner))
+      .unionAll(queries);
+   const state = Object.fromEntries(tables.map(table => [table, new Map()]));
+   // Keep today's assignments separate from the maps that replay rewinds.
+   const legacy = new Map(), openingScopes = new Map();
+   const assignments = {legacy_financial_entity_attributions: legacy, legacy_billing_scopes: openingScopes};
+   for (const {source_table: table, row} of rows) {
+      const key = TABLES[table].split(':').map(k => String(row[k])).join(':');
+      state[table].set(key, exact(row));
+      assignments[table]?.set(`${row.table_name}:${row.record_id}`, row.billing_entity_id);
+   }
+   return {state, legacy, openingScopes};
+}
 async function fullHistory(db, accountId, customerId, options={}) {
    const c=await customer(db,accountId,customerId);
    const policy=await db('audit_policy').first();
@@ -156,8 +193,7 @@ async function fullHistory(db, accountId, customerId, options={}) {
       .with('client_events', clientEvents('customer_id').unionAll(clientEvents('previous_customer_id')))
       .whereIn('event_id', db('client_events').select('event_id').union(companyEvents))
       .orderBy('event_id');
-   const legacy=new Map((await db('legacy_financial_entity_attributions').where({account_id:accountId,customer_id:customerId})).map(r=>[`${r.table_name}:${r.record_id}`,r.billing_entity_id]));
-   const openingScopes=new Map((await db('legacy_billing_scopes').where({account_id:accountId,customer_id:customerId})).map(r=>[`${r.table_name}:${r.record_id}`,r.billing_entity_id]));
+   const {state, legacy, openingScopes} = await snapshotState(db, accountId, customerId);
    const inScope=e=>{
       if(!options.entityId)return true;
       const rows=[e.before_value,e.after_value].filter(Boolean);
@@ -168,27 +204,6 @@ async function fullHistory(db, accountId, customerId, options={}) {
       const steps = balanceSteps(state, customerId, options.billingDate || billingDateToday(), options.entityId, legacy);
       return checkpoint ? runBatches(steps) : finish(steps);
    };
-   const state={};
-   for(const [table,key] of Object.entries(TABLES)) {
-      // to_jsonb preserves timestamp microseconds and decimal amounts, unlike
-      // JS Date conversion; essential for the statement creation-time gate.
-      const query=db({[table]:`public.${table}`}).select(db.raw('to_jsonb(??) AS row',[table])).where({account_id:accountId});
-      if (table === 'timesheet_entries' || table === 'ai_time_tracker_transaction_suggestions') {
-         query.where('suggested_customer_id', customerId);
-      } else if (table === 'ai_category_training_examples') {
-         // ds2_audit_customer derives training ownership from its posted transaction.
-         query.whereIn('transaction_id', db('public.customer_transactions').select('transaction_id')
-            .where({account_id:accountId, customer_id:customerId}));
-      } else if (INVOICE_CHILDREN.has(table)) {
-         query.whereIn('invoice_id', db('public.invoice_issues').select('invoice_id')
-            .where({account_id:accountId, customer_id:customerId}));
-      } else if (table === 'duplicate_history') {
-         query.whereIn('duplicate_id', db('public.duplicate_flags').select('duplicate_id')
-            .where({account_id:accountId, customer_id:customerId}));
-      } else query.where({customer_id:customerId});
-      const rows=await query;
-      state[table]=new Map(rows.map(({row})=>[key.split(':').map(k=>String(row[k])).join(':'),exact(row)]));
-   }
    const current=await calculate(state);
    // Invert every captured mutation, including deletes/moves, to recover the
    // rows that existed at activation without modifying or backfilling them.
