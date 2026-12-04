@@ -26,6 +26,19 @@ their original issue cohorts and discloses amounts whose cohort is unknown. Its 
 provides the reference order and amounts for the batched report. The frozen analytics service loads this copy
 for all six H10 report comparisons.
 
+## Analytics refresh of 2026-12-04 (evening)
+
+`analytics__reporting-model.js.txt` and `analytics__analytics-service.js.txt` are byte copies from
+`cddd941`. The analytics history since `f88f834`, in integration order, includes these commits.
+
+- `ca7febf` stops analytics reads and aborts the year-end ZIP when a request disconnects.
+- `df19d62` merges the request-cancellation work into `crew/be-int3`.
+- `75cabc5` yields every 128 rows during collection event generation, preserving event order and amounts.
+- `7615f3d` accounts for NSF events and applies the reporting cutoff to derivations.
+- `fd4ffa8` preserves cash funding for pending-check surplus credit and excludes wholly credited pending checks from collections at issue.
+- `8e6ca3e` reconciles cash to collections using unused retainers and unapplied cash, including exclusions and rebill releases for surplus credit.
+- `e7a5733` removes reconciliation fields from Client rates and balances cross-business retainer draws within each business.
+
 ## Procedure for a future re-baseline
 
 Only do this after a review shows the output changes are intended. A failing equivalence test is not by itself a

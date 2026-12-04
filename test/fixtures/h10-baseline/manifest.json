@@ -29,11 +29,11 @@
   },
   "src/endpoints/analytics/reporting-model.js": {
     "fixture": "test/fixtures/h10-baseline/analytics__reporting-model.js.txt",
-    "sha256": "d69c0f5137d0cee0b3fcd9ae641836c3d0c9f6089629c996dfdf592f58a51822"
+    "sha256": "71f984c2aea7155b482a84d9f13dc6edaac459bee72aba20c4750b8fb74723d3"
   },
   "src/endpoints/analytics/analytics-service.js": {
     "fixture": "test/fixtures/h10-baseline/analytics__analytics-service.js.txt",
-    "sha256": "241a78ca964bd6bae008563d0c8a12f1db5a9605a403c3296040943174b46742"
+    "sha256": "6cf20eecf551b174f334f3fbed250ad672f3cced349702eadc377aa034c1eda9"
   },
   "src/endpoints/accountAudit/account-audit-service.js": {
     "fixture": "test/fixtures/h10-baseline/accountAudit__account-audit-service.js.txt",
