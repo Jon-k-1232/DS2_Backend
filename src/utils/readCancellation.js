@@ -159,11 +159,17 @@ function startCancellation(client, connection, timeoutMs) {
       return raw;
    };
    const done = new Promise(start => start(scoped.cancelQuery(connection)));
-   done.then(() => opened.clear(), () => opened.clear());
-   const abandon = () => {
-      abandoned = true;
+   const closeOpened = () => {
       for (const raw of opened) closeTransport(raw);
       opened.clear();
+   };
+   // A successful cancelQuery has already destroyed its connection. A rejected one may
+   // not have (a failed acquisition or statement can leave the socket open), and the
+   // deadline handler would find nothing to close once the set is cleared, so close first.
+   done.then(() => opened.clear(), closeOpened);
+   const abandon = () => {
+      abandoned = true;
+      closeOpened();
    };
    return { done, abandon };
 }

@@ -121,16 +121,32 @@ describe('read cancellation connection safety', () => {
    describe('through the Knex cancellation path', () => {
       function knexClient(connectionSettings = { host: 'db.invalid', user: 'u' }, { rejectAtTimeout = false } = {}) {
          const drivers = [];
+         // Shared timeline: when each driver stream is destroyed, and whether Knex's
+         // cancelQuery was still pending at that moment.
+         const timeline = [];
+         const cancel = { state: 'pending' };
          class MockDriverClient extends EventEmitter {
             constructor(config) {
                super();
                this.config = config;
-               this.destroyed = 0;
-               this.connection = { stream: { destroy: () => { this.destroyed++; } } };
+               this.streamDestroyed = 0;
+               this.ended = 0;
+               this.connection = {
+                  stream: {
+                     destroy: () => {
+                        this.streamDestroyed++;
+                        timeline.push(`cancel stream destroyed (cancelQuery ${cancel.state})`);
+                     }
+                  }
+               };
                drivers.push(this);
             }
             connect(callback) {
-               if (!rejectAtTimeout) return undefined; // the handshake never completes
+               if (!rejectAtTimeout) {
+                  // The handshake never completes: leave the callback form unfired and give
+                  // the promise form a promise that never settles, as pg does for a silent peer.
+                  return typeof callback === 'function' ? undefined : new Promise(() => {});
+               }
                // Like pg: report the failure through connect when connectionTimeoutMillis elapses,
                // via the callback form Knex uses and the promise form pg also offers.
                const failure = new Error('timeout expired');
@@ -141,24 +157,39 @@ describe('read cancellation connection safety', () => {
                }
                return new Promise((resolve, reject) => setTimeout(() => reject(failure), ms));
             }
-            end() { this.destroyed++; return Promise.resolve(); }
+            end() { this.ended++; return Promise.resolve(); }
          }
          class MockPg extends PgDialect {
             _driver() { return { Client: MockDriverClient }; }
          }
          const instance = knex({ client: MockPg, connection: connectionSettings });
-         return { instance, client: instance.client, drivers };
+         // Track settlement of Knex's own cancelQuery, separately from socket teardown.
+         const knexCancelQuery = instance.client.cancelQuery;
+         instance.client.cancelQuery = function (...args) {
+            return knexCancelQuery.apply(this, args).then(
+               value => { cancel.state = 'resolved'; return value; },
+               error => { cancel.state = 'rejected'; throw error; });
+         };
+         return { instance, client: instance.client, drivers, timeline, cancel };
       }
 
       it('bounds the handshake and closes its socket at the deadline', async () => {
-         const { instance, client, drivers } = knexClient();
+         const { instance, client, drivers, timeline, cancel } = knexClient();
          const gate = createGate({ limit: 1 });
          const connection = targetConnection();
+         const destroyTarget = connection.connection.stream.destroy;
+         connection.connection.stream.destroy = () => {
+            timeline.push('target disposed');
+            destroyTarget();
+         };
          assert.ok((await stalledRead(client, connection, gate)) instanceof CancelledError);
          assert.equal(gate.stats().active, 0);
          assert.equal(drivers.length, 1, 'cancelQuery opened one cancel connection');
          assert.equal(drivers[0].config.connectionTimeoutMillis, BOUND_MS, 'driver-enforced connect timeout');
-         assert.ok(drivers[0].destroyed >= 1, 'the unfinished handshake socket is destroyed');
+         assert.equal(cancel.state, 'pending', 'the handshake never settled, so cancelQuery is still pending');
+         assert.deepEqual(timeline, ['cancel stream destroyed (cancelQuery pending)', 'target disposed'],
+            'the deadline destroyed the still-pending handshake socket before disposing the target');
+         assert.equal(drivers[0].streamDestroyed, 1, 'the handshake socket stream is destroyed');
          assert.ok(connection.__knex__disposed);
          assert.equal(connection.destroyed, 1);
          await instance.destroy();
@@ -194,6 +225,7 @@ describe('read cancellation connection safety', () => {
          assert.equal(drivers[0].config.connectionTimeoutMillis, 5, 'the connect was bounded at the shorter timeout');
          assert.deepEqual(events, ['cancelQuery rejected', 'target disposed'],
             'Knex reported the connect failure before the cancellation deadline discarded the target');
+         assert.ok(drivers[0].streamDestroyed >= 1, 'the cancel socket is destroyed after the connect rejects');
          assert.equal(gate.stats().active, 0, 'heavy-gate slot released');
          assert.ok(connection.__knex__disposed, 'target must not return to the pool');
          assert.equal(connection.destroyed, 1);
