@@ -125,6 +125,113 @@ describe('Billing performance collection realization',()=>{
   expect(r.events.filter(e=>e.amount<0).map(e=>[e.invoice_id,e.amount])).to.have.deep.members([[4,-10],[1,-20]]);
   expect(r.cohorts.map(c=>c.collected)).to.deep.equal([0,0,0]);
  });
+ function pendingSurplus(payments, applied, surplus){
+  const d=fixture();
+  d.options.start=jan;
+  d.invoices[0].total_charges=applied;
+  d.invoices[1].beginning_balance=-surplus;
+  const pending=payments.map(p=>({...p,customer_invoice_id:null,payment_date:jan,created_at:jan}));
+  d.issues=[{invoice_id:1,issued_at:jan,payload:{payments:{allPaymentRecords:pending}}}];
+  d.payments=pending.map(p=>({...p,customer_invoice_id:1}));
+  if(applied)d.applications.push(application(1,1,applied,{source_kind:'legacy_pending_payment',
+   source_key:'issue-pending/1/1',effective_date:jan,carrying_invoice_id:1}));
+  d.creditLots=[{...base,credit_id:7,source_key:'issue-pending-credit/1',kind:'statement_credit',
+   amount:surplus,effective_date:jan}];
+  return d;
+ }
+ function creditApplication(d,id,amount,fields={}){
+  const app=application(id,2,amount,{credit_id:7,source_kind:'statement_credit',...fields});
+  d.applications.push(app);
+  d.creditEvents.push({...base,event_id:id,credit_id:7,application_id:id,amount,
+   direction:-app.direction,effective_date:app.effective_date});
+ }
+ it('collects the $100 pending check as $50 at issue and $50 on the later credit use',()=>{
+  const d=pendingSurplus([check(1,100)],50,50);
+  creditApplication(d,2,50);
+  const r=report(d);
+  expect(r.totals).to.include({gross_cash_received:100,collected:100,noncash_applications:0,statement_credit:0});
+  expect(r.cohorts.map(c=>c.collected)).to.deep.equal([50,50]);
+ });
+ for(const membership of ['frozen payments','invoice stamp'])it(`holds a wholly excess $100 check until its credit is used (${membership})`,()=>{
+  const d=pendingSurplus([check(1,100)],0,100);
+  if(membership==='invoice stamp')delete d.issues[0].payload.payments;
+  expect(report(structuredClone(d)).totals).to.include({gross_cash_received:100,collected:0,
+   noncash_applications:0,statement_credit:100});
+  creditApplication(d,1,100);
+  expect(report(d).totals).to.include({gross_cash_received:100,collected:100,noncash_applications:0,statement_credit:0});
+ });
+ it('carries only the surplus payment slice through a partial credit use and its reversal',()=>{
+  const draw={...check(2,100),retainer_id:7,form_of_payment:'Retainer'};
+  const d=pendingSurplus([draw,check(1,50)],50,100);
+  d.options.start='2025-01-01';
+  d.retainers=[{...base,retainer_id:7,starting_amount:-40,form_of_payment:'Check',created_at:'2025-01-01'}];
+  d.retainerEvents=[{...base,event_id:1,root_retainer_id:7,kind:'adjustment',amount:60,
+   balance_delta:-60,event_date:'2025-01-02',created_at:'2025-01-02'}];
+  creditApplication(d,2,25);
+  creditApplication(d,3,25,{source_kind:'reversal',reversal_of:2,direction:-1});
+  creditApplication(d,4,50);
+  const r=report(d);
+  expect(r.cohorts.map(c=>c.collected)).to.deep.equal([50,20]);
+  expect(r.totals).to.include({gross_cash_received:90,collected:70,retainer_use:50,
+   noncash_applications:30,statement_credit:50});
+ });
+ it('keeps the other payment’s funding when an NSF reverses only part of a credit use',()=>{
+  const draw={...check(2,50),retainer_id:7,form_of_payment:'Retainer'};
+  const d=pendingSurplus([check(1,100),draw],50,100);
+  d.retainerEvents=[{...base,event_id:1,root_retainer_id:7,kind:'adjustment',amount:50,
+   balance_delta:-50,event_date:jan,created_at:jan}];
+  d.retainers=[{...base,retainer_id:7,starting_amount:0,created_at:'2025-01-01'}];
+  creditApplication(d,2,100);
+  d.payments.push({...check(3,-100),note:'[reversal of payment #1] NSF',payment_date:mar});
+  d.obligations.push({...base,obligation_id:3,original_invoice_id:1,amount:50,effective_date:mar,
+   source_kind:'legacy_reconstructed',source_key:'legacy-payment-reversal/3/legacy_reconstructed/1'});
+  creditApplication(d,3,100,{direction:-1,reversal_of:2,source_kind:'reversal',effective_date:mar});
+  creditApplication(d,4,50,{source_key:'retain-use/3',effective_date:mar});
+  d.creditEvents.push({...base,event_id:5,credit_id:7,amount:50,direction:-1,effective_date:mar,
+   kind:'legacy_pending_reversal',reason:'Reversal of legacy pending payment #1'});
+  d.options.end=d.options.asOf=mar;
+  expect(report(structuredClone(d)).totals).to.include({gross_cash_received:100,cash_reversed:100,
+   collected:0,noncash_applications:50,retainer_use:50,statement_credit:0});
+
+  // Deleting the NSF cancels its reopened debt and restores the released credit use.
+  d.payments.pop();
+  d.applications.push(application(5,3,50,{source_kind:'legacy_reversal_cancellation',effective_date:mar}));
+  d.creditEvents.push({...base,event_id:6,credit_id:7,amount:50,direction:1,effective_date:mar,
+   kind:'legacy_pending_reversal_cancel',reason:'Cancel reversal of legacy pending payment #1 after deleting NSF #3'});
+  creditApplication(d,7,50,{source_key:'restore-use/3',effective_date:mar});
+  expect(report(d).totals).to.include({gross_cash_received:100,cash_reversed:0,
+   collected:100,noncash_applications:50,retainer_use:50,statement_credit:0});
+ });
+ it('moves a standing $50 use to retainer funding on the day the $50 check bounces',()=>{
+  const draw={...check(2,50),retainer_id:7,form_of_payment:'Retainer'};
+  const d=pendingSurplus([check(1,50),draw],0,100);
+  d.retainers=[{...base,retainer_id:7,starting_amount:0,created_at:'2025-01-01'}];
+  d.retainerEvents=[{...base,event_id:1,root_retainer_id:7,kind:'adjustment',amount:50,
+   balance_delta:-50,event_date:'2025-01-02',created_at:'2025-01-02'}];
+  creditApplication(d,1,50);
+  d.payments.push({...check(3,-50),note:'[reversal of payment #1] NSF',payment_date:mar});
+  d.creditEvents.push({...base,event_id:2,credit_id:7,amount:50,direction:-1,effective_date:mar,
+   kind:'legacy_pending_reversal',reason:'Reversal of legacy pending payment #1'});
+  expect(report(structuredClone(d)).totals).to.include({gross_cash_received:50,collected:25,
+   cohort_collected:25,retainer_use:25,noncash_applications:25,statement_credit:50});
+  d.options.end=d.options.asOf=mar;
+  const after=report(structuredClone(d));
+  expect(after.totals).to.include({cash_reversed:50,collected:0,cohort_collected:0,
+   retainer_use:50,noncash_applications:50,statement_credit:0});
+  expect(after.events).to.deep.include({date:mar,invoice_id:2,billing_entity_id:1,
+   kind:'pending credit funding adjustment',amount:-25});
+  const cancelled=structuredClone(d);
+  cancelled.payments.pop();
+  cancelled.creditEvents.push({...base,event_id:3,credit_id:7,amount:50,direction:1,effective_date:mar,
+   kind:'legacy_pending_reversal_cancel',reversal_of:2,reason:'Cancel reversal of legacy pending payment #1 after deleting NSF #3'});
+  expect(report(cancelled).totals).to.include({cash_reversed:0,collected:25,cohort_collected:25,
+   retainer_use:25,noncash_applications:25,statement_credit:50});
+  const reversed='2025-03-02';
+  creditApplication(d,3,50,{direction:-1,reversal_of:1,source_kind:'reversal',effective_date:reversed});
+  d.options.end=d.options.asOf=reversed;
+  expect(report(d).totals).to.include({collected:0,cohort_collected:0,retainer_use:0,
+   noncash_applications:0,statement_credit:50});
+ });
  it('assigns a $20 write-off to January and restores its collectible charges at reversal',()=>{
   const d=fixture();
   d.payments=[check(1,100)];

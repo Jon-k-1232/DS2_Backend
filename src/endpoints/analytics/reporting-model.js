@@ -105,7 +105,7 @@ const PROJECTIONS={
  applications:'application_id,customer_id,billing_entity_id,obligation_id,receipt_id,credit_id,amount,direction,reversal_of,source_kind,source_key,compatibility_payment_id,compatibility_writeoff_id,carrying_invoice_id,effective_date,reason,created_at',
  receipts:'receipt_id,customer_id,billing_entity_id,amount,receipt_date,source_kind,created_at',
  creditLots:'credit_id,origin_receipt_id,customer_id,billing_entity_id,amount,kind,source_key,effective_date,created_at',
- creditEvents:'event_id,billing_entity_id,credit_id,amount,direction,effective_date,created_at',
+ creditEvents:'event_id,billing_entity_id,credit_id,amount,direction,kind,reason,effective_date,created_at',
  receiptEvents:'event_id,customer_id,billing_entity_id,receipt_id,kind,effective_date,created_at',
  memos:'memo_id,customer_id,billing_entity_id,original_invoice_id,amount,effective_date,created_at',
  memoReversals:'reversal_id,customer_id,billing_entity_id,memo_id,amount,effective_date,created_at',
@@ -482,6 +482,87 @@ function* prepareSteps(d, reportName) {
  if(reportName!=='timeAllocation')yield* prepareCollections(d,docs,rootFor);
  return d;
 }
+// Issuance applies payments in payment-id order across the oldest debts, then
+// creates one lot for the excess. Preserve the original offsets here: a later
+// rebill needs the original application funding even after it releases that debt.
+function pendingSurplusFunding(payments, paymentCash, applications, lot, applicationFunding, pendingPayments) {
+ const peers=payments.filter(p=>cents(p.payment_amount)<0).sort((a,b)=>a.payment_id-b.payment_id);
+ let next=0,used=0;
+ function take(amount,shares){
+  let cash=0,retainer=0,left=amount;
+  while(left>0 && next<peers.length){
+   const p=peers[next],face=-cents(p.payment_amount),part=Math.min(face-used,left);
+   pendingPayments.add(p.payment_id);
+   const paid=paymentCash.get(p.payment_id) || 0;
+   const partCash=Math.round((used+part)*paid/face)-Math.round(used*paid/face);
+   cash+=partCash;
+   if(p.retainer_id)retainer+=part;
+   if(shares)shares.set(String(p.payment_id),{amount:part,cash:partCash,retainer:p.retainer_id?part:0});
+   left-=part;
+   used+=part;
+   if(used===face){next++;used=0;}
+  }
+  return {cash,retainer};
+ }
+ // receipt-finalize inserts these applications in debt order.
+ for(const a of applications.sort((a,b)=>a.application_id-b.application_id)){
+  applicationFunding.set(String(a.application_id),{...take(cents(a.amount)),kind:'pending source payments applied at issue'});
+ }
+ const amount=cents(lot.amount),shares=new Map();
+ return {amount,...take(amount,shares),shares};
+}
+// A withdrawal can change the funding of an application the ledger leaves standing.
+// Keep its posted funding for the original period and its current funding for a later reversal.
+function* fundSurplusUses(funding, uses, withdrawals, applicationFunding, adjustments) {
+ const standing=new Map(),available={...funding};
+ // Settle funding against the uses standing at the end of each effective day,
+ // including any full reversal and partial reapplication posted with the NSF.
+ const postings=[...uses.sort((a,b)=>a.application_id-b.application_id),
+  ...withdrawals.sort((a,b)=>a.event_id-b.event_id)];
+ postings.sort((a,b)=>day(a.effective_date).localeCompare(day(b.effective_date)));
+ function draw(amount){
+  const used=Math.min(amount,available.amount);
+  const part=balance=>used>0 ? Math.round(used*Math.max(0,Math.min(balance,available.amount))/available.amount) : 0;
+  const cash=part(available.cash),retainer=part(available.retainer);
+  available.amount-=amount;available.cash-=cash;available.retainer-=retainer;
+  return {cash,retainer};
+ }
+ const kind='applied surplus from pending source payments';
+ for(const row of postings){
+  yield;
+  const amount=cents(row.amount);
+  if(row.application_id){
+   const key=String(row.application_id);
+   if(row.reversal_of){
+    const original=standing.get(String(row.reversal_of));
+    if(!original)continue;
+    standing.delete(String(row.reversal_of));
+    available.amount+=amount;available.cash+=original.cash;available.retainer+=original.retainer;
+    applicationFunding.set(key,{cash:-original.cash,retainer:-original.retainer,kind});
+   }else{
+    const part=draw(amount);
+    standing.set(key,{app:row,...part});
+    applicationFunding.set(key,{...part,kind});
+   }
+   continue;
+  }
+  const paymentId=/legacy pending payment #(\d+)/.exec(row.reason)?.[1];
+  const share=funding.shares.get(paymentId);
+  if(!share)continue;
+  const delta=amount*Number(row.direction);
+  funding.amount+=delta;
+  funding.cash+=Math.round(amount*share.cash/share.amount)*Number(row.direction);
+  funding.retainer+=Math.round(amount*share.retainer/share.amount)*Number(row.direction);
+  Object.assign(available,funding);
+  for(const use of standing.values()){
+   yield;
+   const part=draw(cents(use.app.amount));
+   const cash=part.cash-use.cash,retainer=part.retainer-use.retainer;
+   if(cash || retainer)adjustments.push({app:use.app,date:day(row.effective_date),cash,retainer});
+   Object.assign(use,part);
+  }
+ }
+}
 function* prepareCollections(d,docs,rootFor) {
  const o=d.options, excluded = new Set(o.excludeIds);
  const valid = r => !excluded.has(Number(r.customer_id));
@@ -530,13 +611,32 @@ function* prepareCollections(d,docs,rootFor) {
  const manualPayments=new Set(), linkedPayments=new Set();
  const receiptOf=a=>a?.receipt_id ?? lots.get(String(a?.credit_id))?.origin_receipt_id;
  const pendingInvoices = new Set();
+ const surplusByInvoice=new Map();
+ const surplusByCredit=new Map();
+ for(const lot of d.creditLots){
+  const invoice=/^issue-pending-credit\/(\d+)$/.exec(lot.source_key)?.[1];
+  if(invoice){
+   pendingInvoices.add(invoice);
+   const surplus={lot,applications:[],stamped:[],uses:[],withdrawals:[]};
+   surplusByInvoice.set(invoice,surplus);
+   surplusByCredit.set(String(lot.credit_id),surplus);
+  }
+ }
+ if(surplusByCredit.size)for(const event of d.creditEvents){
+  if(['legacy_pending_reversal','legacy_pending_reversal_cancel'].includes(event.kind))
+   surplusByCredit.get(String(event.credit_id))?.withdrawals.push(event);
+ }
  for(const app of d.applications){
   yield;
   if (app.source_kind === 'legacy_pending_payment') {
    const match = /^issue-pending\/([^/]+)\//.exec(app.source_key);
-   if (match) pendingInvoices.add(match[1]);
+   if (match){
+    pendingInvoices.add(match[1]);
+    surplusByInvoice.get(match[1])?.applications.push(app);
+   }
   }
   const original=apps.get(String(app.reversal_of));
+  surplusByCredit.get(String(app.credit_id ?? original?.credit_id))?.uses.push(app);
   if(app.compatibility_payment_id)linkedPayments.add(app.compatibility_payment_id);
   // Compatibility sync names the NSF row in the signed reversal's reason.
   // Edits and rebills also reverse allocations on the same original payment.
@@ -551,7 +651,12 @@ function* prepareCollections(d,docs,rootFor) {
  const manualPosting=p=>manualPayments.has(String(p.payment_id)) || (Number(p.payment_amount)>0 &&
   manualPayments.has(/^\[reversal of payment #(\d+)\]/.exec(p.note || '')?.[1]));
  const isCash=p=>!manualPosting(p) && !p.retainer_id && !['retainer','prepayment','receipt application','receipt credit'].includes(String(p.form_of_payment).toLowerCase());
- for(const p of d.payments)if(isCash(p))paymentCash.set(p.payment_id,-cents(p.payment_amount));
+ for(const p of d.payments){
+  if(isCash(p))paymentCash.set(p.payment_id,-cents(p.payment_amount));
+  if(cents(p.payment_amount)<0 && !linkedPayments.has(p.payment_id)){
+   surplusByInvoice.get(String(p.customer_invoice_id))?.stamped.push(p);
+  }
+ }
  d.cashEvents=[];
  for(const r of d.receipts.filter(valid))if(r.source_kind==='manual')d.cashEvents.push({date:day(r.receipt_date),customer_id:r.customer_id,billing_entity_id:r.billing_entity_id,amount:cents(r.amount),kind:'cash received',source:`receipt/${r.receipt_id}`});
  // Derived receipt headers are evidence for these originals, never more cash.
@@ -561,13 +666,20 @@ function* prepareCollections(d,docs,rootFor) {
  for(const e of d.receiptEvents.filter(e=>valid(e) && ['reversed','cancelled'].includes(e.kind))){const r=receipts.get(String(e.receipt_id));if(r?.source_kind==='manual')d.cashEvents.push({date:day(e.effective_date),customer_id:e.customer_id,billing_entity_id:e.billing_entity_id,amount:-cents(r.amount),kind:'cash reversal',source:`receipt-event/${e.event_id}`});}
  d.collectionEvents=[];
  const pendingBudgets=new Map(),pendingPayments=new Set();
+ const applicationFunding=new Map(),adjustments=[],creditUsed=new Map();
  for(const doc of d.documents){
-  const rows=doc.payload.payments?.allPaymentRecords || doc.payload.payments?.paymentRecords || [];
-  const eligible=rows.filter(p=>!p.customer_invoice_id || !docs.has(String(rootFor(p.customer_invoice_id)?.customer_invoice_id)));
-  if(pendingInvoices.has(String(doc.id)))for(const p of eligible)pendingPayments.add(p.payment_id);
-  if(eligible.length)pendingBudgets.set(doc.id,{cash:sum(eligible,p=>paymentCash.get(p.payment_id)||0),retainer:-sum(eligible.filter(p=>p.retainer_id),p=>cents(p.payment_amount)),total:-sum(eligible,p=>cents(p.payment_amount))});
+  const rows=doc.payload.payments?.allPaymentRecords || doc.payload.payments?.paymentRecords;
+  const surplus=surplusByInvoice.get(String(doc.id));
+  // When the snapshot omits payment membership, use the exact invoice
+  // stamp that pendingIssuance uses to reconstruct the payment slices.
+  const eligible=surplus ? (rows?.filter(p=>!p.customer_invoice_id) ?? surplus.stamped)
+   : (rows || []).filter(p=>!p.customer_invoice_id || !docs.has(String(rootFor(p.customer_invoice_id)?.customer_invoice_id)));
+  if(rows && pendingInvoices.has(String(doc.id)))for(const p of eligible)pendingPayments.add(p.payment_id);
+  if(surplus){
+   const funding=pendingSurplusFunding(eligible,paymentCash,surplus.applications,surplus.lot,applicationFunding,pendingPayments);
+   yield* fundSurplusUses(funding,surplus.uses,surplus.withdrawals,applicationFunding,adjustments);
+  }else if(eligible.length)pendingBudgets.set(doc.id,{cash:sum(eligible,p=>paymentCash.get(p.payment_id)||0),retainer:-sum(eligible.filter(p=>p.retainer_id),p=>cents(p.payment_amount)),total:-sum(eligible,p=>cents(p.payment_amount))});
  }
- const applicationFunding=new Map(),creditUsed=new Map();
  function fundingFor(a,seen=new Set()){
   const key=String(a.application_id);if(applicationFunding.has(key))return applicationFunding.get(key);
   if(seen.has(key))return {cash:0,retainer:0,kind:'unresolved funding'};
@@ -649,6 +761,14 @@ function* prepareCollections(d,docs,rootFor) {
   const noncash=kind==='legacy NSF cancellation'?0:amount-cash;
   d.collectionEvents.push({date,customer_id:a.customer_id,billing_entity_id:a.billing_entity_id,invoice_id:invoiceId,cash,retainer,noncash,amount,kind,source:a.source_kind,application_id:a.application_id,
    unresolved,unattributed:doc?0:cash,unattributedWriteoff:!doc && writeoff?amount:0});
+ }
+ for(const {app,date,cash,retainer} of adjustments){
+  const obligation=obligations.get(String(app.obligation_id)),unresolved=obligation?.source_kind==='legacy_unresolved';
+  const invoiceId=unresolved?null:obligation?.original_invoice_id,doc=docs.get(String(invoiceId));
+  if(doc && date<=o.asOf)doc.collected+=cash;
+  d.collectionEvents.push({date,customer_id:app.customer_id,billing_entity_id:app.billing_entity_id,
+   invoice_id:invoiceId,application_id:app.application_id,source:app.source_kind,unresolved,
+   amount:0,cash,retainer,noncash:-cash,unattributed:doc?0:cash,kind:'pending credit funding adjustment'});
  }
  d.writeoffEvents=d.writeoffs.filter(valid).map(w=>({date:day(w.writeoff_date),customer_id:w.customer_id,billing_entity_id:w.billing_entity_id,amount:-cents(w.writeoff_amount),invoice_id:rootFor(w.customer_invoice_id)?.customer_invoice_id,writeoff_id:w.writeoff_id,kind:w.customer_invoice_id?'bad debt write-off':'prebill concession'}));
  for(const w of d.writeoffEvents){
