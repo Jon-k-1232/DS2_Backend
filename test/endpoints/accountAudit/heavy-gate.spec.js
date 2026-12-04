@@ -4,7 +4,8 @@
 const express = require('express');
 const request = require('supertest');
 const { createGate, heavyReports } = require('../../../src/utils/heavyGate');
-const explainRouter = require('../../../src/endpoints/accountAudit/explain/explain-router');
+const { requestSignal, CancelledError } = require('../../../src/utils/readCancellation');
+const explainRouter =require('../../../src/endpoints/accountAudit/explain/explain-router');
 const explainService = require('../../../src/endpoints/accountAudit/explain/explain-service');
 
 const deferred = () => { let resolve, reject; const promise = new Promise((y, n) => { resolve = y; reject = n; }); return { promise, resolve, reject }; };
@@ -62,17 +63,99 @@ describe('heavy-report gate', () => {
       expect(await patient).to.equal('ran');
       expect(gate.stats().active).to.equal(0);
    });
+
+   describe('request cancellation while queued', () => {
+      it('removes an aborted waiter and clears its timer while every slot is still held', async () => {
+         const gate = createGate({ limit: 2, maxWaitMs: 5000 });
+         const holders = [deferred(), deferred()];
+         const held = holders.map(h => gate.run(() => h.promise));
+         const controller = new AbortController();
+         let ran = false;
+         const cleared = [], clearTimeoutOriginal = global.clearTimeout;
+         global.clearTimeout = timer => { cleared.push(timer); return clearTimeoutOriginal(timer); };
+         try {
+            const abandoned = gate.run(() => { ran = true; }, { signal: controller.signal }).catch(e => e);
+            await tick();
+            expect(gate.stats()).to.deep.equal({ active: 2, waiting: 1, limit: 2 });
+            controller.abort();
+            const error = await abandoned;
+            expect(error).to.be.instanceOf(CancelledError);
+            expect(cleared).to.have.length(1);
+         } finally {
+            global.clearTimeout = clearTimeoutOriginal;
+         }
+         // Both slots are still held: the queue drained on abort, not on release.
+         expect(gate.stats()).to.deep.equal({ active: 2, waiting: 0, limit: 2 });
+         holders.forEach(h => h.resolve());
+         await Promise.all(held);
+         await tick();
+         expect(ran).to.equal(false);
+         expect(gate.stats()).to.deep.equal({ active: 0, waiting: 0, limit: 2 });
+      });
+
+      it('keeps arrival order for the waiters around an aborted one', async () => {
+         const gate = createGate({ limit: 1, maxWaitMs: 5000 });
+         const holder = deferred(), controller = new AbortController(), started = [];
+         const held = gate.run(() => holder.promise);
+         const first = gate.run(() => { started.push('first'); });
+         const middle = gate.run(() => { started.push('middle'); }, { signal: controller.signal }).catch(e => e);
+         const last = gate.run(() => { started.push('last'); });
+         await tick();
+         controller.abort();
+         expect(await middle).to.be.instanceOf(CancelledError);
+         holder.resolve();
+         await Promise.all([held, first, last]);
+         expect(started).to.deep.equal(['first', 'last']);
+         expect(gate.stats()).to.deep.equal({ active: 0, waiting: 0, limit: 1 });
+      });
+
+      it('rejects an already-aborted signal without queueing or taking a slot', async () => {
+         const gate = createGate({ limit: 1, maxWaitMs: 5000 });
+         const controller = new AbortController();
+         controller.abort();
+         let ran = false;
+         const error = await gate.run(() => { ran = true; }, { signal: controller.signal }).catch(e => e);
+         expect(error).to.be.instanceOf(CancelledError);
+         expect(ran).to.equal(false);
+         expect(gate.stats()).to.deep.equal({ active: 0, waiting: 0, limit: 1 });
+      });
+
+      it('still refuses a connected waiter with 503 on timeout, and ignores a later abort', async () => {
+         const gate = createGate({ limit: 1, maxWaitMs: 30 });
+         const holder = deferred(), controller = new AbortController();
+         const held = gate.run(() => holder.promise);
+         const refused = await gate.run(() => 'never', { signal: controller.signal }).catch(e => e);
+         expect(refused).to.include({ statusCode: 503, code: 'REPORT_BUSY' });
+         controller.abort();
+         holder.resolve();
+         await held;
+         expect(gate.stats()).to.deep.equal({ active: 0, waiting: 0, limit: 1 });
+      });
+
+      it('does not cancel a computation that has already started', async () => {
+         const gate = createGate({ limit: 1 });
+         const controller = new AbortController();
+         const job = deferred();
+         const running = gate.run(() => job.promise, { signal: controller.signal });
+         await tick();
+         controller.abort();
+         job.resolve('finished');
+         expect(await running).to.equal('finished');
+      });
+   });
 });
 
 describe('Explain route behind the shared gate', () => {
    const EXPLAIN = '/explain/:customerID/:accountID/:userID';
    const original = explainService.explain;
    afterEach(() => { explainService.explain = original; });
+   const signals = [];
    const serve = () => {
       const layer = explainRouter.stack.find(l => l.route && l.route.path === EXPLAIN && l.route.methods.get);
       const app = express();
       app.set('db', {});
-      app.get(EXPLAIN, (req, res, next) => { req.user = { user_id: 3, account_id: 9001, access_level: 'admin' }; next(); }, layer.route.stack.at(-1).handle);
+      app.use(requestSignal);
+      app.get(EXPLAIN, (req, res, next) => { signals.push(req.signal); req.user = { user_id: 3, account_id: 9001, access_level: 'admin' }; next(); }, layer.route.stack.at(-1).handle);
       return app;
    };
 
@@ -91,7 +174,77 @@ describe('Explain route behind the shared gate', () => {
       expect(heavyReports.stats()).to.include({ active: 0, waiting: 0 });
    });
 
-   it('answers 503 with Retry-After when the queue wait runs out', async () => {
+   it('drops an Explain that disconnected while queued, with both slots still held, and never starts it', async () => {
+      signals.length = 0;
+      const calls = [], jobs = [], clients = [], sockets = new Set();
+      let released = false;
+      explainService.explain = (db, accountId, customerId) => {
+         calls.push(customerId);
+         if (released) return Promise.resolve({ customerId });
+         const d = deferred(); jobs.push(d);
+         return d.promise.then(() => ({ customerId }));
+      };
+      const server = serve().listen(0);
+      server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
+      const get = customer => { const test = request(`http://127.0.0.1:${server.address().port}`).get(`/explain/${customer}/9001/3`); clients.push(test); return test; };
+      try {
+         const held = [7, 8].map(customer => get(customer).then(r => r));
+         await until(() => calls.length === 2);
+         const queued = get(9);
+         queued.then(() => {}, () => {}); // starts the request; with SuperAgent 3.8.3 its promise may never settle after abort()
+         await until(() => heavyReports.stats().waiting === 1);
+         queued.abort();
+         // The server-side signal is the observable: no slot is released before the waiter leaves the queue.
+         await until(() => signals.at(-1).aborted);
+         await until(() => heavyReports.stats().waiting === 0);
+         expect(heavyReports.stats()).to.include({ active: 2, waiting: 0 });
+         expect(calls).to.deep.equal([7, 8]);
+         jobs.forEach(job => job.resolve());
+         const answered = await Promise.all(held);
+         expect(answered.map(r => r.status)).to.deep.equal([200, 200]);
+         await until(() => heavyReports.stats().active === 0);
+         expect(calls).to.deep.equal([7, 8]);
+      } finally {
+         // A failed assertion must not leave the shared gate held for the tests after this one.
+         released = true;
+         jobs.forEach(job => job.resolve());
+         clients.forEach(test => { try { test.abort(); } catch (e) { /* already finished */ } });
+         sockets.forEach(socket => socket.destroy());
+         server.close();
+         await until(() => heavyReports.stats().active === 0 && heavyReports.stats().waiting === 0, 2000).catch(() => {});
+      }
+   });
+
+   it('answers 503 with Retry-After to a connected waiter whose queue wait runs out, while both slots are held', async () => {
+      const calls = [], jobs = [], runOriginal = heavyReports.run;
+      let released = false;
+      explainService.explain = (db, accountId, customerId) => {
+         calls.push(customerId);
+         if (released) return Promise.resolve({ customerId });
+         const d = deferred(); jobs.push(d);
+         return d.promise.then(() => ({ customerId }));
+      };
+      heavyReports.run = (fn, options) => runOriginal(fn, { ...options, maxWaitMs: 50 });
+      try {
+         const app = serve();
+         const held = [7, 8].map(customer => request(app).get(`/explain/${customer}/9001/3`).then(r => r));
+         await until(() => calls.length === 2);
+         const res = await request(app).get('/explain/9/9001/3');
+         expect(res.status).to.equal(503);
+         expect(res.headers['retry-after']).to.equal('1');
+         expect(res.body.message).to.match(/busy/);
+         expect(calls).to.deep.equal([7, 8]);
+         jobs.forEach(job => job.resolve());
+         await Promise.all(held);
+      } finally {
+         heavyReports.run = runOriginal;
+         released = true;
+         jobs.forEach(job => job.resolve());
+         await until(() => heavyReports.stats().active === 0 && heavyReports.stats().waiting === 0, 2000).catch(() => {});
+      }
+   });
+
+   it('answers 503 with Retry-After when the service reports a busy server', async () => {
       explainService.explain = async () => {
          const err = new Error('The server is busy with other reports. Please retry in a few seconds.');
          Object.assign(err, { statusCode: 503, retryAfter: 5 });

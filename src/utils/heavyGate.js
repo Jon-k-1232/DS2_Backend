@@ -5,6 +5,8 @@
 // arrival order. A waiter that is not started within `maxWaitMs` is refused with a 503 error carrying `retryAfter`
 // (seconds), so the HTTP caller can answer with Retry-After instead of timing out.
 
+const { CancelledError } = require('./readCancellation');
+
 const DEFAULT_LIMIT = 2;
 const DEFAULT_MAX_WAIT_MS = 20000;
 
@@ -20,7 +22,9 @@ function busyError(name, maxWaitMs) {
 /**
  * createGate({ limit, maxWaitMs, name }) → { run(fn, { maxWaitMs }), stats() }.
  * run(fn) resolves or rejects with fn's own result once a slot is free. `maxWaitMs: Infinity` waits without a cap
- * (a background job, which has no HTTP caller to answer).
+ * (a background job, which has no HTTP caller to answer). `signal` (an AbortSignal, the request's): a waiter whose
+ * signal aborts leaves the queue at once, its timer cleared, and rejects with CancelledError; an already-aborted
+ * signal rejects without queueing. Once fn has started, cancelling it is fn's own business.
  */
 function createGate({ limit = DEFAULT_LIMIT, maxWaitMs = DEFAULT_MAX_WAIT_MS, name = 'heavy' } = {}) {
    let active = 0;
@@ -41,17 +45,33 @@ function createGate({ limit = DEFAULT_LIMIT, maxWaitMs = DEFAULT_MAX_WAIT_MS, na
 
    async function run(fn, options = {}) {
       const wait = options.maxWaitMs ?? maxWaitMs;
+      const { signal } = options;
+      if (signal?.aborted) throw new CancelledError();
       if (active >= limit) {
          await new Promise((resolve, reject) => {
-            const entry = { done: false, start: resolve, timer: null };
+            const entry = { done: false, start: null, timer: null };
+            const onAbort = () => {
+               if (entry.done) return;
+               entry.done = true;
+               if (entry.timer) clearTimeout(entry.timer);
+               const at = waiting.indexOf(entry);
+               if (at !== -1) waiting.splice(at, 1);
+               reject(new CancelledError());
+            };
+            entry.start = () => {
+               if (signal) signal.removeEventListener('abort', onAbort);
+               resolve();
+            };
             if (Number.isFinite(wait)) {
                entry.timer = setTimeout(() => {
                   if (entry.done) return;
                   entry.done = true;
+                  if (signal) signal.removeEventListener('abort', onAbort);
                   reject(busyError(name, wait));
                }, wait);
                if (entry.timer.unref) entry.timer.unref();
             }
+            if (signal) signal.addEventListener('abort', onAbort, { once: true });
             waiting.push(entry);
          });
       } else {

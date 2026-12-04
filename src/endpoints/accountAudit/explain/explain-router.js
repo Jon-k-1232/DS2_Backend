@@ -1,4 +1,5 @@
 'use strict';
+const { readHandler, checkCancelled } = require('../../../utils/readCancellation');
 const { sendDatabaseError } = require('../../../serverResponses/errors');
 // Explain this account (Manager and up, read-only) and the domino guard's flag endpoints.
 // Mounted by account-audit-router BEFORE its super-admin gate: these routes carry their own roles.
@@ -36,14 +37,19 @@ const entityOf = req => {
 // invalid or after the billing date), so Explain prices the same period as the grid it was opened from.
 // At most two heavy reports run at once per process (utils/heavyGate); a request not started within 20 s answers
 // 503 with Retry-After. Invalid input is refused before queueing.
-router.get('/explain/:customerID/:accountID/:userID', requireManagerOrAdmin, handle('explain this account', async (db, accountId, req) => {
+router.get('/explain/:customerID/:accountID/:userID', requireManagerOrAdmin, readHandler(handle('explain this account', async (db, accountId, req) => {
    const period = workPeriod(req.query.workThroughDate === '' ? undefined : req.query.workThroughDate, billingDateToday());
    const customerId = id(req.params.customerID), entityId = entityOf(req);
    // The acknowledgement link names the authenticated requester, as the acknowledge handler records it, not the URL's userID.
-   const body = await heavyReports.run(() => explainService.explain(db, accountId, customerId, { entityId, period, userId: req.user ? Number(req.user.user_id) : null }));
+   // A client that disconnects while queued leaves the queue at once (the gate watches req.signal); the re-check
+   // covers a disconnect between being promoted and starting, before the service opens its transaction.
+   const body = await heavyReports.run(() => {
+      checkCancelled(req.signal);
+      return explainService.explain(db, accountId, customerId, { entityId, period, userId: req.user ? Number(req.user.user_id) : null });
+   }, { signal: req.signal });
    delete body.status;
    return body;
-}));
+})));
 
 // GET /accountAudit/flags/:accountID/:userID?customerId=  (open flags, small payload)
 router.get('/flags/:accountID/:userID', requireManagerOrAdmin, handle('list integrity flags', async (db, accountId, req) => {

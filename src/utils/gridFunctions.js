@@ -1,11 +1,19 @@
-const withBusiness = data => !Array.isArray(data)?data:data.map(row=>row && Object.hasOwn(row,'billing_entity_id')?{...row,billing_entity_name:require('./auditContext').storage.getStore()?.billingEntityNames?.[row.billing_entity_id] || (row.billing_entity_id ? `Business ${row.billing_entity_id}` : 'Needs business assignment')}:row);
+const { finish, runBatches, mapRows } = require('./cooperative');
+function* withBusiness(data) {
+   if (!Array.isArray(data)) return data;
+   const names = require('./auditContext').storage.getStore()?.billingEntityNames;
+   return yield* mapRows(data, row => row && Object.hasOwn(row, 'billing_entity_id') ? {
+      ...row,
+      billing_entity_name: names?.[row.billing_entity_id] || (row.billing_entity_id ? `Business ${row.billing_entity_id}` : 'Needs business assignment')
+   } : row);
+}
 /**
  *  Format data for Mui Grid
  * @param {*} data  - Array of objects
  * @returns  - Object with columns and rows for Mui Grid
  */
-const createGrid = data => {
-   data=withBusiness(data);
+function* gridSteps(data) {
+   data = yield* withBusiness(data);
    // Defense in depth: a caller occasionally passes through an undefined/null
    // row (e.g. a lookup by id that found nothing) instead of pre-checking
    // first. `data[0]` on undefined/null throws a TypeError; tolerate it the
@@ -20,7 +28,7 @@ const createGrid = data => {
          headerName: header.replace(/_/g, ' ').replace(/\b\w/g, char => char.toUpperCase())
       }));
 
-      const rows = data.map((rowData, i) => {
+      const rows = yield* mapRows(data, (rowData, i) => {
          const row = {};
          headers.forEach(header => {
             row.id = i;
@@ -67,19 +75,22 @@ const filterGridByColumnName = (data, columns) => {
  * @param {*} parentProperty
  * @returns
  */
-const generateTreeGridData = (data, rowID, parentProperty) => {
-   data=withBusiness(data);
+function* treeSteps(data, rowID, parentProperty) {
+   data = yield* withBusiness(data);
    if (!data.length) return { rows: [], columns: [] };
    if (!rowID.length || !parentProperty.length) throw new Error('Property is required for tree grid.');
 
    // Generate rows
    const map = new Map();
-   data.forEach(item => {
+   let n = 0;
+   for (const item of data) {
+      if (++n % 128 === 0) yield;
       map.set(item[rowID], { ...item, children: [] });
-   });
+   }
 
    const rootItem = [];
-   map.forEach(item => {
+   for (const item of map.values()) {
+      if (++n % 128 === 0) yield;
       const parentKey = item[parentProperty];
       if (parentKey) {
          const parentItem = map.get(parentKey);
@@ -98,7 +109,7 @@ const generateTreeGridData = (data, rowID, parentProperty) => {
       } else {
          rootItem.push(item);
       }
-   });
+   }
 
    // Generate columns
    const firstParentObject = data[0];
@@ -116,4 +127,9 @@ const generateTreeGridData = (data, rowID, parentProperty) => {
    };
 };
 
-module.exports = { createGrid, filterGridByColumnName, generateTreeGridData };
+const createGrid = data => finish(gridSteps(data));
+const readGrid = data => runBatches(gridSteps(data));
+const generateTreeGridData = (...args) => finish(treeSteps(...args));
+const readTreeGrid = (...args) => runBatches(treeSteps(...args));
+
+module.exports = { createGrid, readGrid, filterGridByColumnName, generateTreeGridData, readTreeGrid };

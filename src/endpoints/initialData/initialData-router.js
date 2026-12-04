@@ -1,3 +1,4 @@
+const { readHandler } = require('../../utils/readCancellation');
 const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const { enforceAccountId, PRIVILEGED_ROLES } = require('../auth/account-scope');
@@ -19,7 +20,7 @@ const { getPaginationMetadata } = require('../../utils/pagination');
 const DEFAULT_TRANSACTIONS_PAGE_SIZE = 20;
 
 // Initial data object on app load
-initialDataRouter.route('/initialBlob/:accountID/:userID').get(async (req, res) => {
+initialDataRouter.route('/initialBlob/:accountID/:userID').get(readHandler(async (req, res) => {
    const db = req.app.get('db');
    const { accountID } = req.params;
 
@@ -33,7 +34,7 @@ initialDataRouter.route('/initialBlob/:accountID/:userID').get(async (req, res) 
          status: 500
       });
    }
-});
+}));
 
 module.exports = initialDataRouter;
 
@@ -154,7 +155,7 @@ const initialData = async (db, res, accountID, requestingUser) => {
       workDescriptions,
    };
 
-   res.send(require('../../utils/listPayload').compactPayload({
+   res.send(await require('../../utils/listPayload').compactReadPayload({
       customersList: { activeCustomerData },
       recurringCustomersList: { activeRecurringCustomersData },
       teamMembersList: { activeUserData },

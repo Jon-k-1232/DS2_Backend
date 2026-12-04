@@ -1,4 +1,5 @@
 'use strict';
+const { readCheckpoint } = require('../../utils/cooperative');
 // Read projection for reporting. The command reader and its full fingerprint
 // remain unchanged. AR needs balances/ages, never a mutation authorization token.
 const v=require('./receipt-values'),legacy=require('./legacy-obligations');
@@ -31,7 +32,9 @@ async function readMany(trx,{accountId,entityId,customerIds},options={}){
  const inconsistent=await legacy.subledgerInconsistencies(trx,accountId,customerIds.filter(id=>derivations.has(id)),cutoff);
  const flag=id=>inconsistent[id]?{ledgerInconsistent:inconsistent[id]}:{};
  const out={};
+ const checkpoint = readCheckpoint();
  for(const customerId of customerIds){
+  if (checkpoint) await checkpoint();
   const lots=credits[customerId];
   if(!current(customerId)){
    const d=derivations.get(customerId);

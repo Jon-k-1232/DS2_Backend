@@ -1,3 +1,4 @@
+const { readHandler, checkCancelled } = require('../../utils/readCancellation');
 const { sendDatabaseError } = require('../../serverResponses/errors');
 const { positiveInteger } = require('../../utils/requestValidation');
 const express = require('express');
@@ -65,7 +66,7 @@ accountAuditRouter.get('/whoami/:accountID/:userID', (req, res) => {
 });
 
 // GET /accountAudit/customers/:accountID/:userID?page=1&limit=25&search=foo&filter=billing_ready|needs_audit
-accountAuditRouter.get('/customers/:accountID/:userID', async (req, res) => {
+accountAuditRouter.get('/customers/:accountID/:userID', readHandler(async (req, res) => {
    const db = req.app.get('db');
    try {
       const accountId = Number(req.params.accountID);
@@ -96,6 +97,7 @@ accountAuditRouter.get('/customers/:accountID/:userID', async (req, res) => {
          hideZeroAppBalance
       });
 
+      checkCancelled();
       res.send({
          status: 200,
          customers: rows.map(r => {
@@ -127,7 +129,7 @@ accountAuditRouter.get('/customers/:accountID/:userID', async (req, res) => {
       console.error('Account audit list error:', err);
       res.status(500).send({ message: clientSafeMessage(err, 'Error listing customers.'), status: 500 });
    }
-});
+}));
 
 // ── In-process job store ───────────────────────────────────────────────────────
 // Jobs live in memory for up to 2 hours.  A Map is sufficient for a single-node

@@ -51,6 +51,7 @@ const analyticsRouter = require('./endpoints/analytics/analytics-router');
 app.set('trust proxy', 1);
 
 // Middleware
+app.use(require('./utils/readCancellation').requestSignal);
 app.use(cookieParser());
 app.use(
    morgan((tokens, req, res) => {

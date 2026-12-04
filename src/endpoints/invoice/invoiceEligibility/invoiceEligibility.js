@@ -1,3 +1,4 @@
+const { runBatches, finish, mapRows } = require('../../../utils/cooperative');
 const invoiceService = require('../invoice-service');
 const customerService = require('../../customer/customer-service');
 const transactionsService = require('../../transactions/transactions-service');
@@ -36,7 +37,7 @@ const findCustomersNeedingInvoices = async (db, accountID, today = billingDateTo
       eid ? scope.requireEntity(db,accountID,eid,{active:false}) : null
    ]);
    const [invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer] = groupDataByCustomerId([invoices, transactions, retainers, writeOffs, payments]);
-   const rows=invoiceEligibilityPerCustomer(customers, invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer, today);
+   const rows=await runBatches(eligibilitySteps(customers, invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer, today));
    if(!eid)return rows;
    return rows.map(r=>({...r,billing_entity_id:eid,billing_entity_name:entity.name,entity_key:`${r.customer_id}:${eid}`}));
 };
@@ -163,9 +164,8 @@ const currentChainsSummary = customerInvoices => {
    return { newestParent, currentParents, outstandingTotal, outstandingRecords };
 };
 
-const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer, today = billingDateToday()) => {
-   return customers
-      .map(customer => {
+function* eligibilitySteps(customers, invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer, today = billingDateToday()) {
+   const rows = yield* mapRows(customers, customer => {
          const { customer_id } = customer;
          const customerInvoices = invoicesByCustomer[customer_id] || [];
          const { newestParent, outstandingTotal, outstandingRecords } = currentChainsSummary(customerInvoices);
@@ -217,9 +217,9 @@ const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactio
             billing_blocked_reason: billingBlockedReason,
             selectable_for_billing: billingBlockedReason === null
          };
-      })
-      .filter(Boolean); // Removes null entries
-};
+      }, 1);
+   return rows.filter(Boolean);
+}
 
-module.exports._invoiceEligibilityPerCustomer = invoiceEligibilityPerCustomer;
+module.exports._invoiceEligibilityPerCustomer = (...args) => finish(eligibilitySteps(...args));
 module.exports._currentChainsSummary = currentChainsSummary;

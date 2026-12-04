@@ -1,4 +1,5 @@
 'use strict';
+const { runRead, checkCancelled } = require('../../utils/readCancellation');
 const { sendDatabaseError } = require('../../serverResponses/errors');
 const express=require('express');
 const {randomUUID}=require('crypto');
@@ -42,19 +43,24 @@ const handler=fn=>async(req,res)=>{
 // check the full chain.
 router.get(base,handler(async(req,res,a,c)=>{
    const filter=options(req.query),db=req.app.get('db');
-   await service.customer(db,a,c);
+   await runRead(req.signal, () => service.customer(db,a,c));
    // Advance the checkpoint first, outside the READ ONLY snapshot (which cannot write). The
    // snapshot then re-checks incrementally, from that checkpoint to its own chain head, so the
    // verification it returns matches the entries it shows.
    // If the checkpoint write itself fails (a database error, not valid:false), log it and carry
    // on: the snapshot still verifies (incrementally from an existing checkpoint, or fully when
    // there is none); it just cannot record a checkpoint. A returned valid:false is still a 409.
+   checkCancelled(req.signal);
    let advanced,checked=false;
    try {advanced=await service.checkpoint(db,a,'incremental');checked=true;}
    catch(e) {console.error(`[audit] checkpoint before viewing history for account ${a} failed:`,e.message);}
+   checkCancelled(req.signal);
    if(checked)service.requireValid(advanced);
    // The history replays the client's whole ledger before paging, so it shares the heavy-report gate (utils/heavyGate).
-   const data=await heavyReports.run(()=>db.transaction(async trx=>{await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');return service.history(trx,a,c,{...filter,verification:'incremental'});}));
+   // A client that disconnects while queued leaves the queue at once (the gate watches req.signal), and the read scope
+   // is entered once the slot is granted, so a disconnected client never starts the replay.
+   const data=await heavyReports.run(()=>runRead(req.signal, () => db.transaction(async trx=>{await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');return service.history(trx,a,c,{...filter,verification:'incremental'});})),{signal:req.signal});
+   checkCancelled(req.signal);
    res.send({status:200,...data});
 }));
 router.get(base+'/verify',handler(async(req,res,a,c)=>{

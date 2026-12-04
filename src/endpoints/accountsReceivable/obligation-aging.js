@@ -1,4 +1,5 @@
 'use strict';
+const { readCheckpoint } = require('../../utils/cooperative');
 const context=require('../billingEntities/entity-context');
 const {cutoffs,day}=require('../payments/receipt-values');
 const {availableHeldCents}=require('../payments/receipt-exceptions');
@@ -23,7 +24,9 @@ async function readEntityRows(trx, accountId, entity, customers, customerIds, cu
   accountId: Number(accountId), entityId, customerIds
  }, cutoff);
  const rows = [];
+ const checkpoint = readCheckpoint();
  for (const customer of customers) {
+  if (checkpoint) await checkpoint();
   const state = states[customer.customer_id];
   const credits = state.credits || [];
   // Spendable credit only: a lot held for a check flagged as bounced is not available to anyone (same rule as the statement engine).

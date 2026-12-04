@@ -1,4 +1,5 @@
 'use strict';
+const { checkCancelled } = require('../../../utils/readCancellation');
 // The per-row "checks" column of the Create invoices grid (pre-bill warnings, never money), shared by
 //   GET /invoices/createInvoice/AccountsWithBalance/...            (full or ?checks=deferred)
 //   GET /invoices/createInvoice/preBillChecks/:accountID/:userID   (the deferred second step)
@@ -28,6 +29,7 @@ async function resolveChecks(run, label) {
    try {
       checksMap = await run();
    } catch (e) {
+      checkCancelled();
       checksAvailable = false;
       console.warn(`[${label}] pre-bill checks failed:`, e.message);
    }

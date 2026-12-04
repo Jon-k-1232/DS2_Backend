@@ -1,3 +1,11 @@
+const { CancelledError } = require('../utils/readCancellation');
+
+function handleCancellation(err, req) {
+   if (!(err instanceof CancelledError)) return false;
+   console.debug('[http] Cancelled read', req.method, req.route?.path);
+   return true;
+}
+
 const unableToCompleteRequest = (res, reason, code) => {
   res.send({
     message: reason,
@@ -142,6 +150,7 @@ function invoiceLockMessage(err) {
 // Legacy routers also handle business-rule refusals locally. Consume only a
 // database failure here so those contracts and successful writes stay intact.
 function sendDatabaseError(err, req, res, messages = {}) {
+   if (handleCancellation(err, req)) return true;
    const body = databaseFailure(err, req);
    if (!body) return false;
    console.error(err);
@@ -162,6 +171,7 @@ function sendLegacyReadError(err, req, res, fallback) {
 }
 
 function errorHandler(err, req, res, next) {
+   if (handleCancellation(err, req)) return;
    if (res.headersSent) return next(err);
    console.error(err);
    const failure = databaseFailure(err, req);

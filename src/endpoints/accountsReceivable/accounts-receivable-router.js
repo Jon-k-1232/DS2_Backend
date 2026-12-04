@@ -1,3 +1,5 @@
+const { finish, runBatches, mapRows } = require('../../utils/cooperative');
+const { readHandler } = require('../../utils/readCancellation');
 const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const dayjs = require('dayjs');
@@ -65,18 +67,20 @@ const EXPORT_COLUMNS = [
    { header: 'Active Customer', get: r => (r.is_customer_active === false ? 'No' : 'Yes') }
 ];
 
-const generateArCsv = rows => {
+function* arCsvSteps(rows) {
    const header = EXPORT_COLUMNS.map(c => csvCell(c.header)).join(',');
-   const dataLines = rows.map(r => EXPORT_COLUMNS.map(c => csvCell(c.get(r))).join(','));
+   const dataLines = yield* mapRows(rows, r => EXPORT_COLUMNS.map(c => csvCell(c.get(r))).join(','));
    return [header, ...dataLines].join('\n');
 };
+
+const generateArCsv = rows => finish(arCsvSteps(rows));
 
 // GET aging snapshot — one row per customer with outstanding AR (inactive
 // customers included, flagged), bucketed by statement age, plus the oldest
 // open charge date for the real receivable age.
 accountsReceivableRouter
    .route('/aging/:accountID/:userID')
-   .get(async (req, res) => {
+   .get(readHandler(async (req, res) => {
       const db = req.app.get('db');
       const { accountID } = req.params;
       const { search = '' } = req.query;
@@ -121,12 +125,12 @@ accountsReceivableRouter
             status: statusCode
          });
       }
-   });
+   }));
 
 // CSV export — full dataset (no pagination), honors the same search filter.
 accountsReceivableRouter
    .route('/aging/:accountID/:userID/export')
-   .get(async (req, res) => {
+   .get(readHandler(async (req, res) => {
       const db = req.app.get('db');
       const { accountID } = req.params;
       const { search = '' } = req.query;
@@ -146,7 +150,7 @@ accountsReceivableRouter
             filter,asOf:req.query.asOf,recordedThrough:req.query.recordedThrough
          });
 
-         const csv = generateArCsv(rows);
+         const csv = await runBatches(arCsvSteps(rows));
          const fileName = `accounts_receivable_${dayjs().format('YYYYMMDD_HHmmss')}.csv`;
 
          res.setHeader('Content-Type', 'text/csv');
@@ -160,7 +164,7 @@ accountsReceivableRouter
             status: error.statusCode || 500
          });
       }
-   });
+   }));
 
 module.exports = accountsReceivableRouter;
 // Exposed for unit tests of the CSV export.

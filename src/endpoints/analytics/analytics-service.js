@@ -1,4 +1,5 @@
 'use strict';
+const { readCheckpoint } = require('../../utils/cooperative');
 const model=require('./reporting-model');
 const {buildEffort}=require('./time-effort');
 const {lockCustomerLedger}=require('../payments/ledger-helpers');
@@ -16,7 +17,7 @@ const groups=(rows,key)=>{const m=new Map();for(const r of rows){const k=key(r);
 const indexBy=(rows,key)=>new Map(rows.map(row=>[row[key],row]));
 const DEFAULT_EXCLUDE_NAME_PATTERNS=['LTDFH%','James F%Kimmel%Associate%','Kimmel Financial Partner%','Jim Kimmel Insurance Agenc%'];
 const service={
- async getBillingPerformance(db,accountId,input={},prepared){return model.report(await load(db,accountId,input,prepared,'billingPerformance'));},
+ async getBillingPerformance(db,accountId,input={},prepared){return model.readReport(await load(db,accountId,input,prepared,'billingPerformance'));},
  async getClientRates(db,accountId,input={},prepared) {
   const currentYear=Number(input.year || billingDateToday().slice(0,4));
   const yearsBack=Number(input.yearsBack ?? 6);
@@ -24,10 +25,12 @@ const service={
   const startYear=currentYear-yearsBack+1,years=Array.from({length:yearsBack},(_,i)=>startYear+i);
   const d=await load(db,accountId,{...input,start:`${startYear}-01-01`,end:`${currentYear}-12-31`},prepared,'clientRates');
   const clients=[],firmYears={},ratesByYear=new Map();
+  const checkpoint = readCheckpoint();
   const docsByClientYear=new Map(groups(d.documents.filter(r=>d.options.entityId==null || r.billing_entity_id===d.options.entityId),r=>`${r.customer_id}/${r.date.slice(0,4)}`));
   for(const c of d.customers.filter(c=>!d.options.excludeIds.includes(c.customer_id))){
    const client={customer_id:c.customer_id,display_name:c.display_name,is_commercial:c.is_commercial_customer,is_active:c.is_customer_active,years:{}};
    for(const y of years){
+    if (checkpoint) await checkpoint();
     const s=model.summarize(d,{customerId:c.customer_id,start:`${y}-01-01`,end:`${y}-12-31`});
     if(!s.entries && !s.issued_statements && !s.total_billed)continue;
     const docs=docsByClientYear.get(`${c.customer_id}/${y}`) || [];
@@ -72,7 +75,14 @@ const service={
   const summaryRows=rows=>{const h=sum(rows,w=>w.hours),b=sum(rows.filter(w=>w.is_transaction_billable),w=>w.hours);return {hours:round(h),billable_hours:round(b),nonbillable_hours:round(h-b),work_entered_value:sum(rows,w=>w.standard)/100,entries:rows.length};};
   const events=d.billingEvents.filter(e=>(d.options.entityId==null || e.billing_entity_id===d.options.entityId) && e.date>=d.options.start && e.date<=d.options.end && e.date<=d.options.asOf);
   const descBilled=new Map(),documents=indexBy(d.documents,'id');
-  for(const e of events){const doc=documents.get(e.invoice_id);const support=doc?.support || [],shares=model.allocate(e.net,doc?.weights || []);if(!support.length)descBilled.set('Charge only / unattributed',(descBilled.get('Charge only / unattributed')||0)+e.net);support.forEach((w,i)=>descBilled.set(w.work_description,(descBilled.get(w.work_description)||0)+shares[i]));}
+  const checkpoint = readCheckpoint();
+  for(const e of events){
+   if (checkpoint) await checkpoint();
+   const doc=documents.get(e.invoice_id);
+   const support=doc?.support || [],shares=model.allocate(e.net,doc?.weights || []);
+   if(!support.length)descBilled.set('Charge only / unattributed',(descBilled.get('Charge only / unattributed')||0)+e.net);
+   support.forEach((w,i)=>descBilled.set(w.work_description,(descBilled.get(w.work_description)||0)+shares[i]));
+  }
   const descriptions=new Map(groups(work,w=>w.work_description));for(const k of descBilled.keys())if(!descriptions.has(k))descriptions.set(k,[]);
   const workByCustomer=new Map(groups(work,w=>w.customer_id)),eventsByCustomer=new Map(groups(events,e=>e.customer_id));
   const customerIds=new Set([...workByCustomer.keys(),...eventsByCustomer.keys()]);
@@ -115,7 +125,9 @@ const service={
   const d=await load(db,accountId,input,prepared,'jobBudgets'),jobMap=indexBy(d.jobs,'customer_job_id');
   const customers=indexBy(d.customers,'customer_id'),jobTypes=indexBy(d.jobTypes,'job_type_id');
   const totals=new Map();
+  const checkpoint = readCheckpoint();
   for(const w of d.work){
+   if (checkpoint) await checkpoint();
    if(!selected(d,w) || !w.is_transaction_billable || w.date>d.options.asOf)continue;
    const root=jobMap.get(w.customer_job_id)?.parent_job_id || w.customer_job_id;
    if(!totals.has(root))totals.set(root,{actual:0,wip:0});

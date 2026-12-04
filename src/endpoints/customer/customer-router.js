@@ -1,3 +1,4 @@
+const { readHandler, checkCancelled } = require('../../utils/readCancellation');
 const { sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const { lockCustomerLedger, ruleError } = require('../payments/ledger-helpers');
@@ -15,7 +16,7 @@ const jobService = require('../job/job-service');
 const recurringCustomerService = require('../recurringCustomer/recurringCustomer-service');
 const retainerService = require('../retainer/retainer-service');
 const paymentsService = require('../payments/payments-service');
-const { createGrid, generateTreeGridData } = require('../../utils/gridFunctions');
+const { createGrid, generateTreeGridData, readGrid, readTreeGrid } = require('../../utils/gridFunctions');
 const { id } = require('../../utils/ledgerAction');
 const { requireObjectBody, validateQuery, positiveInteger } = require('../../utils/requestValidation');
 const { sanitizeFields } = require('../../utils/sanitizeFields');
@@ -124,7 +125,7 @@ customerRouter
 customerRouter
    .route('/activeCustomers/customerByID/:accountID/:userID/:customerID')
    .all(requireManagerOrAdmin)
-   .get(async (req, res) => {
+   .get(readHandler(async (req, res) => {
    const db = req.app.get('db');
    try {
    const { accountID, customerID } = req.params;
@@ -151,38 +152,39 @@ customerRouter
       jobService.getActiveCustomerJobs(db, accountID, customerID)
    ]);
 
+   checkCancelled();
    if (!customerContactData) {
       return res.status(404).send({ message: 'Client not found.', status: 404 });
    }
 
    const customerData = {
       customerData: customerContactData,
-      grid: createGrid(customerContactData)
+      grid: await readGrid(customerContactData)
    };
 
    const customerRetainerData = {
       customerRetainers,
-      grid: createGrid(customerRetainers),
-      treeGrid: generateTreeGridData(customerRetainers, 'retainer_id', 'parent_retainer_id')
+      grid: await readGrid(customerRetainers),
+      treeGrid: await readTreeGrid(customerRetainers, 'retainer_id', 'parent_retainer_id')
    };
 
    const customerPaymentData = {
       customerPayments,
-      grid: createGrid(customerPayments)
+      grid: await readGrid(customerPayments)
    };
 
    const customerInvoiceData = {
       customerInvoices,
-      grid: createGrid(customerInvoices),
-      treeGrid: generateTreeGridData(customerInvoices, 'customer_invoice_id', 'parent_invoice_id')
+      grid: await readGrid(customerInvoices),
+      treeGrid: await readTreeGrid(customerInvoices, 'customer_invoice_id', 'parent_invoice_id')
    };
 
    const customerTransactionData = {
       customerTransactions,
-      grid: createGrid(customerTransactions)
+      grid: await readGrid(customerTransactions)
    };
 
-   const jobTreeGrid = generateTreeGridData(customerJobs, 'customer_job_id', 'parent_job_id');
+   const jobTreeGrid = await readTreeGrid(customerJobs, 'customer_job_id', 'parent_job_id');
    const latestJobs = new Map(jobService.latestFamilyVersions(customerJobs)
       .map(job => [job.parent_job_id || job.customer_job_id, job]));
    jobTreeGrid.rows.forEach(parentRow => {
@@ -192,7 +194,7 @@ customerRouter
 
    const customerJobData = {
       customerJobs,
-      grid: createGrid(customerJobs),
+      grid: await readGrid(customerJobs),
       treeGrid: jobTreeGrid
    };
 
@@ -213,6 +215,7 @@ customerRouter
       res.vary('Accept-Encoding');
       if (req.get('Accept-Encoding') && req.acceptsEncodings('gzip', 'identity') === 'gzip') {
          const bytes = await gzipAsync(JSON.stringify(profile), { level: zlib.Z_BEST_SPEED });
+         checkCancelled();
          return res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip' }).send(bytes);
       }
    }
@@ -228,7 +231,7 @@ customerRouter
          status: 500
       });
    }
-});
+}));
 
 // Customer statement PDF — opening balance, activity in range, closing balance.
 customerRouter

@@ -1,3 +1,4 @@
+const { checkCancelled } = require('../../../utils/readCancellation');
 const { timed } = require('../../../utils/phaseTiming');
 const invoiceService = require('../invoice-service');
 const { billingDateToday } = require('../billingDate');
@@ -69,6 +70,7 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, option
          statementNumbersByCustomerID
       };
    } catch (error) {
+      checkCancelled();
       console.log(`Error fetching initial query items: ${error.message}`);
       throw error;
    }
