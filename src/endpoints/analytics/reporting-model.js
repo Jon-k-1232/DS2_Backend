@@ -71,6 +71,18 @@ const TABLES = {
  descriptions:['customer_general_work_descriptions','general_work_description_id'], jobTypes:['customer_job_types','job_type_id'],
  entities:['billing_entities','billing_entity_id']
 };
+// Issued work may overlay the current row even in a capacity or WIP report.
+const postedWork = ['work','invoices','issues','occurrences','estimates','legacyScopes','attributions'];
+const financial = Object.keys(TABLES).filter(name => name !== 'jobTypes');
+const workReports = new Set(['wipAging','jobBudgets','taxSeasonCapacity']);
+const reportTables = {
+ billingPerformance: financial,
+ clientRates: financial.filter(name => !['users','entities'].includes(name)),
+ timeAllocation: [...postedWork,'trackers','users','customers','descriptions','rebills','memos','memoReversals','voids'],
+ wipAging: [...postedWork,'trackers','customers','jobs','descriptions'],
+ jobBudgets: [...postedWork,'jobs','jobTypes','customers'],
+ taxSeasonCapacity: [...postedWork,'users']
+};
 const MUTABLE = new Set(['work','trackers','invoices','payments','writeoffs','retainers','occurrences']);
 // Project before row_to_json to preserve PostgreSQL's date/numeric JSON types.
 // Keep the key for rewind/entity resolution and created_at for the knowledge
@@ -108,7 +120,7 @@ const PROJECTIONS={
  entities:'billing_entity_id,name,active,created_at'
 };
 const READ_ONLY = {isolationLevel:'repeatable read',readOnly:true};
-async function readTablesOnSnapshot(db, main, readTable) {
+async function readTablesOnSnapshot(db, main, readTable, names) {
  const {rows:[{snapshot}]} = await main.raw('SELECT pg_export_snapshot() AS snapshot');
  // PostgreSQL SET TRANSACTION SNAPSHOT requires a string literal, not a bind.
  if (!/^[0-9a-f]+-[0-9a-f]+-[0-9]+$/i.test(snapshot)) throw new Error('Invalid PostgreSQL snapshot ID');
@@ -116,7 +128,7 @@ async function readTablesOnSnapshot(db, main, readTable) {
  const helpers = Math.min(3, Math.max(0, pool.max - pool.numUsed() - pool.numPendingAcquires()));
  // Start the expensive reads first. Each connection takes the next table as
  // it finishes, including the exporter when the pool has no spare capacity.
- const tables = new Set(['work','trackers','estimates','legacyScopes','attributions','jobs',...Object.keys(TABLES)]).values();
+ const tables = new Set(['work','trackers','estimates','legacyScopes','attributions','jobs',...names].filter(name => names.includes(name))).values();
  async function drain(trx) {
   for (const name of tables) await readTable(trx, name);
  }
@@ -133,11 +145,13 @@ async function readTablesOnSnapshot(db, main, readTable) {
  const failure = results.find(r => r.status === 'rejected');
  if (failure) throw failure.reason;
 }
-async function load(db, accountId, input = {}, {periodEvents = false, heldTrackersOnly = false} = {}) {
+async function load(db, accountId, input = {}, {periodEvents = false, heldTrackersOnly = false, reportName} = {}) {
  const o = options(input);
  if(o.entityId)await context.requireEntity(db,accountId,o.entityId,{active:false});
  return context.unscoped(async () => {
   const d={options:o,accountId:Number(accountId)};
+  const names = reportName ? reportTables[reportName] : Object.keys(TABLES);
+  for (const name of Object.keys(TABLES)) d[name] = [];
   const knowledge=Date.parse(o.recordedThrough);
   // instant() compares whole milliseconds. Include every PostgreSQL microsecond
   // in the cutoff millisecond, for both UTC wall-time and zoned created_at columns.
@@ -169,7 +183,27 @@ async function load(db, accountId, input = {}, {periodEvents = false, heldTracke
     bounds.push('is_processed IS NOT TRUE AND is_deleted IS NOT TRUE AND date <= ?');
     bindings.push(o.asOf);
    }
-   let rows=(await trx.raw(`SELECT row_to_json(r) AS row FROM (SELECT ${PROJECTIONS[name]} FROM ?? WHERE ${bounds.join(' AND ')}) r`,bindings)).rows.map(r=>r.row);
+   if (reportName && (name === 'legacyScopes' || name === 'attributions')) {
+    const attributedTables = names.filter(n => !['estimates','entities','legacyScopes','attributions'].includes(n)
+     && (n !== 'jobs' || reportName === 'jobBudgets')).map(n => TABLES[n][0]);
+    bounds.push('table_name = ANY(?::text[])');
+    bindings.push(attributedTables);
+   }
+   let columns = PROJECTIONS[name];
+   if (reportName && name === 'jobs' && reportName !== 'jobBudgets') {
+    // Only the job's existence and owner determine whether work is eligible.
+    columns = 'customer_job_id,customer_id';
+   }
+   if (reportName && name === 'issues') {
+    // Leave frozen work intact. None of the reports consume letterhead,
+    // contact details or the other sections of the printable statement.
+    const fields = workReports.has(reportName)
+     ? ["'transactions',jsonb_build_object('allTransactionRecords',payload#>'{transactions,allTransactionRecords}')"]
+     : ["'transactions',payload->'transactions'", "'legacy',payload->'legacy'", "'writeOffs',payload->'writeOffs'"];
+    if (reportName==='billingPerformance' || reportName==='clientRates') fields.push("'payments',payload->'payments'");
+    columns = `invoice_id,billing_entity_id,issued_at,jsonb_build_object(${fields.join(',')}) AS payload`;
+   }
+   let rows=(await trx.raw(`SELECT row_to_json(r) AS row FROM (SELECT ${columns} FROM ?? WHERE ${bounds.join(' AND ')}) r`,bindings)).rows.map(r=>r.row);
    if(input.recordedThrough && MUTABLE.has(name)) {
     // Rewind changed/deleted records to their first known value after the
     // requested knowledge boundary. A future insertion contributes nothing.
@@ -182,9 +216,9 @@ async function load(db, accountId, input = {}, {periodEvents = false, heldTracke
   };
   const read = async trx => {
    if (db.isTransaction) {
-    for (const name of Object.keys(TABLES)) await readTable(trx, name);
+    for (const name of names) await readTable(trx, name);
    } else {
-    await readTablesOnSnapshot(db, trx, readTable);
+    await readTablesOnSnapshot(db, trx, readTable, names);
    }
    // Before-images contain historical tracker fields. Price only unsnapshotted
    // held estimates, using those fields with the trigger's current business rules.
@@ -204,7 +238,7 @@ async function load(db, accountId, input = {}, {periodEvents = false, heldTracke
   };
   if (db.isTransaction) await read(db);
   else await db.transaction(read, READ_ONLY);
-  return prepare(d);
+  return prepare(d, reportName);
  });
 }
 function allocate(amount, weights) {
@@ -213,7 +247,7 @@ function allocate(amount, weights) {
  if(!total)return weights.map((_,i)=>i===0?amount:0);
  let left=amount;return weights.map((w,i)=>{const n=i===weights.length-1?left:Math.trunc(amount*Math.max(0,w)/total);left-=n;return n;});
 }
-function prepare(d) {
+function prepare(d, reportName) {
  const o=d.options, legacy=new Map(d.legacyScopes.map(r=>[`${r.table_name}/${r.record_id}`,r]));
  const attrs=new Map(d.attributions.map(r=>[`${r.table_name}/${r.record_id}`,r.billing_entity_id]));
  const estimates=new Map(d.estimates.map(r=>[`${r.table_name}/${r.record_id}`,r]));
@@ -225,6 +259,7 @@ function prepare(d) {
  d.entityName=entityName;
  const visibleCustomer=c=>!o.excludeIds.includes(Number(c));
  for(const [name,[table,key]] of Object.entries(TABLES)) {
+  if(name==='jobs' && reportName && reportName!=='jobBudgets')continue;
   if(!['entities','legacyScopes','attributions','estimates'].includes(name))d[name]=d[name].map(r=>({...r,billing_entity_id:effective(table,key,r)}));
  }
  d.trackers=d.trackers.map(t=>{
@@ -295,6 +330,7 @@ function prepare(d) {
    labor:isTime && rate!=null?Math.round(minutes/60*Number(rate)*100):0,
    source_timesheet_entry_id:sourceOf(r),document:doc?.id ?? null};
  });
+ if(reportName==='jobBudgets' || reportName==='taxSeasonCapacity')return d;
  const workMap=map(d.work,'transaction_id');
  const workByDocument=new Map();
  for(const w of d.work){if(!workByDocument.has(w.document))workByDocument.set(w.document,[]);workByDocument.get(w.document).push(w);}
@@ -314,6 +350,7 @@ function prepare(d) {
  });
  // Held work in the existing reports is limited to unprocessed tracker rows.
  d.held=d.unpostedEffort.filter(t=>!t.is_processed);
+ if(reportName==='wipAging')return d;
  d.postedEffort=d.work.filter(w=>w.isTime && (w.source_timesheet_entry_id==null || firstTimeBySource.get(w.source_timesheet_entry_id)===Number(w.transaction_id)));
  // A tracker posted as a flat Charge leaves held work, and a charge carries no
  // hours. Count that source once: the tracker's minutes and captured cost, under
@@ -425,7 +462,7 @@ function prepare(d) {
   doc.attribution=doc.support.map((w,i)=>({work_id:w.transaction_id,worked_for_entity_id:w.worked_for_entity_id,worked_for:w.worked_for,billed_by_entity_id:doc.billing_entity_id,billed_by:entityName(doc.billing_entity_id),attribution_basis:w.attribution_basis,net_billed:shares[i]/100,hours:w.hours,labor_cost:w.cost_rate_snapshot==null && w.isTime?null:w.labor/100,cost_status:w.cost_status}));
   if(!doc.support.length && doc.net_after_corrections)doc.attribution.push({worked_for_entity_id:null,worked_for:'Unattributed legacy work',billed_by_entity_id:doc.billing_entity_id,billed_by:entityName(doc.billing_entity_id),attribution_basis:doc.legacy?'unattributed legacy work':'Charge only; no labor recorded',net_billed:doc.net_after_corrections/100,hours:0,labor_cost:null,cost_status:doc.legacy?'unknown':'not applicable'});
  }
- prepareCollections(d,docs,rootFor);
+ if(reportName!=='timeAllocation')prepareCollections(d,docs,rootFor);
  return d;
 }
 function prepareCollections(d,docs,rootFor) {

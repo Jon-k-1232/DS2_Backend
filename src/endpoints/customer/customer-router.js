@@ -2,6 +2,8 @@ const { sendDatabaseError } = require('../../serverResponses/errors');
 const { committedResponse } = require('../../utils/committedResponse');
 const { lockCustomerLedger, ruleError } = require('../payments/ledger-helpers');
 const express = require('express');
+const { gzip, constants: zlib } = require('node:zlib');
+const gzipAsync = require('node:util').promisify(gzip);
 const jsonParser = express.json();
 const { enforceAccountId } = require('../auth/account-scope');
 const customerRouter = express.Router();
@@ -132,7 +134,7 @@ customerRouter
    if(req.query.section != null){
       if(!['invoices','payments','retainers'].includes(req.query.section) || !/^[1-9]\d*$/.test(customerID) || Number(customerID)>2147483647)
          return res.status(400).send({status:400,message:'Invalid client profile section or client.'});
-      if(!await db('customers').where({account_id:Number(accountID),customer_id:Number(customerID)}).first())
+      if(!await db('customers').where({account_id:Number(accountID),customer_id:Number(customerID)}).first('customer_id'))
          return res.status(404).send({status:404,message:'Client not found.'});
       if(req.query.section==='payments')return res.send({status:200,customerPaymentData:{customerPayments:await paymentsService.getActivePaymentsForCustomer(db,accountID,customerID)}});
       if(req.query.section==='retainers')return res.send({status:200,customerRetainerData:{customerRetainers:await retainerService.getCustomerRetainersByID(db,accountID,customerID)}});
@@ -194,7 +196,7 @@ customerRouter
       treeGrid: jobTreeGrid
    };
 
-   res.send({
+   const profile = {
       customerData,
       customerRetainerData,
       customerPaymentData,
@@ -203,7 +205,18 @@ customerRouter
       customerJobData,
       message: 'Successfully Retrieved Data.',
       status: 200
-   });
+   };
+   // The complete history includes the register, grid and tree representations.
+   // Compress large histories on the worker pool for browsers that accept gzip.
+   const rowCount = customerTransactions.length + customerJobs.length + customerInvoices.length + customerPayments.length + customerRetainers.length;
+   if (rowCount >= 256) {
+      res.vary('Accept-Encoding');
+      if (req.get('Accept-Encoding') && req.acceptsEncodings('gzip', 'identity') === 'gzip') {
+         const bytes = await gzipAsync(JSON.stringify(profile), { level: zlib.Z_BEST_SPEED });
+         return res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip' }).send(bytes);
+      }
+   }
+   return res.send(profile);
    } catch (err) {
       if (sendDatabaseError(err, req, res)) return;
       // Express 4 never forwards awaited rejections — without this, a single

@@ -191,7 +191,7 @@ const invoiceService = {
          .first();
       const entityId=require('../billingEntities/entity-context').current();
       if(!entityId)return last;
-      const sequence=await db('billing_entity_invoice_sequences').where({account_id:Number(accountID),billing_entity_id:entityId,year:safeYear}).first();
+      const sequence=await db('billing_entity_invoice_sequences').where({account_id:Number(accountID),billing_entity_id:entityId,year:safeYear}).first('last_number');
       const recorded=Number(last?.invoice_number?.slice(-5) || 0),allocated=Number(sequence?.last_number || 0);
       const n=Math.max(recorded,allocated);
       if(n>=99999)throw require('../payments/ledger-helpers').ruleError('This business has used every invoice number for this year.',409);
@@ -269,7 +269,7 @@ const invoiceService = {
       if (beforeIssue) query.where('billing_entity_id', beforeIssue.billing_entity_id)
          .where('customer_invoice_id', '<', beforeIssue.invoice_id);
       const rows = await query;
-      return rows.reduce((result, row) => ({ ...result, [row.customer_id]: row }), {});
+      return Object.fromEntries(rows.map(row => [row.customer_id, row]));
    },
 
    getCustomerInvoicesByCustomerID(db, customerID, accountID) {
@@ -369,7 +369,10 @@ const invoiceService = {
          // switched to left join to include payments that are not attached to an invoice through a transaction. was just a 'join'.
          .leftJoin('customer_invoices', 'customer_invoices.customer_invoice_id', '=', 'customer_payments.customer_invoice_id')
          .modify(gate.join)
-         .select('customer_payments.*', db.raw('customer_invoices.invoice_number'))
+         .select(options.gridOnly ? [
+            'customer_payments.customer_id', 'customer_payments.customer_invoice_id', 'customer_payments.payment_amount',
+            'customer_payments.retainer_id', 'customer_payments.note'
+         ] : ['customer_payments.*', 'customer_invoices.invoice_number'])
          .where({
             'customer_payments.account_id': accountID
          })
@@ -436,13 +439,15 @@ const invoiceService = {
       return rows.reduce((out,row) => { (out[row.customer_id] ||= []).push(row); return out; },{});
    },
 
-   async getRetainersByCustomerID(db, accountID, customerIDs, lastBillDateLookup) {
+   async getRetainersByCustomerID(db, accountID, customerIDs, lastBillDateLookup, { gridOnly = false } = {}) {
       // created_at_exact (timestamp as text) keeps Postgres' microseconds so the
       // engine picks each chain's TRUE latest snapshot (retainerCalculations);
       // a JS Date tie inside one millisecond kept the first row and printed a
       // stale retainer balance. Rows arrive in the database's own order too.
       const data = await db('customer_retainers_and_prepayments')
-         .select('customer_retainers_and_prepayments.*', db.raw('customer_retainers_and_prepayments.created_at::text AS created_at_exact'))
+         .select(gridOnly ? ['customer_id', 'retainer_id', 'parent_retainer_id', 'current_amount', 'is_retainer_active', 'created_at']
+            : ['customer_retainers_and_prepayments.*'])
+         .select(db.raw('customer_retainers_and_prepayments.created_at::text AS created_at_exact'))
          .where('customer_retainers_and_prepayments.account_id', accountID)
          .whereIn('customer_retainers_and_prepayments.customer_id', customerIDs.map(Number))
          .orderBy([
@@ -682,14 +687,6 @@ const invoiceService = {
    },
 
    /**
-    * Fingerprint of everything that can move a customer's balance: payments,
-    * write-offs, invoice rows (count / signed sum / max id) and unbilled
-    * transactions. Captured by the finalize route BEFORE it reads the ledger and
-    * compared again inside the finalize transaction, so an edit, delete or insert
-    * of any ledger row while the statements were rendering aborts the run
-    * (created_at-based checks cannot see edits and deletes).
-    */
-   /**
     * Per-customer fingerprint of every ledger row a statement is priced from:
     * payments, write-offs, invoice rows, UNBILLED transactions and retainers.
     * Each table contributes `count:md5(every column of every row, in id order)`,
@@ -701,42 +698,39 @@ const invoiceService = {
     */
    async getLedgerFingerprint(db, accountID, customerIDs, options = {}) {
       if (!customerIDs.length) return {};
-      const ids = customerIDs.map(Number);
-      const q = async (table, idColumn, extraWhere) => {
-         const rowData = table === 'customer_transactions' && options.workThroughDate
+      const ids = [...new Set(customerIDs.map(Number))];
+      // Positions are part of the persisted draft/finalize contract.
+      const tables = [
+         ['customer_payments', 'payment_id'], ['customer_writeoffs', 'writeoff_id'],
+         ['customer_invoices', 'customer_invoice_id'], ['customer_transactions', 'transaction_id'],
+         ['customer_retainers_and_prepayments', 'retainer_id'], ['retainer_events', 'event_id'],
+         ['payment_receipts', 'receipt_id'], ['ar_obligations', 'obligation_id'],
+         ['ar_applications', 'application_id'], ['client_credit_lots', 'credit_id'],
+         ['client_credit_events', 'event_id'], ['receipt_events', 'event_id']
+      ];
+      const parts = tables.map(([table, idColumn], position) => {
+         const work = table === 'customer_transactions';
+         const rowData = work && options.workThroughDate
             ? "to_jsonb(ledger)::text || COALESCE((SELECT to_jsonb(o)::text FROM recurring_charge_occurrences o WHERE o.transaction_id=ledger.transaction_id), '')"
             : 'to_jsonb(ledger)::text';
-         const query = db({ ledger: table })
-            .select('ledger.customer_id')
-            .select(db.raw(`count(*)::text || ':' || md5(string_agg(${rowData}, '|' ORDER BY ??)) AS fp`, [`ledger.${idColumn}`]))
-            .where('ledger.account_id', accountID)
-            .whereIn('ledger.customer_id', ids)
+         const query = db({ ledger: table }).join('scope', function () {
+            this.on('scope.account_id', 'ledger.account_id').on('scope.customer_id', 'ledger.customer_id');
+         }).select('ledger.customer_id', db.raw(`${position} AS position, count(*)::text || ':' || md5(string_agg(${rowData}, '|' ORDER BY ??)) AS fp`, [`ledger.${idColumn}`]))
             .groupBy('ledger.customer_id');
-         if (extraWhere) extraWhere(query);
-         const rows = await query;
-         return rows.reduce((acc, r) => ({ ...acc, [r.customer_id]: r.fp }), {});
-      };
-      const fingerprints = await Promise.all([
-         q('customer_payments', 'payment_id'),
-         q('customer_writeoffs', 'writeoff_id'),
-         q('customer_invoices', 'customer_invoice_id'),
-         q('customer_transactions', 'transaction_id', query => {
+         if (work) {
             query.whereNull('ledger.customer_invoice_id');
             if (options.workThroughDate) require('./workPeriod').restrictWork(query, db, 'ledger', options);
-         }),
-         q('customer_retainers_and_prepayments', 'retainer_id'),
-         q('retainer_events', 'event_id'),
-         q('payment_receipts', 'receipt_id'),
-         q('ar_obligations', 'obligation_id'),
-         q('ar_applications', 'application_id'),
-         q('client_credit_lots', 'credit_id'),
-         q('client_credit_events', 'event_id'),
-         q('receipt_events', 'event_id')
-      ]);
-      return ids.reduce(
-         (acc, id) => ({ ...acc, [id]: fingerprints.map(part => part[id] || '0').join('/') }),
-         {}
-      );
+         }
+         return query;
+      });
+      // Keep the outer SELECT read-only under auditContext. Bind the scope once
+      // and let Knex compile each branch with its own identifiers and work gates.
+      const scope = db.raw(`SELECT ?::integer AS account_id, unnest(ARRAY[${ids.map(() => '?').join(',')}]::integer[]) AS customer_id`, [accountID, ...ids]);
+      const combined = db.raw(`(WITH scope AS (?) ${parts.map(() => '?').join(' UNION ALL ')})`, [scope, ...parts]);
+      const rows = await db({ fingerprints: combined }).select('customer_id', 'position', 'fp');
+      const byCustomer = Object.fromEntries(ids.map(id => [id, Array(tables.length).fill('0')]));
+      for (const row of rows) byCustomer[row.customer_id][row.position] = row.fp;
+      return Object.fromEntries(ids.map(id => [id, byCustomer[id].join('/')]));
    },
 
    /** Rows that were zeroed because the given statement absorbed them. */

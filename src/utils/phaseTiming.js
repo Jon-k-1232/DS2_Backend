@@ -1,11 +1,13 @@
 'use strict';
-// Optional per-phase timing for measurement scripts (scripts/perf/compare-prebill.js). `hooks.onPhase` is null in
-// the server, and then every helper below only runs the wrapped work: no clock is read, nothing is recorded, and
-// the work's result or error passes through unchanged. A script may set `hooks.onPhase = ({ name, start, ms, info })
-// => ...` around calls it measures; a hook that throws is ignored, so a measurement can never change a response.
+// DEBUG_TIMING=1 logs durations. Measurement scripts may install their own onPhase callback.
+// With neither enabled the helpers skip the clock. Hook errors never affect the caller.
 const { performance } = require('perf_hooks');
 
-const hooks = { onPhase: null };
+const hooks = {
+   onPhase: process.env.DEBUG_TIMING === '1'
+      ? ({ name, ms }) => console.log(`[timing] ${name} ${ms.toFixed(1)} ms`)
+      : null
+};
 
 /** A token for end(), or null when no hook is set. `info`: counts only (never client data). */
 function begin(name, info) {

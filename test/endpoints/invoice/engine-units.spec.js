@@ -88,12 +88,19 @@ describe('invoiceEligibility — engine-consistent Create Invoice list', () => {
 
    it('lists a customer whose only unbilled work is dated before the last statement (the engine bills it)', () => {
       const invoices = [parent(1, '2026-08-01', 0, '2026-08-01T20:00:00Z')];
-      const transactions = [{ customer_id: CID, transaction_id: 9, customer_invoice_id: null, transaction_date: '2026-07-15', is_transaction_billable: true, total_transaction: 465 }];
+      const transactions = [{ customer_id: CID, transaction_count: '1', billable_total: '465.00' }];
       const rows = eligibility([customer], { [CID]: invoices }, { [CID]: transactions }, {}, {}, {}, '2026-09-22');
       expect(rows).to.have.lengthOf(1);
       expect(rows[0].billable_transactions_total).to.equal(465);
       expect(rows[0].transaction_count).to.equal(1);
       expect(rows[0].billed_today).to.equal(false);
+   });
+
+   it('lists an event-only client and keeps active retainer count separate from eligibility', () => {
+      const counts = { [CID]: [{ retainer_count: null, event_count: '2' }] };
+      const [row] = eligibility([customer], {}, {}, counts, {}, {}, '2026-09-22');
+      expect(row).to.include({ retainer_count: 0, retainer_event_count: 2, transaction_count: 0 });
+      expect(eligibility([customer], {}, {}, { [CID]: [{ retainer_count: '3' }] }, {}, {})).to.be.empty;
    });
 
    it('outstanding balance comes from the newest chain latest snapshot, not stale rolled-forward parents', () => {

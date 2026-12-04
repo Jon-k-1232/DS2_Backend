@@ -162,8 +162,14 @@ const buildInvoiceChains = invoices => {
    return chains;
 };
 
-const computePerInvoice = ({ chain, payments, writeoffs, transactions, corrections=[] }) => {
+const computePerInvoice = ({ chain, payments, writeoffs, transactions, corrections=[], balanceCards = false }) => {
    const parent = chain.parent;
+   const latest = chain.snapshots[chain.snapshots.length - 1] || parent;
+   const actualRemaining = round2(num(latest?.remaining_balance_on_invoice));
+   if (balanceCards) return {
+      root_id: chain.rootId, parent_invoice_id: parent?.customer_invoice_id ?? null,
+      invoice_date: fmtDate(parent?.invoice_date), actual_remaining_used: actualRemaining
+   };
    const chainIds = new Set([chain.rootId, ...chain.snapshots.map(s => s.customer_invoice_id)]);
 
    const linkedPayments = payments.filter(p => chainIds.has(p.customer_invoice_id));
@@ -206,8 +212,6 @@ const computePerInvoice = ({ chain, payments, writeoffs, transactions, correctio
    const transactionSum = round2(linkedTransactions.reduce((a, t) => a + num(t.total_transaction), 0));
 
    const parentTotal = round2(num(parent?.total_amount_due));
-   const latest = chain.snapshots[chain.snapshots.length - 1] || parent;
-   const actualRemaining = round2(num(latest?.remaining_balance_on_invoice));
    const correctionSum=round2(corrections.filter(c=>Number(c.invoice_id)===Number(chain.rootId)).reduce((n,c)=>n+num(c.amount),0));
    const expectedRemaining = round2(parentTotal - paidSum - writeoffSum + correctionSum);
 
@@ -707,7 +711,7 @@ const summarizeRetainers = (retainers, retainerEvents = []) => {
 
 // `workThroughDate` (default: the billing date) is the selected period's cutoff for unbilled work, as Create
 // invoices prices it (invoice/workPeriod): a recurring fee still bills through the billing date.
-const auditCustomerLedger = ({ customer, invoices, payments, writeoffs, transactions, retainers = [], retainerEvents = [], corrections = [], billingDate = billingDateToday(), workThroughDate = billingDate }) => {
+const auditCustomerLedger = ({ balanceCards = false, customer, invoices, payments, writeoffs, transactions, retainers = [], retainerEvents = [], corrections = [], billingDate = billingDateToday(), workThroughDate = billingDate }) => {
    const sources={invoices,payments,writeoffs,transactions,retainers,retainerEvents,corrections};
    const entityIds=[...new Set(Object.values(sources).flat().map(r=>r.billing_entity_id).filter(v=>v!=null))];
    if(entityIds.length>1 || transactions.some(t=>t.billing_entity_id===null)) {
@@ -726,7 +730,7 @@ const auditCustomerLedger = ({ customer, invoices, payments, writeoffs, transact
    const chains = buildInvoiceChains(invoices);
    const invoiceBreakdown = [];
    chains.forEach(chain => {
-      invoiceBreakdown.push(computePerInvoice({ chain, payments, writeoffs, transactions, corrections }));
+      invoiceBreakdown.push(computePerInvoice({ chain, payments, writeoffs, transactions, corrections, balanceCards }));
    });
    invoiceBreakdown.sort((a, b) => {
       const aD = a.invoice_date || '';
@@ -1016,6 +1020,9 @@ const auditCustomerLedger = ({ customer, invoices, payments, writeoffs, transact
    // are tracked as a separate "current retainer/prepayment" figure on the
    // customer profile, not netted into the displayed balance.
    const retainerSummary = summarizeRetainers(retainers, retainerEvents);
+   // The profile only displays these three totals. Its reads can omit billed
+   // work and linked payments because the latest invoice snapshot carries them.
+   if (balanceCards) return { totals: { outstanding_invoices, audit_balance, retainer_available: retainerSummary.retainer_available } };
    const net_position_after_retainer = round2(audit_balance - retainerSummary.retainer_available);
 
    const discrepancies = detectDiscrepancies({

@@ -55,7 +55,8 @@ const groupWriteOffsByJob = (customerWriteOffRecords, showWriteOffs) => {
    return customerWriteOffRecords.reduce((acc, curr) => {
       if (curr.customer_invoice_id) return acc;
       const key = curr.customer_job_id == null ? UNASSIGNED_JOB_KEY : curr.customer_job_id;
-      return { ...acc, [key]: [...(acc[key] || []), curr] };
+      (acc[key] ||= []).push(curr);
+      return acc;
    }, {});
 };
 

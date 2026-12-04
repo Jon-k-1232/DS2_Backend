@@ -13,9 +13,9 @@ async function list(db,accountId,customerId){
   const balances=[];
   for(const entity of await context.entities(trx,accountId))await context.run(entity.billing_entity_id,async()=>{
    const [invoices,payments,writeoffs,transactions,retainers,retainerEvents]=await Promise.all([
-    audit.getInvoices(trx,accountId,customerId),audit.getPayments(trx,accountId,customerId),audit.getWriteoffs(trx,accountId,customerId),
-    audit.getTransactions(trx,accountId,customerId),audit.getRetainers(trx,accountId,customerId),audit.getRetainerEvents(trx,accountId,customerId)]);
-   const result=auditCustomerLedger({customer,invoices,payments,writeoffs,transactions,retainers,retainerEvents});
+    audit.getInvoices(trx,accountId,customerId,{balanceCards:true}),audit.getPayments(trx,accountId,customerId,{balanceCards:true}),audit.getWriteoffs(trx,accountId,customerId),
+    audit.getTransactions(trx,accountId,customerId,{balanceCards:true}),audit.getRetainers(trx,accountId,customerId),audit.getRetainerEvents(trx,accountId,customerId)]);
+   const result=auditCustomerLedger({balanceCards:true,customer,invoices,payments,writeoffs,transactions,retainers,retainerEvents});
    const lots=await require('../payments/receipt-ledger').creditLots(trx,{accountId:Number(accountId),customerId,entityId:entity.billing_entity_id});
    const heldReceiptCredit=availableHeldCents(lots)/100,proposedCreditUse=Math.min(Math.max(0,result.totals.audit_balance),heldReceiptCredit);
    balances.push({heldReceiptCredit,proposedCreditUse,proposedStatement:Math.round((result.totals.audit_balance-proposedCreditUse)*100)/100,billing_entity_id:entity.billing_entity_id,name:entity.name,billed:result.totals.outstanding_invoices,nextStatement:result.totals.audit_balance,heldFunds:result.totals.retainer_available});

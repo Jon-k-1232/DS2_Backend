@@ -318,8 +318,6 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
       ])
    };
 
-   phaseTiming.end(responseStart);
-   phaseTiming.end(routeStart);
    // The billing day this response was computed for (body unchanged); the preBillChecks route requires it back.
    res.set(gridChecks.BILLING_DATE_HEADER, billingDate);
    res.send({
@@ -327,6 +325,8 @@ invoiceRouter.route('/createInvoice/AccountsWithBalance/:accountID/:invoiceID').
       message: 'Successfully retrieved balance.',
       status: 200
    });
+   phaseTiming.end(responseStart);
+   phaseTiming.end(routeStart);
 });
 
 // Pre-bill checks for rows of the Create invoices grid (progressive loading, second step after
