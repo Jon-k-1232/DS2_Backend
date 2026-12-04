@@ -19,7 +19,13 @@ function requestSignal(req, res, next) {
    // IncomingMessage also emits close on normal completion of the request body.
    // For a complete request, the response observes a later socket disconnect.
    req.once('close', () => {
-      if (!req.complete || req.socket?.destroyed) abort();
+      let destroyed = false;
+      try {
+         destroyed = Boolean(req.socket?.destroyed);
+      } catch {
+         // An unavailable socket provides no disconnect evidence.
+      }
+      if (!req.complete || destroyed) abort();
    });
    res.once('close', abort);
    next();
@@ -31,12 +37,35 @@ function checkCancelled(signal = currentSignal()) {
 }
 
 function runRead(signal, fn) {
-   checkCancelled(signal);
+   // Without a usable signal, never fall back to an enclosing read scope's signal.
+   if (signal !== undefined) checkCancelled(signal);
    return readScope.run(signal, fn);
 }
 
 // Install only at a known read boundary, after authorization and body parsing.
-const readHandler = handler => (req, res, next) => runRead(req.signal, () => handler(req, res, next));
+// req.signal can be an unsafe getter on bare IncomingMessage objects (no socket);
+// treat anything unreadable as "never cancelled".
+function safeSignal(req) {
+   try {
+      const signal = req?.signal;
+      const usable = typeof signal?.aborted === 'boolean'
+         && typeof signal.addEventListener === 'function'
+         && typeof signal.removeEventListener === 'function';
+      return usable ? signal : undefined;
+   } catch {
+      return undefined;
+   }
+}
+
+// Forward exactly the arguments received so the handler sees the same next
+// semantics, and keep its arity for frameworks that inspect fn.length.
+const readHandler = handler => {
+   const wrapped = function (...args) {
+      return runRead(safeSignal(args[0]), () => handler.apply(this, args));
+   };
+   Object.defineProperty(wrapped, 'length', { value: handler.length, configurable: true });
+   return wrapped;
+};
 
 // pg executes one statement at a time per backend. Submit parallel snapshot reads
 // in order so an abort cancels the active statement and skips queued statements.

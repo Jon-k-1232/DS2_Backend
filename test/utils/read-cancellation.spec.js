@@ -1,4 +1,5 @@
 'use strict';
+require('express-async-errors');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { setImmediate: nextTurn } = require('node:timers/promises');
@@ -125,14 +126,56 @@ describe('abandoned read requests', () => {
          res.status = () => res;
          res.send = () => {};
          res.emit('close');
+         const nextCalls = [];
+         const next = (...args) => { nextCalls.push(args); };
          if (mode) {
-            await handler(req, res);
+            await handler(req, res, next);
+            await nextTurn();
             assert.deepEqual(observed, [undefined], mode);
+            assert.deepEqual(nextCalls, [], mode);
          } else {
-            await assert.rejects(handler(req, res), CancelledError);
+            // express-async-errors forwards the rejection to next and returns the rejected promise.
+            await assert.rejects(handler(req, res, next), CancelledError);
+            await nextTurn();
+            assert.equal(nextCalls.length, 1);
+            assert.equal(nextCalls[0].length, 1);
+            assert.ok(nextCalls[0][0] instanceof CancelledError);
             assert.deepEqual(observed, []);
          }
       }
+   });
+
+   it('treats a throwing socket getter on close as no disconnect evidence', () => {
+      const { req, res } = request();
+      req.complete = true;
+      Object.defineProperty(req, 'socket', { get() { throw new TypeError('no socket'); }, configurable: true });
+      assert.doesNotThrow(() => req.emit('close'));
+      assert.equal(req.signal.aborted, false);
+      res.emit('close');
+      assert.equal(req.signal.aborted, true);
+   });
+
+   it('ignores partial or throwing signals when wrapping a read handler', async () => {
+      for (const req of [
+         { signal: { aborted: false } },
+         { signal: { aborted: false, addEventListener() {} } },
+         { get signal() { throw new TypeError("Cannot read properties of undefined (reading 'signal')"); } },
+         {}
+      ]) {
+         let seen = 'unset';
+         await readHandler((r, res, next) => { seen = currentSignal(); assert.equal(typeof next, 'function'); })(req, {}, () => {});
+         assert.equal(seen, undefined);
+      }
+   });
+
+   it('runs a signal-less request with no signal inside an aborted enclosing scope', async () => {
+      const controller = new AbortController();
+      let seen = 'unset';
+      await runRead(controller.signal, async () => {
+         controller.abort();
+         await readHandler(() => { seen = currentSignal(); })({}, {}, () => {});
+      });
+      assert.equal(seen, undefined);
    });
 
    it('lets an in-flight write and its transaction commit after the browser closes', async () => {
