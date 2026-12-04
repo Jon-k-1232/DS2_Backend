@@ -68,7 +68,7 @@ Re-hashing a whole chain is slow on a large account: 270,591 events took about 1
 | Verify (GET `/verify`) | **Full chain**, every event. | `full`, when valid. |
 | Printing a record (POST `/records`) | **Full chain**, inside the same snapshot that is printed. | After the record is stored, an `incremental` checkpoint. A refused print writes none. |
 | Nightly, 02:30 America/Phoenix | **Full chain** of every account with audit events. | `full`, when valid. |
-| Record verification and evidence download | **Full chain** (`ds2_verify_audit`, read-only), plus the record's stored anchor. | None. |
+| Record verification and evidence download | **Full chain** in a read-only snapshot, plus the record's stored anchor. | None. |
 
 What this means:
 
@@ -83,7 +83,7 @@ How it works:
 
 - The Audit record snapshots are `REPEATABLE READ READ ONLY`, so they never take the account chain lock or block postings. A read-only transaction cannot write a checkpoint.
   - The view first runs one autocommit statement, `ds2_verify_audit_incremental`, outside the snapshot. It needs no chain lock, because a checkpoint is not a chain write. That statement advances the checkpoint. The snapshot then re-checks incrementally from that checkpoint to its own head, so the anchor it returns matches the entries it shows.
-  - Printing checks the full chain inside its snapshot. The checkpoint is written afterwards.
+  - Printing, record verification and evidence download check the full chain inside their snapshots using `ds2_verify_audit_setbased` (migration 070), falling back to `ds2_verify_audit` when it is absent. Printing sends the 201 response after storing the record, then runs the checkpoint.
 - In a read-only transaction, both functions verify and skip the insert.
 - `ds2_verify_audit` is unchanged (`STABLE`, no writes).
 - Concurrent checks never wait on each other. Whoever holds the account's checkpoint advisory lock (260064) writes. A caller whose snapshot predates an identical committed checkpoint skips its insert.

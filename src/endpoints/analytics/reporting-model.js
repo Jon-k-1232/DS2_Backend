@@ -746,21 +746,38 @@ const DEFINITIONS={
 function* reportSteps(d) {
  const o=d.options;
  const docs=d.documents.filter(r=>(o.entityId==null || r.billing_entity_id===o.entityId) && r.date>=o.start && r.date<=o.end);
- const collectionEvents=d.collectionEvents.flatMap(e=>{
-  if(!e.unattributed)return [{...e,amount:e.cash/100}];
-  const applied=e.cash-e.unattributed;
-  const kind=e.unresolved?'receipt on unresolved legacy obligation':'unattributed applied receipts';
-  const uncertain={...e,invoice_id:null,kind,amount:e.unattributed/100};
-  return applied?[{...e,amount:applied/100},uncertain]:[uncertain];
- });
  return {version:2,period:{start:o.start,end:o.end,asOf:o.asOf,recordedThrough:o.recordedThrough,entityId:o.entityId,entity:o.entityId?d.entityName(o.entityId):'All businesses'},definitions:DEFINITIONS,
   totals:summarize(d),byEntity:yield* mapRows(d.entities.filter(e=>o.entityId==null || e.billing_entity_id===o.entityId), e=>({entity_id:e.billing_entity_id,name:e.name,active:e.active,...summarize(d,{entityId:e.billing_entity_id})})),
   unattributed_legacy_work:{value:sum(d.work.filter(w=>w.worked_for_entity_id==null && w.date>=o.start && w.date<=o.end && w.date<=o.asOf),w=>w.standard)/100,hours:round(sum(d.work.filter(w=>w.worked_for_entity_id==null && w.date>=o.start && w.date<=o.end && w.date<=o.asOf),w=>w.hours))},
   cohorts:yield* mapRows(docs, r=>({invoice_id:r.id,invoice_number:r.number,customer_id:r.customer_id,issue_date:r.date,billed_by:d.entityName(r.billing_entity_id),billing_entity_id:r.billing_entity_id,gross_billed:r.gross/100,prebill_concessions:r.prebill/100,corrections:r.corrections/100,net_billed:r.net_after_corrections/100,collected:r.collected/100,writeoffs:r.writeoffs/100,standard_value:r.standard/100,actual_hours:round(r.hours),labor_cost:r.unknown_count?null:r.labor/100,cost_status:r.unknown_count?'unknown':r.estimated_count?'estimated':'recorded',legacy:r.legacy})),
   attribution:docs.flatMap(r=>r.attribution.map(a=>({...a,invoice_id:r.id,invoice_number:r.number}))),
   work:yield* mapRows(d.work.filter(w=>(o.entityId==null || w.worked_for_entity_id===o.entityId) && w.date>=o.start && w.date<=o.end && w.date<=o.asOf), w=>({work_id:w.transaction_id,customer:w.customer,service_date:w.date,employee:w.employee,staff_active:w.staff_active,worked_for:w.worked_for,billed_by:w.billed_by,attribution_basis:w.attribution_basis,hours:round(w.hours),standard_value:w.standard/100,is_billable:w.is_transaction_billable,status:w.document?'Issued':!w.eligible?'Held':'Unissued',cost_rate:w.cost_rate_snapshot,cost_rate_source:w.cost_rate_source,cost_status:w.cost_status,labor_cost:w.cost_status==='unknown'?null:w.labor/100,duration_source:w.duration_source,cost_snapshot_at:w.cost_snapshot_at})),
-  events:[...d.billingEvents.map(e=>({...e,amount:e.net/100})),...collectionEvents].filter(e=>(o.entityId==null || e.billing_entity_id===o.entityId) && e.date>=o.start && e.date<=o.end && e.date<=o.asOf).map(({date,kind,amount,invoice_id,billing_entity_id})=>({date,kind,amount,invoice_id,billing_entity_id}))
+  events:yield* reportEvents(d)
  };
+}
+// Billing events, then each receipt's applied row followed by its unattributed row, filtered and projected as they are
+// appended; yields every 128 source rows so a pending cancellation is not stuck behind a whole pass.
+function* reportEvents(d) {
+ const o=d.options,events=[];
+ const keep=e=>(o.entityId==null || e.billing_entity_id===o.entityId) && e.date>=o.start && e.date<=o.end && e.date<=o.asOf;
+ const add=e=>{if(keep(e))events.push({date:e.date,kind:e.kind,amount:e.amount,invoice_id:e.invoice_id,billing_entity_id:e.billing_entity_id});};
+ for(let i=0;i<d.billingEvents.length;i++){
+  const e=d.billingEvents[i];
+  add({...e,amount:e.net/100});
+  if(i%128===127)yield;
+ }
+ for(let i=0;i<d.collectionEvents.length;i++){
+  const e=d.collectionEvents[i];
+  if(!e.unattributed)add({...e,amount:e.cash/100});
+  else{
+   const applied=e.cash-e.unattributed;
+   const kind=e.unresolved?'receipt on unresolved legacy obligation':'unattributed applied receipts';
+   if(applied)add({...e,amount:applied/100});
+   add({...e,invoice_id:null,kind,amount:e.unattributed/100});
+  }
+  if(i%128===127)yield;
+ }
+ return events;
 }
 const report = d => finish(reportSteps(d));
 const readReport = d => runBatches(reportSteps(d));

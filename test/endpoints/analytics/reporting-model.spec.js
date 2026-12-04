@@ -22,6 +22,27 @@ describe('standardValueCents',()=>{
   expect(model.standardValueCents({},estimate)).to.equal(7500);
  });
 });
+describe('Receipt-heavy report cancellation',()=>{
+ const {runRead,CancelledError}=require('../../../src/utils/readCancellation');
+ const prepared=count=>{
+  const d=model.prepare(empty());
+  d.collectionEvents=Array.from({length:count},(_,i)=>({date:'2025-06-01',customer_id:1,billing_entity_id:1,invoice_id:i,kind:'receipt',cash:100+i,unattributed:i%2?50:0}));
+  return d;
+ };
+ it('splits, filters and projects collection events in order with their amounts',async()=>{
+  const d=prepared(300);
+  const events=(await model.readReport(d)).events;
+  expect(events).to.have.length(450);
+  expect(events.slice(0,3).map(e=>[e.invoice_id,e.amount])).to.deep.equal([[0,1],[1,0.51],[null,0.5]]);
+  expect(events).to.deep.equal(model.report(d).events);
+ });
+ it('lets a scheduled abort interrupt the read with a cancellation error',async()=>{
+  const controller=new AbortController();
+  setTimeout(()=>controller.abort(),0);
+  const error=await runRead(controller.signal,()=>model.readReport(prepared(50000))).catch(e=>e);
+  expect(error).to.be.instanceOf(CancelledError);
+ });
+});
 describe('Billing performance collection realization',()=>{
  const base={customer_id:1,billing_entity_id:1};
  const jan='2025-01-15',feb='2025-02-15',mar='2025-03-01';

@@ -91,7 +91,7 @@ router.post(base+'/records',handler(async(req,res,a,c)=>{
       const {data,firm}=await db.transaction(async trx=>{
          await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
          // Full check of exactly the snapshot being printed. READ ONLY: no checkpoint here.
-         const data=await service.history(trx,a,c,{...filter,limit:null,offset:0,verification:'full'});
+         const data=await service.history(trx,a,c,{...filter,limit:null,offset:0,verification:'full-snapshot'});
          const firm=await trx('accounts').where({account_id:a}).first();
          return {data,firm};
       });
@@ -103,9 +103,11 @@ router.post(base+'/records',handler(async(req,res,a,c)=>{
       return {data,meta,evidence,evidenceHash,rendered};
    });
    const evidenceKey=`audit-records/${a}/${c}/${record_id}.evidence.json`;
-   await storage.putObject(evidenceKey,evidence,'application/json',{'sha256':evidenceHash},{ifNoneMatch:'*'});
    const key=`audit-records/${a}/${c}/${record_id}.pdf`;
-   await storage.putObject(key,rendered.body,'application/pdf',{'sha256':rendered.document_sha256},{ifNoneMatch:'*'});
+   await Promise.all([
+      storage.putObject(evidenceKey,evidence,'application/json',{'sha256':evidenceHash},{ifNoneMatch:'*'}),
+      storage.putObject(key,rendered.body,'application/pdf',{'sha256':rendered.document_sha256},{ifNoneMatch:'*'})
+   ]);
    // Archive the consistent read snapshot after upload. Normal READ COMMITTED
    // insertion permits newer unrelated postings without a stale chain-head write.
    const result=await db.transaction(async trx=>{
@@ -116,13 +118,11 @@ router.post(base+'/records',handler(async(req,res,a,c)=>{
       if(!saved)throw new Error('Audit record insert failed');
       return publicRecord(saved);
    });
-   // The printed snapshot was fully verified; record a checkpoint now that the print is stored
-   // (a refused print writes nothing). The record already exists, so this never fails the print.
-   try {
-      const after=await service.checkpoint(db,a,'incremental');
-      if(!after.valid)console.error(`[audit] chain verification failed after printing record ${record_id} for account ${a} (event ${after.failed_event_id}).`);
-   } catch(e) {console.error(`[audit] checkpoint after printing record ${record_id} for account ${a} failed:`,e.message);}
    res.status(201).send({status:201,record:result});
+   // A missing checkpoint can trigger another full scan. The record is already committed.
+   service.checkpoint(db,a,'incremental').then(after=>{
+      if(!after.valid)console.error(`[audit] chain verification failed after printing record ${record_id} for account ${a} (event ${after.failed_event_id}).`);
+   }).catch(e=>console.error(`[audit] checkpoint after printing record ${record_id} for account ${a} failed:`,e.message));
 }));
 async function recordRow(req,a,c) {
    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(req.params.recordID))throw ruleError('Invalid record ID.',400);

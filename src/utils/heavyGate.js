@@ -50,12 +50,15 @@ function createGate({ limit = DEFAULT_LIMIT, maxWaitMs = DEFAULT_MAX_WAIT_MS, na
       if (active >= limit) {
          await new Promise((resolve, reject) => {
             const entry = { done: false, start: null, timer: null };
-            const onAbort = () => {
-               if (entry.done) return;
+            const leaveQueue = () => {
                entry.done = true;
                if (entry.timer) clearTimeout(entry.timer);
                const at = waiting.indexOf(entry);
                if (at !== -1) waiting.splice(at, 1);
+            };
+            const onAbort = () => {
+               if (entry.done) return;
+               leaveQueue();
                reject(new CancelledError());
             };
             entry.start = () => {
@@ -65,7 +68,7 @@ function createGate({ limit = DEFAULT_LIMIT, maxWaitMs = DEFAULT_MAX_WAIT_MS, na
             if (Number.isFinite(wait)) {
                entry.timer = setTimeout(() => {
                   if (entry.done) return;
-                  entry.done = true;
+                  leaveQueue();
                   if (signal) signal.removeEventListener('abort', onAbort);
                   reject(busyError(name, wait));
                }, wait);
@@ -84,7 +87,7 @@ function createGate({ limit = DEFAULT_LIMIT, maxWaitMs = DEFAULT_MAX_WAIT_MS, na
       }
    }
 
-   const stats = () => ({ active, waiting: waiting.filter(w => !w.done).length, limit });
+   const stats = () => ({ active, waiting: waiting.length, limit });
    return { run, stats };
 }
 

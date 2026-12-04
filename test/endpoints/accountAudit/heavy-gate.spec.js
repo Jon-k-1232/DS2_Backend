@@ -52,6 +52,22 @@ describe('heavy-report gate', () => {
       expect(gate.stats()).to.deep.equal({ active: 0, waiting: 0, limit: 1 });
    });
 
+   it('removes timed-out waiters from the queue, not just from the count', async () => {
+      const gate = createGate({ limit: 1, maxWaitMs: 20 });
+      const holder = deferred();
+      const held = gate.run(() => holder.promise);
+      const refused = [1, 2, 3].map(() => gate.run(() => 'never').catch(e => e));
+      expect(gate.stats().waiting).to.equal(3); // gate.run enqueues synchronously, before any timer can fire
+      const errors = await Promise.all(refused);
+      errors.forEach(e => expect(e).to.include({ statusCode: 503, code: 'REPORT_BUSY' }));
+      errors.forEach(e => expect(e.retryAfter).to.be.at.least(1));
+      // The slot is still held: nothing is left in the queue to be skipped on release.
+      expect(gate.stats()).to.deep.equal({ active: 1, waiting: 0, limit: 1 });
+      holder.resolve();
+      await held;
+      expect(gate.stats()).to.deep.equal({ active: 0, waiting: 0, limit: 1 });
+   });
+
    it('releases the slot when the computation fails, and a background caller can wait without a cap', async () => {
       const gate = createGate({ limit: 1, maxWaitMs: 10 });
       const holder = deferred();

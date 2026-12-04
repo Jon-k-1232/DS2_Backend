@@ -97,9 +97,11 @@ function activity(e) {
       invoice_total: e.entity==='invoice_issues' ? Number(a.payload?.invoiceTotal ?? a.payload?.original?.total_amount_due ?? 0) :
          e.entity==='customer_invoices' && !a.parent_invoice_id ? Number(a.total_amount_due || 0) : undefined };
 }
-// Read-only full check (migration 026), unchanged. Record verification uses it.
+// Probe first: invoking a missing function would abort the read-only snapshot.
 async function verify(db, accountId) {
-   return (await db.raw('SELECT ds2_verify_audit(?::integer) AS verification',[accountId])).rows[0].verification;
+   const { rows } = await db.raw("SELECT to_regprocedure('public.ds2_verify_audit_setbased(integer)') IS NOT NULL AS available");
+   const verifier = rows[0].available ? 'public.ds2_verify_audit_setbased' : 'public.ds2_verify_audit';
+   return (await db.raw(`SELECT ${verifier}(?::integer) AS verification`,[accountId])).rows[0].verification;
 }
 // Migration 064. 'full' re-hashes the whole account chain; 'incremental' re-hashes the newest
 // checkpoint's anchor and only the events after it. Both compare the chain head, and both
@@ -128,8 +130,7 @@ async function customer(db, accountId, customerId) {
    if(deleted) return {...deleted.before_value, deleted:true};
    throw ruleError('Customer not found.',404);
 }
-// options.verification: 'full' (default) or 'incremental'. The on-screen view asks for
-// 'incremental'; printing keeps the default full check of its own snapshot.
+// The view advances checkpoints incrementally. Printing only needs to read its snapshot.
 async function history(db,accountId,customerId,options={}) {
    const entityId=entityContext.current();
    return entityContext.run(null,()=>fullHistory(db,accountId,customerId,{...options,entityId}));
@@ -137,7 +138,9 @@ async function history(db,accountId,customerId,options={}) {
 async function fullHistory(db, accountId, customerId, options={}) {
    const c=await customer(db,accountId,customerId);
    const policy=await db('audit_policy').first();
-   const integrity=requireValid(await verifyChain(db,accountId,options.verification || 'full'));
+   const integrity=options.verification === 'full-snapshot'
+      ? { ...requireValid(await verify(db,accountId)), mode:'full' }
+      : requireValid(await verifyChain(db,accountId,options.verification || 'full'));
    const companyTables=['billing_entities','billing_entity_aliases','billing_entity_invoice_sequences','billing_cutovers','billing_cutover_amendments'];
    // Company-wide configuration remains in the verified account chain. A
    // client's history includes it only when it supports that client's atomic
@@ -231,9 +234,11 @@ async function fullHistory(db, accountId, customerId, options={}) {
    const referenceData={current:{},changes:[]};
    for(const [table,key,name,prefix] of [['users','user_id','display_name','user'],['customer_job_types','job_type_id','job_description','job'],['billing_entities','billing_entity_id','name','business']]) {
       for(const row of await db(table).where({account_id:accountId}).select(key,name))referenceData.current[prefix+':'+row[key]]=row[name];
-      for(const event of await db('audit_events').where({account_id:accountId,entity:table}).orderBy('event_id')) {
+      for(const event of await db('audit_events').where({account_id:accountId,entity:table})
+         .select('event_id','entity_id',db.raw('before_value ->> ?::text AS old_name, after_value ->> ?::text AS new_name',[name,name]))
+         .orderBy('event_id')) {
          referenceData.changes.push({event_id:event.event_id,key:prefix+':'+event.entity_id,
-            before:event.before_value?.[name] || null,after:event.after_value?.[name] || null});
+            before:event.old_name || null,after:event.new_name || null});
       }
    }
    referenceData.changes.sort((a,b)=>Number(a.event_id)-Number(b.event_id));
