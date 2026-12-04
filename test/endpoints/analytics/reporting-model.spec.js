@@ -275,11 +275,14 @@ describe('Billing performance collection realization',()=>{
   d.payments.push({...check(4,-50),note:'[reversal of payment #1] NSF',payment_date:mar});
   d.creditEvents.push({...base,event_id:4,credit_id:7,amount:50,direction:-1,effective_date:mar,
    kind:'legacy_pending_reversal',reason:'Reversal of legacy pending payment #1'});
-  expect(report(structuredClone(d)).totals).to.include({collected:10,retainer_use:40,noncash_applications:40});
+  const beforeBounce=report(structuredClone(d));
+  expect(beforeBounce.totals).to.include({collected:10,retainer_use:40,noncash_applications:40});
+  expect(beforeBounce.totals.reconciliation.difference).to.equal(0);
   d.options.end=d.options.asOf=mar;
   const r=report(structuredClone(d));
   expect(r.totals).to.include({collected:20,cash_reversed:50,retainer_use:30,
    noncash_applications:30,statement_credit:50});
+  expect(r.totals.reconciliation.difference).to.equal(0);
   expect(r.events).to.deep.include({date:mar,invoice_id:2,billing_entity_id:1,
    kind:'pending credit funding adjustment',amount:10});
   const spent='2025-03-02';
@@ -287,6 +290,7 @@ describe('Billing performance collection realization',()=>{
   d.options.end=d.options.asOf=spent;
   const totals=report(structuredClone(d)).totals;
   expect(totals).to.include({collected:20,retainer_use:80,noncash_applications:80,statement_credit:0});
+  expect(totals.reconciliation.difference).to.equal(0);
   expect(totals.collected).to.equal(totals.gross_cash_received-totals.cash_reversed);
 
   const usedBeforeBounce=structuredClone(d);
@@ -396,6 +400,20 @@ describe('Billing performance cash reconciliation',()=>{
    gross_cash_received:12,collected:26,difference:0});
   expect(model.summarize(data,{start:jan,end:jan,asOf:jan}).reconciliation)
    .to.include({unapplied_cash:30,held_receipt_credit_movement:10,unused_retainer_cash_movement:50,difference:0});
+ });
+ it('reconciles a retainer draw when another business collects the payment',()=>{
+  const d=empty(),target={billing_entity_id:2};
+  d.entities=[business(1),business(2)];
+  d.retainers=[deposit(1,100,jan)];
+  d.invoices=[invoice(1,feb,target)];
+  d.payments=[payment(1,60,feb,{...target,customer_invoice_id:1,retainer_id:1,form_of_payment:'Retainer'})];
+  const r=model.report(model.prepare(d));
+  expect(r.totals.reconciliation).to.include({gross_cash_received:100,collected:60,
+   unused_retainer_cash_movement:40,unapplied_cash:0,net_transfers_out:0,difference:0});
+  expect(r.byEntity[0].reconciliation).to.include({gross_cash_received:100,collected:0,
+   unused_retainer_cash_movement:40,unapplied_cash:0,net_transfers_out:60,difference:0});
+  expect(r.byEntity[1].reconciliation).to.include({gross_cash_received:0,collected:60,
+   unused_retainer_cash_movement:0,unapplied_cash:0,net_transfers_out:-60,difference:0});
  });
  it('preserves mixed FIFO funding through a restored draw, a cross-business transfer and a refund',()=>{
   const d=empty(),target={billing_entity_id:2};
@@ -645,6 +663,8 @@ describe('H5 reporting identities and attribution',()=>{
   expect(years[2024]).to.include({cohort_net_billed:80,time_billed:80,charges_billed:0,effective_rate:80,net_billed:100});
   // The memo's effective year still reports period net billed, but no charges.
   expect(years[2025]).to.include({cohort_net_billed:0,time_billed:0,charges_billed:0,credit_memos:20,net_billed:-20});
+  for(const row of Object.values(years))for(const field of ['reconciliation','unused_retainer_cash','unapplied_cash'])
+   expect(row).not.to.have.property(field);
  });
 
 });

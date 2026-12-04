@@ -1029,6 +1029,11 @@ function retainerCashPostings(d, post, paymentCash) {
   if(kind==='draw' || kind==='restore'){
    paymentCash.set(id,-change);
    post(row,date,'unapplied_cash',-change);
+   if(root && root.billing_entity_id!==row.billing_entity_id){
+    // The cash share moves from the retainer owner to the collecting business on draw and back on restore.
+    post(root,date,'net_transfers_out',-change);
+    post(row,date,'net_transfers_out',change);
+   }
   }
  }
 }

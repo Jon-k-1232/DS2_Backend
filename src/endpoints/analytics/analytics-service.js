@@ -31,7 +31,7 @@ const service={
    const client={customer_id:c.customer_id,display_name:c.display_name,is_commercial:c.is_commercial_customer,is_active:c.is_customer_active,years:{}};
    for(const y of years){
     if (checkpoint) await checkpoint();
-    const s=model.summarize(d,{customerId:c.customer_id,start:`${y}-01-01`,end:`${y}-12-31`});
+    const {reconciliation,unused_retainer_cash,unapplied_cash,...s}=model.summarize(d,{customerId:c.customer_id,start:`${y}-01-01`,end:`${y}-12-31`});
     if(!s.entries && !s.issued_statements && !s.total_billed)continue;
     const docs=docsByClientYear.get(`${c.customer_id}/${y}`) || [];
     const timeBilled=sum(docs,r=>r.standard?Math.round(r.net_after_corrections*sum(r.support.filter(w=>w.isTime),w=>w.standard)/r.standard):0)/100;
