@@ -29,7 +29,7 @@
   },
   "src/endpoints/analytics/reporting-model.js": {
     "fixture": "test/fixtures/h10-baseline/analytics__reporting-model.js.txt",
-    "sha256": "d46b497bf71901b3aa06b27ba6df4e2fba5a5eccc8ececf2b9460ce5c3c435cd"
+    "sha256": "d69c0f5137d0cee0b3fcd9ae641836c3d0c9f6089629c996dfdf592f58a51822"
   },
   "src/endpoints/analytics/analytics-service.js": {
     "fixture": "test/fixtures/h10-baseline/analytics__analytics-service.js.txt",

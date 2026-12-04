@@ -19,6 +19,13 @@ The equivalence specs now compare the full output of the frozen and current read
 The only remaining normalizations are `canonical` (ordering of unordered SQL rowsets) and dropping `ledgerFingerprint`
 from the frozen `receipt-ledger.read()` result, because `receipt-balances.readMany` never returns that field.
 
+## Analytics realization update of 2026-12-04
+
+Only `analytics__reporting-model.js.txt` was refreshed, from `f88f834`. It credits receipts and write-offs to
+their original issue cohorts and discloses amounts whose cohort is unknown. Its synchronous event builder
+provides the reference order and amounts for the batched report. The frozen analytics service loads this copy
+for all six H10 report comparisons.
+
 ## Procedure for a future re-baseline
 
 Only do this after a review shows the output changes are intended. A failing equivalence test is not by itself a
