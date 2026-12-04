@@ -4,6 +4,8 @@
 
 Owner run1 update (2026-09-25): History X01 and calendar T02 now preserve original parent balances (100) while a closing child carries0/absorption. Settled/current selection uses latest child, never immutable parent as a live balance cache. Sent edits/reversals follow the owner409/exception rule; unissued mistake/retry coverage remains.
 
+**Superseded amount cases (2026-12-03).** V02/V03 and catalogue entries P2-275 through P2-301 record historical results. Payment, write-off and retainer create/edit requests now require a positive amount with at most two decimal places. A valid `10.25` posts a −$10.25 credit. Negative, zero and sub-cent amounts return HTTP 400 without a write. [API decision](../decisions/2026-12-03-api-matrix-fixes.md#billing-collections-and-recurring-work)
+
 ## Hand-written expectations — recorded before execution
 
 Specification: the ledger, work, invoicing and platform guides linked from

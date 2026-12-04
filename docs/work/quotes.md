@@ -18,39 +18,39 @@ Token verification accepts HS256 only. User lookup and role lookup both require 
 
 ## 3. API reference
 
-Common errors apply to every endpoint: HTTP 401/403 above; HTTP 429 for the general 300/minute limiter unless disabled/test mode. JSON parsing adds HTTP 400 for malformed JSON and 413 above 1 MB. Uncaught errors use `err.status || 500` (`src/app.js:70`, `src/app.js:94`, `src/app.js:100`, `src/app.js:178`). **E500** below means HTTP 200 with `{message,status:500}`, including sanitizer, mapper, database, or refreshed-list errors; each quote handler catches its errors (`src/endpoints/quotes/quotes-router.js:41`).
+Common errors apply to every endpoint: HTTP 401/403 above; HTTP 429 for the general 300/minute limiter unless disabled/test mode. JSON parsing adds HTTP 400 for malformed JSON and 413 above 1 MB. Create and update validate the request before writing. Unexpected precommit failures on those routes return HTTP 500.
 
 ### Create
 
 | Method | Path | Inputs | Success | Errors and triggers |
 |---|---|---|---|---|
-| POST | `/quotes/createQuote` | Required `quote` object; fields below | HTTP 200 `{quote:{quotesData:[row],grid},message:'Successfully created new quote.',status:200}` | Common errors; E500 for absent nested object, invalid integer/numeric values, required-column/FK failure, or query failure. `src/endpoints/quotes/quotes-router.js:12` |
+| POST | `/quotes/createQuote` | Required `quote` object; fields below | HTTP 200 `{quote:{quotesData:[row],grid},message:'Successfully created new quote.',status:200}` | HTTP 400 for a missing quote, invalid ID or invalid amount. HTTP 404 for an absent or other-account client or job. HTTP 409 for a job linked to a different client. `src/endpoints/quotes/quotes-router.js:12` |
 
 ### List
 
 | Method | Path | Inputs | Success | Errors and triggers |
 |---|---|---|---|---|
-| GET | `/quotes/getActiveQuotes/:accountID/:quoteID` | Required account; required but ignored `quoteID`. No query parameters | HTTP 200 `{activeQuoteData:{activeQuotes:[row],grid},message:'Successfully retrieved all active quotes.',status:200}`; empty list is success | Common errors; E500 on query failure. `src/endpoints/quotes/quotes-router.js:51` |
+| GET | `/quotes/getActiveQuotes/:accountID/:quoteID` | Required account; required but ignored `quoteID`. No query parameters | HTTP 200 `{activeQuoteData:{activeQuotes:[row],grid},message:'Successfully retrieved all active quotes.',status:200}`; empty list is success | The legacy read returns HTTP 200 with JSON status 500 on unexpected query failure. `src/endpoints/quotes/quotes-router.js:51` |
 
 ### Update
 
 | Method | Path | Inputs | Success | Errors and triggers |
 |---|---|---|---|---|
-| PUT | `/quotes/updateQuote` | Required `quote`, including `customer_quote_id` and write fields | HTTP 200 `{quote:{quotesData:[row],grid},message:'Successfully updated quote.',status:200}` | Common errors; HTTP 404 `{message:'Quote not found.',status:404}` for zero matched rows; E500 for invalid data or query failure. `src/endpoints/quotes/quotes-router.js:82` |
+| PUT | `/quotes/updateQuote` | Required `quote`, including `customer_quote_id` and write fields | HTTP 200 `{quote:{quotesData:[row],grid},message:'Successfully updated quote.',status:200}` | Same validation and ownership errors as create. A missing or other-account quote also returns HTTP 404. `src/endpoints/quotes/quotes-router.js:82` |
 
 ### Delete
 
 | Method | Path | Inputs | Success | Errors and triggers |
 |---|---|---|---|---|
-| DELETE | `/quotes/deleteQuote/:accountID/:quoteID` | Required path IDs, no body | HTTP 200 `{quote:{quotesData:[row],grid},message:'Successfully deleted quote.',status:200}` | Common errors; HTTP 404 for zero deleted rows; E500 for malformed SQL ID or query failure. `src/endpoints/quotes/quotes-router.js:124` |
+| DELETE | `/quotes/deleteQuote/:accountID/:quoteID` | Required path IDs, no body | HTTP 200 `{quote:{quotesData:[row],grid},message:'Successfully deleted quote.',status:200}` | HTTP 404 for zero deleted rows. Database errors use the shared error mapper. `src/endpoints/quotes/quotes-router.js:124` |
 
 | Quote body field | Type, required/default, validation |
 |---|---|
-| `customer_quote_id` | Update-only identity; number-coerced integer. No separate positive-ID check (`src/endpoints/quotes/quotesObjects.js:12`). |
+| `customer_quote_id` | Required positive integer on update. |
 | `account_id` | Optional/untrusted; overwritten with session account (`src/endpoints/quotes/quotes-router.js:20`). |
 | `customer_id` | Number/string converted to integer; required and resolved in the session account before any write (no database customer FK) (`src/endpoints/quotes/quotesObjects.js:3`, `migrations/schema-snapshot-2026-09-22.sql:664`, `migrations/schema-snapshot-2026-09-22.sql:2006`). |
-| `customer_job_id` | DB allows null, but mapper always applies `Number`: omitted becomes NaN and null/empty becomes zero. Ordinary successful requests need an existing job ID; the route validates job account and customer correspondence (`src/endpoints/quotes/quotesObjects.js:4`, `migrations/schema-snapshot-2026-09-22.sql:2022`). |
-| `amount_quoted` | Required number-coercible value; numeric(10,2), no finite/positive/minimum check. Null/empty becomes zero; negative amounts are not normalized (`src/endpoints/quotes/quotesObjects.js:5`, `migrations/schema-snapshot-2026-09-22.sql:666`). |
+| `customer_job_id` | Required positive integer. The job must belong to the selected client in the session account (`src/endpoints/quotes/quotesObjects.js:4`, `migrations/schema-snapshot-2026-09-22.sql:2022`). |
+| `amount_quoted` | Required on create and update. Send a positive number or decimal string from 0.01 through 99999999.99 with at most two decimal places. Zero, negative and sub-cent amounts return HTTP 400. |
 | `is_quote_active` | Optional; `Boolean(value)`, default false when omitted. String `'false'` is true (`src/endpoints/quotes/quotesObjects.js:6`). |
 | `created_by_user_id` | Untrusted and ignored for attribution; create uses the session user and update preserves the stored creator (`src/endpoints/quotes/quotesObjects.js:7`, `src/endpoints/quotes/quotesObjects.js:18`, `migrations/schema-snapshot-2026-09-22.sql:2014`). |
 | `notes` | Optional text; strings sanitized using XSS filter; no explicit size cap apart from request body (`src/endpoints/quotes/quotesObjects.js:8`, `src/endpoints/quotes/quotes-router.js:15`, `src/utils/sanitizeFields.js:8`). |

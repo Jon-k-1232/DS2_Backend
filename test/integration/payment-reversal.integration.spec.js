@@ -1166,7 +1166,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
          const parent = await makeParent(cust, { date: daysAgo(3), total: 500 });
          const pendingId = await makePending(cust, 150);
 
-         const res = await approve(pendingId, paymentForm(cust, parent.customer_invoice_id, -150, { note: 'ocr note' }));
+         const res = await approve(pendingId, paymentForm(cust, parent.customer_invoice_id, 150, { note: 'ocr note' }));
          expect(res.status, res.body.message).to.equal(200);
          expect(res.body.status).to.equal(200);
          expect(res.body.message).to.equal('Successfully created payment.');
@@ -1178,7 +1178,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
          expect(res.body.counts).to.have.keys(['newPayments', 'processed', 'all']);
          expect(num((await invoiceRow(parent.customer_invoice_id)).remaining_balance_on_invoice)).to.equal(350);
 
-         const retry = await approve(pendingId, paymentForm(cust, parent.customer_invoice_id, -150));
+         const retry = await approve(pendingId, paymentForm(cust, parent.customer_invoice_id, 150));
          expect(retry.status).to.equal(409);
          expect(retry.body.message).to.equal('This payment has already been processed.');
          expect(await postedFrom(pendingId)).to.have.lengthOf(1);
@@ -1225,7 +1225,7 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
          const parent = await makeParent(cust, { date: daysAgo(3), total: 200 });
          const pendingId = await makePending(cust, 75);
 
-         const created = await http.post(`/payments/createPayment/${A}/${U}`, { payment: paymentForm(cust, parent.customer_invoice_id, -75) });
+         const created = await http.post(`/payments/createPayment/${A}/${U}`, { payment: paymentForm(cust, parent.customer_invoice_id, 75) });
          expect(created.body.status, created.body.message).to.equal(200);
 
          const marked = await http.put(`/pending-payments/approve/${pendingId}/${A}/${U}`, {});

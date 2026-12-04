@@ -10,13 +10,25 @@ Job type descriptions are limited to 2,000 characters on create and update. The 
 
 ## Billing, collections, and recurring work
 
-- Payment and write-off forms take positive amounts, including pending-payment approval. Their ledger rows store negative credits. This changes the older payment and write-off tests that accepted negative form input. The retainer form explicitly accepts either sign as funds held. The matrix now tests signed retainer creates and edits in isolation and checks both stored balances against the negative magnitude. See [Retainers and prepayments](../ledger/retainers-and-prepayments.md).
+- Payment, write-off, retainer and quote requests require a positive amount with at most two decimal places. Pending-payment approval uses the payment rule. Payments, write-offs and retainer deposits store negative credits. The matrix checks both stored retainer balances.
 - Write-off create and edit accept `writeoffReason` or `writeOffReason`, with a 50-character limit. Deletion takes only `writeoffID` or `writeOffID` and obtains all amounts, dates, and ownership from the stored row. The matrix exercises the accepted reason on saves and the record ID on deletion. See [Write-offs and adjustments](../ledger/write-offs-and-adjustments.md).
 - Recurring preparation supports an omitted business filter. A supplied reason enters the audit context and follows the 2,000-character limit. Skipping a prepared charge uses its latest version, which the preceding edit increments. See [Recurring billing](../work/recurring-billing.md).
 - A cutover with subsequent financial activity correctly refuses amendment. The matrix uses the reviewed manifest guards to expect HTTP 409 for that fixture. Reassigning work requires a different business and a shared or compatible job. The matrix gives the transfer its own unissued work entry on a shared job. Credit transfers identify their two businesses with `sourceEntityId` and `destinationEntityId`. See [Billing entities](../platform/billing-entities.md).
 - A duplicate scan requires an audit reason. Its successful request now supplies one, and the matrix checks a missing reason separately. See [Duplicate review](../ledger/duplicates.md).
 - Receipt exception flags and resolutions take effect on the server’s billing day. Credit memo reversal takes the full amount from the original memo. The matrix probes editable dates and amounts only on actions that accept them. See [Receipts and obligations](../ledger/receipts-and-obligations.md) and [Invoice corrections](../ledger/invoice-corrections.md).
 - Invoice exception reversal and resolution reuse the reason saved when the exception was flagged. The reversal request needs only the path IDs. Resolution additionally supplies the action. The reason length check belongs on the flag request.
+
+### Breaking change for retainer and quote clients
+
+Retainer create and update previously accepted negative `unitCost`, and quote create and update accepted a zero `amount_quoted`. Those requests now return HTTP 400. For a retainer with a stored starting balance of −12.50, populate the edit form with 12.50 and submit `"12.50"` when setting the amount. Omit `unitCost` for metadata-only edits. Quote edits, including edits to an existing zero-dollar quote, require a positive amount. [Retainer API](../ledger/retainers-and-prepayments.md#body-fields) · [Quote API](../work/quotes.md#3-api-reference)
+
+Validation deliberately rejects sub-cent inputs, including the result of JavaScript’s `0.1 + 0.2`, and strings such as `"1e2"`. Clients should submit decimal text from the currency field or format a calculated cent amount before serialization, for example `"0.30"`.
+
+The archived frontend tests cover signed retainer credits. The UI review found an active retainer add form, a disabled retainer edit route and a read-only quote register. The frontend source is outside this backend worktree, so current request payloads still need verification for this release. For the release check, inspect the outgoing request for a 12.50 deposit, an edit of a stored −12.50 retainer and any enabled quote add/edit form. The submitted `unitCost` or `amount_quoted` must be positive and have at most two decimal places. Check that zero, negative and sub-cent entries show a validation error. Update incompatible forms in the same release. [Archived frontend test results](../scenarios/evidence/pass4/frontend-jest-results.json) · [Retainer forms](../ledger/retainers-and-prepayments.md#1-purpose-and-ui) · [Quote register](../work/quotes.md#h8-readable-register)
+
+## Global database error responses
+
+When the global error handler recognizes an unexpected database failure, it returns HTTP 500 with `{"status":500,"message":"An unexpected error occurred."}`. Previously it returned `{"message":"Server error"}`. Clients that matched the old text should use the HTTP status to detect failure. SQL statements and driver details stay out of the response.
 
 ## Customers, analytics, accounts, audit records and authentication
 

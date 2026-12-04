@@ -175,15 +175,15 @@ describe('API matrix runner (offline)', function () {
       assert.deepEqual(spec('POST', prefix + 'resolve/:accountID/:userID').body, { action: 'roll_forward' });
    });
 
-   it('checks signed retainer input against the negative stored balance', () => {
+   it('rejects negative retainer input and checks the stored credit for a positive deposit', () => {
       const r = route('PUT', '/retainers/updateRetainer/:accountID/:userID');
       const spec = requestFor(r, { ...fixtures, retainerID: 7 });
-      const signed = variants(r, spec).get('signed retainer deposit');
-      assert.equal(signed.body.retainer.unitCost, -50);
-      assert.ok(!variants(r, spec).has('negative money in retainer.unitCost'));
+      const negative = variants(r, spec).get('negative money in retainer.unitCost');
+      assert.equal(negative.body.retainer.unitCost, -0.01);
+      assert.equal(spec.body.retainer.unitCost, 50);
       const result = n => ({ changed: { retainers: [{ starting_amount: n, current_amount: n }] } });
-      assert.equal(moneyCheck(r, signed, result(-50)), undefined);
-      assert.ok(moneyCheck(r, signed, result(50)));
+      assert.equal(moneyCheck(r, spec, result(-50)), undefined);
+      assert.ok(moneyCheck(r, spec, result(50)));
    });
 
    it('uses the amendment guard, edited occurrence version, and a distinct work destination', () => {

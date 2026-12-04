@@ -292,8 +292,8 @@ describe('integration: finalize snapshot + fingerprint + locked delete guards (r
 
          // 4. The delete resumes under the lock, re-reads the row and refuses.
          const res = await pendingDelete;
-         expect(res.status).to.equal(200);
-         expect(res.body.status).to.equal(500);
+         expect(res.status).to.equal(409);
+         expect(res.body.status).to.equal(409);
          expect(res.body.message).to.match(/statement history|rolled it forward|cannot be deleted/i);
          const stillThere = await db('customer_invoices').where({ customer_invoice_id: parent.customer_invoice_id }).first();
          expect(stillThere, 'the absorbed statement survives').to.exist;

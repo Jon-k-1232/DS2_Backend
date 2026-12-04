@@ -36,8 +36,8 @@ function fixture() {
 // Run the real route stack after authentication and JSON parsing, without a socket.
 function invoke(router, name, { body = {}, params = {}, query = {}, db = fixture() } = {}) {
    const route = routers[router].stack.find(l => l.route?.path.split('/')[1] === name).route;
-   const handlers = route.stack.map(l => l.handle).filter(fn => !fn.allowedRoles && fn.name !== 'jsonParser');
-   const req = { app: { get: () => db }, user: { account_id: 1, user_id: 1, access_level: 'admin' },
+   const handlers = route.stack.map(l => l.handle).filter(fn => !fn.allowedRoles);
+   const req = { headers: {}, _body: true, app: { get: () => db }, user: { account_id: 1, user_id: 1, access_level: 'admin' },
       params: { accountID: '1', userID: '1', ...params }, query, body, get: () => undefined };
    return new Promise((resolve, reject) => {
       const res = { statusCode: 200, status(n) { this.statusCode = n; return this; },
@@ -57,6 +57,7 @@ async function refused(router, name, args, status) {
    assert.equal(result.status, status, JSON.stringify(result.data));
    assert.ok(result.data.message);
    if (result.data.status !== undefined) assert.equal(result.data.status, status);
+   return result.data;
 }
 
 describe('billing API matrix response contracts', () => {
@@ -71,16 +72,20 @@ describe('billing API matrix response contracts', () => {
             body: { [field]: { customerID: 1, unitCost: 10, ...extra, ...overrides } }
          }, status);
          it(verb + resource + ' hides absent and foreign clients', async () => {
-            for (const customerID of [2, 99]) await call({ customerID }, 404);
+            const foreign = await call({ customerID: 2 }, 404);
+            const absent = await call({ customerID: 99 }, 404);
+            assert.deepEqual(foreign, absent);
             if (verb === 'update') await call({ customerID: 3 }, 409);
          });
-         if (field !== 'retainer') it(verb + resource + ' requires positive entered money', () => call({ unitCost: -10 }, 400));
+         it(verb + resource + ' requires positive entered money in cents', async () => {
+            for (const unitCost of [-10, 0, '10.005']) await call({ unitCost }, 400);
+         });
          if (field === 'writeOff') it(verb + resource + ' checks the actual write-off reason', () => call({ writeoffReason: 'a'.repeat(51) }, 400));
          if (verb === 'update') it(verb + resource + ' requires an integer record ID', () => call({ [Object.keys(extra)[0]]: 2.5 }, 400));
       }
    }
-   it('accepts either sign for retainer deposits and edits', () => {
-      for (const update of [false, true]) for (const unitCost of [10, -10]) {
+   it('accepts positive integer and decimal retainer deposits and edits', () => {
+      for (const update of [false, true]) for (const unitCost of [10, '12.50']) {
          validateLedgerInput({ customerID: 1, retainerID: 1, typeOfHold: 'Retainer', unitCost }, 'retainer', { update });
       }
    });
@@ -120,17 +125,17 @@ describe('billing API matrix response contracts', () => {
          for (const customer_id of ['bad', 1.5, 2, 99]) await refused('quotes', name, {
             body: { quote: { ...quote, customer_id } }
          }, [2, 99].includes(customer_id) ? 404 : 400);
-         for (const amount_quoted of ['bad', -5, null, true, [10]]) {
+         for (const amount_quoted of ['bad', -5, 0, '1.005', 0.1 + 0.2, '1e2', null, true, [10]]) {
             await refused('quotes', name, { body: { quote: { ...quote, amount_quoted } } }, 400);
          }
       });
    }
-   it('accepts a zero quote and a positive decimal form amount', async () => {
+   it('accepts a one-cent quote and a positive decimal form amount', async () => {
       const db = fixture();
-      const quote = { customer_id: 1, customer_job_id: 1, amount_quoted: 0 };
+      const quote = { customer_id: 1, customer_job_id: 1, amount_quoted: 0.01 };
       assert.equal((await invoke('quotes', 'createQuote', { db, body: { quote } })).status, 200);
       const [created] = db._store.customer_quotes;
-      assert.equal(created.amount_quoted, 0);
+      assert.equal(created.amount_quoted, 0.01);
       created.customer_quote_id = 1;
       const result = await invoke('quotes', 'updateQuote', {
          db, body: { quote: { ...quote, customer_quote_id: 1, amount_quoted: '12.50' } }
@@ -152,8 +157,16 @@ describe('billing API matrix response contracts', () => {
          await assert.rejects(recheck(fixture(), 1, 1, { entityId, dryRun, reason: 'Check lines' }), { statusCode: 404 });
       }
    });
+   it('rejects malformed reviewed transaction IDs before lookup', async () => {
+      for (const transactionID of ['bad', '1.5', '2147483648']) {
+         await refused('review', 'transaction', { params: { transactionID }, body: { updates: { note: 'review' } } }, 400);
+      }
+   });
    it('requires an updates object before editing a reviewed transaction', async () => {
-      for (const updates of [undefined, [], {}, 'text']) await refused('review', 'transaction', { body: { updates } }, 400);
+      for (const updates of [undefined, [], {}, 'text']) {
+         const body = await refused('review', 'transaction', { params: { transactionID: '1' }, body: { updates } }, 400);
+         assert.equal(body.message, 'updates must be a non-empty object.');
+      }
    });
    it('returns 404 when the invoice to delete is absent', () => refused('invoices', 'deleteInvoice', { params: { invoiceID: '99' } }, 404));
    for (const [router, name] of [['pending','list'], ['aging','aging'], ['payments','getPayments'],

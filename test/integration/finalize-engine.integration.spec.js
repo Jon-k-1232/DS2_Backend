@@ -744,7 +744,7 @@ describe('integration: finalize engine (HTTP)', function () {
          const body = expectOk(
             await post(`/retainers/createRetainer/${A}/${U}`, {
                // Retainer balances are stored NEGATIVE (credit) — same convention as payments.
-               retainer: { accountID: A, customerID: target.customerId, loggedByUserID: U, displayName: `Prepaid season ${target.name}`, typeOfHold: 'Retainer', unitCost: -amount, formOfPayment: 'Check', paymentReferenceNumber: ref, note: 'retainer' }
+               retainer: { accountID: A, customerID: target.customerId, loggedByUserID: U, displayName: `Prepaid season ${target.name}`, typeOfHold: 'Retainer', unitCost: amount, formOfPayment: 'Check', paymentReferenceNumber: ref, note: 'retainer' }
             }),
             `createRetainer (${target.name})`
          );

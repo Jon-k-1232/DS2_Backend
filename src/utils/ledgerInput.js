@@ -1,7 +1,7 @@
 'use strict';
 const dayjs = require('dayjs');
 const { positiveInteger } = require('./requestValidation');
-const { round2, ruleError } = require('../endpoints/payments/ledger-helpers');
+const { ruleError } = require('../endpoints/payments/ledger-helpers');
 const { billingDateToday } = require('../endpoints/invoice/billingDate');
 
 // Validate the submitted values before the legacy mappers coerce them. In
@@ -63,15 +63,19 @@ function validateRetainerEventDate(value) {
    if (value.slice(0, 10) > billingDateToday()) invalid("A retainer refund or adjustment can't be dated after today.");
 }
 
+function validatePositiveMoney(value, label) {
+   if (!scalarNumber(value)) invalid(`${label} amount must be a finite number.`);
+   const amount = Number(value);
+   if (amount <= 0) invalid(`${label} amount must be greater than $0.00.`);
+   if (amount > 99999999.99) invalid(`${label} amount exceeds the supported maximum of $99999999.99.`);
+   if (!/^\d+(?:\.\d{1,2})?$/.test(String(value).trim())) invalid(`${label} amount must be entered with at most two decimal places.`);
+}
+
 function validateLedgerInput(data, kind, { update = false } = {}) {
    if (!data || typeof data !== 'object' || Array.isArray(data)) invalid(`${kind} must be an object.`);
    const label = { payment: 'Payment', writeoff: 'Write-off', retainer: 'Retainer' }[kind];
    if (!(kind === 'retainer' && update && data.unitCost === undefined)) {
-      if (!scalarNumber(data.unitCost)) invalid(`${label} amount must be a finite number.`);
-      const entered = Number(data.unitCost);
-      const amount = round2(kind === 'retainer' ? Math.abs(entered) : entered);
-      if (!(amount > 0)) invalid(`${label} amount must be greater than $0.00.`);
-      if (amount > 99999999.99) invalid(`${label} amount exceeds the supported maximum of $99999999.99.`);
+      validatePositiveMoney(data.unitCost, label);
    }
 
    if (update) {
@@ -112,4 +116,4 @@ function validateLedgerInput(data, kind, { update = false } = {}) {
    return data;
 }
 
-module.exports = { validateLedgerInput, validLedgerDate, validateWriteOffDate, validateRetainerEventDate, assertPaymentDateNotFuture, assertPaymentReference, PAYMENT_REFERENCE_MAX };
+module.exports = { validateLedgerInput, validatePositiveMoney, validLedgerDate, validateWriteOffDate, validateRetainerEventDate, assertPaymentDateNotFuture, assertPaymentReference, PAYMENT_REFERENCE_MAX };

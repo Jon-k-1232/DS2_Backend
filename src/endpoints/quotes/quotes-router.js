@@ -13,16 +13,12 @@ const { createGrid } = require('../../utils/gridFunctions');
 
 const { id } = require('../../utils/ledgerAction');
 const { requireObjectBody } = require('../../utils/requestValidation');
-const { ruleError } = require('../payments/ledger-helpers');
+const { validatePositiveMoney } = require('../../utils/ledgerInput');
 
 function validateQuote(quote) {
    id(quote.customer_id);
    id(quote.customer_job_id);
-   const amount = quote.amount_quoted;
-   if (!['number', 'string'].includes(typeof amount) || !String(amount).trim() ||
-       !Number.isFinite(Number(amount)) || Number(amount) < 0 || Number(amount) > 99999999.99) {
-      throw ruleError('Enter a quote amount between $0.00 and $99999999.99.', 400);
-   }
+   validatePositiveMoney(quote.amount_quoted, 'Quote');
 }
 
 // Create a new quote

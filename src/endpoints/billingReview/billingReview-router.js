@@ -372,6 +372,9 @@ billingReviewRouter.route('/transaction/:transactionID/:accountID/:userID').put(
       const db = req.app.get('db');
       const accountId = Number(req.params.accountID);
       const userId = Number(req.user.user_id); // authenticated actor, never the URL :userID
+      if (!positiveInteger(req.params.transactionID)) {
+         return res.status(400).json({ status: 400, message: 'Enter a valid transaction ID.' });
+      }
       const transactionId = Number(req.params.transactionID);
       const { updates = {}, confirmCustomerChange = false } = req.body || {};
       try {

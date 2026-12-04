@@ -173,10 +173,6 @@ function* invalidCases(route, spec, f) {
       const { entityId, ...body } = spec.body;
       yield ['prepare across businesses', { ...spec, body }, '2xx'];
    }
-   if (spec.body?.retainer && /\/(create|update)Retainer\//.test(route.path)) {
-      const retainer = { ...spec.body.retainer, unitCost: -Math.abs(spec.body.retainer.unitCost) };
-      yield ['signed retainer deposit', { ...spec, body: { ...spec.body, retainer } }, '2xx'];
-   }
    if (spec.binary) yield ['missing upload bytes', { ...spec, binary: undefined, raw: '', headers: spec.headers }, '4xx'];
    const changes = [];
    function fields(obj, keys = []) {
@@ -195,7 +191,7 @@ function* invalidCases(route, spec, f) {
             if (['sourceEntityId', 'destinationEntityId', 'writeoffID'].includes(k)) changes.push([at, 'nonexistent ID', missingId]);
             if (['entityId', 'sourceEntityId', 'destinationEntityId'].includes(k) && f.foreignEntityID) changes.push([at, 'other-account ID', f.foreignEntityID]);
          } else if (/^(amount|unitCost|totalTransaction|bookRate|agreedRate|billingRate|costRate|recurringAmount|amount_quoted)$/i.test(k)) {
-            if (!(keys[0] === 'retainer' && k === 'unitCost')) changes.push([at, 'negative money', -0.01]);
+            changes.push([at, 'negative money', -0.01]);
             changes.push([at, 'wrong type', 'not-a-number']);
          } else if (/^(?:date|selectedDate|transactionDate|startDate|workThroughDate)$/.test(k)) {
             changes.push([at, 'bad calendar date', '2026-02-31']);

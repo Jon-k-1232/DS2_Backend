@@ -46,7 +46,7 @@ describe('database error responses', () => {
    });
    for (const code of ['42P01', 'XX000', undefined]) {
       it(`hides unexpected failures (${code || 'uncoded'})`, () => {
-         assert.deepEqual(respond(code), { message: 'Server error' });
+         assert.deepEqual(respond(code), { status: 500, message: 'An unexpected error occurred.' });
       });
    }
    it('returns the global 500 envelope for uncoded application failures', () => {

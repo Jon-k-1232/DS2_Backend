@@ -35,8 +35,17 @@ describe('Path matrix: account, authentication and defensive save controls',func
   expect(await s.db('account_automation_recipients').where({account_id:1,user_id:3})).length(0);
   await s.db('users').where({user_id:3}).update({is_user_active:true});
  });
- for(const [field,value,msg] of [['hd','wrong.test',/Access restricted/],['email_verified',false,/Email not verified/]])it(`POST /auth/google | verified identity with invalid ${field} refuses 401 without writes`,async()=>{
-  await s.stub(OAuth2Client.prototype,'verifyIdToken',async()=>({getPayload:()=>({email:'sa@clean.test',hd:cfg.GOOGLE_WORKSPACE_DOMAIN,email_verified:true,[field]:value})}),()=>s.refused(()=>s.post('/auth/google',{credential:'local-stub'}),401,401,msg));
+ for(const [field,value,reason] of [['hd','wrong.test',/Access restricted/],['email_verified',false,/Email not verified/]])it(`POST /auth/google | verified identity with invalid ${field} refuses 401 without writes`,async()=>{
+  const originalDomain=cfg.GOOGLE_WORKSPACE_DOMAIN;
+  cfg.GOOGLE_WORKSPACE_DOMAIN='clean.test';
+  const payload={email:'sa@clean.test',hd:'clean.test',email_verified:true,[field]:value};
+  try {
+   await s.stub(OAuth2Client.prototype,'verifyIdToken',async()=>({getPayload:()=>payload}),async()=>{
+    await require('node:assert/strict').rejects(auth.verifyGoogleIdToken('local-stub'),reason);
+    const res=await s.refused(()=>s.post('/auth/google',{credential:'local-stub'}),401,401,/^Invalid Google credential$/);
+    expect(res.body.error).eq(res.body.message);
+   });
+  } finally { cfg.GOOGLE_WORKSPACE_DOMAIN=originalDomain; }
  });
  it('POST /auth/google | unprovisioned identity refuses 403 without a login row',async()=>{
   await s.stub(auth,'verifyGoogleIdToken',async()=>({email:'unprovisioned@matrix.test'}),()=>s.refused(()=>s.post('/auth/google',{credential:'local-stub'}),403,403,/not provisioned/));

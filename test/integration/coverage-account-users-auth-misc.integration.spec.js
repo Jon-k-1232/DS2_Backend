@@ -744,7 +744,7 @@ describe('integration: coverage — account / user / auth / notifications / heal
          const addressesBefore = await db('account_information').orderBy('account_info_id');
          const res = await withToken(superToken).post('/account/createAccount').send({ account: {} });
          expect(res.status).to.equal(400);
-         expect(res.body.message).to.equal('Invalid account_name; use text up to 100 characters.');
+         expect(res.body.message).to.equal('account must be a non-empty object.');
          expect(await db('accounts').orderBy('account_id')).to.deep.equal(accountsBefore);
          expect(await db('account_information').orderBy('account_info_id')).to.deep.equal(addressesBefore);
       });

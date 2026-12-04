@@ -11,8 +11,9 @@ describe('scenario lifecycle C: billed corrections (hand oracle 06-cascade.md)',
       await s.pay(c, 40, { selectedInvoiceID: inv.customer_invoice_id }); await s.check(c, { n: 60, b: 60 });
    });
    it('C02 refuses sent quantity, total, date, billability and no-op edits', async () => {
-      for (const updates of [{quantity:1.2},{total_transaction:110},{total_transaction:20},{transaction_date:ago(1)},{transaction_date:today()},{is_transaction_billable:false},{}])
+      for (const updates of [{quantity:1.2},{total_transaction:110},{total_transaction:20},{transaction_date:ago(1)},{transaction_date:today()},{is_transaction_billable:false}])
          await s.reject(()=>edit(t,updates),/locked: part of sent invoice/,c,{n:60,b:60},409);
+      await s.reject(()=>edit(t,{}),/updates must be a non-empty object/,c,{n:60,b:60},400);
       await s.family(j,100);
    });
    it('C03 freezes metadata and job links and retains original PDF bytes',async()=>{
@@ -31,7 +32,8 @@ describe('scenario lifecycle C: billed corrections (hand oracle 06-cascade.md)',
       const paid=await s.customer('Scenario Paid Correction'); const job=await s.job(paid); const row=await s.work(paid,job,50);
       const statement=await s.statement(paid,await s.finalize([paid]),3,[0,50,0,0,0,50]);
       await s.pay(paid,50,{selectedInvoiceID:statement.customer_invoice_id});
-      for(const updates of [{total_transaction:60},{note:'Paid annotation'},{}]) await s.reject(()=>edit(row,updates),/locked/,paid,{n:0,b:0},409);
+      for(const updates of [{total_transaction:60},{note:'Paid annotation'}]) await s.reject(()=>edit(row,updates),/locked/,paid,{n:0,b:0},409);
+      await s.reject(()=>edit(row,{}),/updates must be a non-empty object/,paid,{n:0,b:0},400);
    });
    it('C06 cannot move sent work to another customer even with confirmation',async()=>{
       const source=await s.customer('Scenario Move Source');const dest=await s.customer('Scenario Move Target');

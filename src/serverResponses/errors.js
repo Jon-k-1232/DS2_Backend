@@ -165,15 +165,15 @@ function errorHandler(err, req, res, next) {
    if (res.headersSent) return next(err);
    console.error(err);
    const failure = databaseFailure(err, req);
-   if (failure && failure !== serverFailure) return res.status(failure.status).send(failure);
-   if (!failure && /^P04(00|03|04|09)$/.test(err.code)) {
+   if (failure) return res.status(failure.status).send(failure);
+   if (/^P04(00|03|04|09)$/.test(err.code)) {
       const status = Number(err.code.slice(2));
       const lock = invoiceLockMessage(err);
       return res.status(status).send({ status, code: lock ? 'SENT_INVOICE_LOCKED' : err.code,
          message: lock || triggerMessage(err) });
    }
    const status = err.statusCode || err.status;
-   if (!failure && Number.isInteger(status) && status >= 400 && status < 500) {
+   if (Number.isInteger(status) && status >= 400 && status < 500) {
       // Body parser exceptions may include a fragment of the submitted body.
       const message = err.type === 'entity.parse.failed' ? 'Invalid JSON in request body.' : err.message;
       return res.status(status).send({ status, message: message || 'Invalid request.' });

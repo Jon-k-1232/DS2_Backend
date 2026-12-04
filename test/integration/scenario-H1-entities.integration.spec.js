@@ -72,7 +72,7 @@ describe('H1 — isolated businesses, cutover, mistakes and transfers',function(
  });
  it('requires reasoned admin transfers and returns the same response for a retry',async()=>{
   const retainer=await s.retainer(client,80,{entityId:a});const body={customerId:client.id,sourceEntityId:a,destinationEntityId:b,retainerId:retainer.retainer_id,expectedSnapshotId:retainer.retainer_id,amount:'30.00',reason:'Owner requested advisory credit'};const key=randomUUID();
-  await s.refused(()=>req('post','/transactions/createTransaction/1/1',{entityId:b,transaction:s.transaction(client,jobB,10,{selectedRetainerID:retainer.retainer_id})}),200,500,/retainer|matching/i);
+  await s.refused(()=>req('post','/transactions/createTransaction/1/1',{entityId:b,transaction:s.transaction(client,jobB,10,{selectedRetainerID:retainer.retainer_id})}),404,404,'Retainer was not found.');
   await s.refused(()=>req('post','/billing-entities/transfers',body,'staff',key),403,403,/unauthorized/i);
   // Plain staff cannot list every client's credit transfers either (Trello: employee can read all transfers).
   await s.refused(()=>req('get','/billing-entities/transfers',undefined,'staff'),403,403,/unauthorized/i);

@@ -4,7 +4,7 @@
 
 ## Owner decision update — 2026-09-25
 
-Pass 4 UI correction: receipt submission is disabled while pending, including rapid double-clicks. Request failures show the server message, preserve entered values and permit an explicit retry. Zero/invalid amounts are refused before submission; signed receipt inputs keep their documented negative-credit normalization. The shared grid toolbar also preserves an open form and its success message across refreshes.
+Pass 4 UI correction: receipt submission is disabled while pending, including rapid double-clicks. Request failures show the server message, preserve entered values and permit an explicit retry. The API accepts positive receipt amounts with at most two decimal places and records them as negative credits. The shared grid toolbar also preserves an open form and its success message across refreshes.
 
 The refund/adjustment preview now explains invalid amounts and never displays `$NaN`. Only a valid positive amount with at most two decimals produces an available-credit preview; the API independently checks the latest funds when saving, so a stale refund cannot overdraw credit.
 
@@ -37,14 +37,14 @@ All seven endpoints require active-user authentication and role `manager`, `admi
 
 ## 3. API reference
 
-Ledger-state business errors below use **HTTP200 with a JSON error status**; the input validation contract below uses **HTTP400**, except authentication/account/role/parser/rate-limit middleware. Every endpoint can receive the common HTTP 401/403/400/413/429/500 errors described in [conventions](ledger-conventions.md#3-api-conventions). H9 adds the paged account register described below; initial data and save refreshes are bounded. (`src/endpoints/retainer/retainer-router.js:13`, `src/endpoints/retainer/retainer-router.js:123`, `src/endpoints/initialData/initialData-router.js:110`.)
+Invalid amounts and malformed record IDs return HTTP 400. An absent record and a record in another account return the same HTTP 404 response. Every endpoint can receive the common HTTP 401/403/400/413/429/500 errors described in [conventions](ledger-conventions.md#3-api-conventions). H9 adds the paged account register described below; initial data and save refreshes are bounded. (`src/endpoints/retainer/retainer-router.js:13`, `src/endpoints/retainer/retainer-router.js:123`, `src/endpoints/initialData/initialData-router.js:110`.)
 
 ### Body fields
 
 | Field inside `retainer` | Type, validation and limits |
 | --- | --- |
 | `customerID` | Create required numeric/coercible positive integer belonging to this account. Update optional; a different valid positive customer is refused. (`src/endpoints/retainer/retainerObjects.js:11`, `src/endpoints/payments/ledger-helpers.js:62`, `src/endpoints/retainer/retainer-logic.js:91`.) |
-| `unitCost` | Create required. Update omission alone preserves the amount for metadata edits; explicit nonnumeric values refuse. Normalize as `-round2(abs(Number(value)))`, require nonzero magnitude and maximum99999999.99. Zero/subcent-to-zero refuse. Both signs represent funds held. |
+| `unitCost` | Required on create. On update, omit it to preserve the starting amount. When supplied, send a positive number or decimal string from 0.01 through 99999999.99 with at most two decimal places. For example, `"12.50"` creates a credit with starting and current balances of −12.50. |
 | `typeOfHold` | Create required nonblank text, maximum50 characters. Update omission preserves it; explicit blank/null refuses. A valid change applies to every chain row. API retains the existing free-text type contract. |
 | `displayName` | Optional nullable string, varchar(100). Update omission preserves it; supplied value applies to all chain rows. (`src/endpoints/retainer/retainerObjects.js:13`, `src/endpoints/retainer/retainer-logic.js:132`, `migrations/schema-snapshot-2026-09-22.sql:727`.) |
 | `formOfPayment`, `paymentReferenceNumber` | Optional nullable strings, varchar(50) each; no method enum; request limit50 characters. Update omission preserves; explicit nullable input clears; applies to all chain rows. (`src/endpoints/retainer/retainerObjects.js:17`, `src/endpoints/retainer/retainer-logic.js:132`, `migrations/schema-snapshot-2026-09-22.sql:731`.) |
@@ -61,7 +61,7 @@ Nullable-string parsing and XSS sanitization follow conventions. SQL column limi
 | Method/path | `POST /retainers/createRetainer/:accountID/:userID` |
 | Body | `{retainer:{customerID,unitCost,typeOfHold,...optionalFields}}`. |
 | Success | HTTP 200, `{status:200,message,accountRetainersList:{activeRetainerData:{activeRetainers,grid,treeGrid}}}`; H9: first20 rows with changed record/deleted identity; no grid/tree copies. |
-| Errors | Common middleware errors; otherwise HTTP 200/JSON 500: invalid/missing customer, customer outside account, nonnegative/invalid rounded amount, missing type, DB constraint/query failure, or precommit database failure. |
+| Errors | HTTP 400 for an invalid amount, missing or malformed customer ID, or missing hold type. HTTP 404 for an absent or other-account customer. |
 | Source | `src/endpoints/retainer/retainer-router.js:13`, `src/endpoints/retainer/retainer-logic.js:55`, `src/endpoints/retainer/retainer-router.js:150`. |
 
 ### Update
@@ -71,7 +71,7 @@ Nullable-string parsing and XSS sanitization follow conventions. SQL column limi
 | Method/path | `PUT /retainers/updateRetainer/:accountID/:userID` |
 | Body | `{retainer:{retainerID,...optionalFields}}`. Can address a root or child; starting balance/descriptors affect the chain. |
 | Success | Same bounded response as create. |
-| Errors | Common middleware errors; otherwise HTTP 200/JSON 500: missing/malformed/foreign retainer, attempted customer reassignment, finite zero amount, nonzero balance change on cancelled prepayment, new starting credit below amount already drawn, or precommit DB failure. There is no billed-statement refusal in this core. |
+| Errors | HTTP 400 for an invalid amount or malformed ID. HTTP 404 for an absent or other-account retainer or customer. HTTP 409 for customer reassignment or locked history. HTTP 422 for changing a cancelled prepayment balance or reducing the starting credit below funds already drawn. |
 | Source | `src/endpoints/retainer/retainer-router.js:40`, `src/endpoints/retainer/retainer-logic.js:85`. |
 
 ### Delete
@@ -81,7 +81,7 @@ Nullable-string parsing and XSS sanitization follow conventions. SQL column limi
 | Method/path | `DELETE /retainers/deleteRetainer/:retainerID/:accountID/:userID` |
 | Parameters/body | Required positive integer/coercible retainer URL ID. No business body fields. |
 | Success | Same bounded response as create. |
-| Errors | Common middleware errors; otherwise HTTP 200/JSON 500: missing/malformed/foreign ID, selected child, cancelled root, any draw child, any transaction/payment reference to chain rows, a payment's prepayment-root marker, or precommit DB failure. |
+| Errors | HTTP 400 for a malformed ID and 404 for an absent or other-account retainer. Locked history returns 409. Draws, cancellations and linked payments or transactions can prevent deletion with 422. |
 | Source | `src/endpoints/retainer/retainer-router.js:66`, `src/endpoints/retainer/retainer-logic.js:156`. |
 
 ### Single record
@@ -91,7 +91,7 @@ Nullable-string parsing and XSS sanitization follow conventions. SQL column limi
 | Method/path | `GET /retainers/getSingleRetainer/:retainerID/:accountID/:userID` |
 | Parameters | Positive integer/coercible retainer ID. No pagination/filter/sort query. |
 | Success | HTTP 200, `{status:200,message,activeRetainerData:{activeRetainer:[rawRow],grid,treeGrid}}`. Singular key `activeRetainer`, but its value is an array. |
-| Errors | Common middleware errors; HTTP 200/JSON 404 for invalid, missing, or other-account ID; HTTP 200/JSON 500 with generic failure message for unexpected errors. |
+| Errors | HTTP 400 for a malformed ID, 404 for an absent or other-account retainer, and 500 for an unexpected failure. |
 | Source | `src/endpoints/retainer/retainer-router.js:86`. |
 
 ### Active customer picker
@@ -99,14 +99,14 @@ Nullable-string parsing and XSS sanitization follow conventions. SQL column limi
 | Property | Contract |
 | --- | --- |
 | Method/path | `GET /retainers/getActiveRetainers/:customerID/:accountID/:userID` |
-| Parameters | Customer ID in URL; route does not prevalidate it as a positive integer. No supported pagination/search/sort fields. |
-| Success | HTTP 200, `{status:200,message,activeRetainerData:{activeRetainers:[latestAvailableRow...],grid,treeGrid}}`. Query includes `rn` from window ranking. Unknown/other-account customer yields an empty array. |
-| Errors | Common middleware errors; HTTP 200/JSON 500 on database/other failures, including malformed customer values rejected by PostgreSQL. |
+| Parameters | Positive integer customer ID in the URL. No supported pagination/search/sort fields. |
+| Success | HTTP 200, `{status:200,message,activeRetainerData:{activeRetainers:[latestAvailableRow...],grid,treeGrid}}`. Query includes `rn` from window ranking. A known customer with no active retainers yields an empty array. |
+| Errors | HTTP 400 for a malformed ID, 404 for an absent or other-account customer, and 500 for an unexpected failure. |
 | Source | `src/endpoints/retainer/retainer-router.js:123`, `src/endpoints/retainer/retainer-service.js:71`. |
 
 ### Pass 2 input and committed-response contract
 
-Create/update requests validate their raw object before coercion and check sanitized text again before mapping (`src/utils/ledgerInput.js`). Money must be a finite number or numeric string, nonzero after cent rounding, with magnitude at most99999999.99. Booleans/arrays/objects are refused. Customer IDs must be positive integer scalars; malformed nonempty optional selections refuse instead of becoming null. Dates must be real YYYY-MM-DD calendar dates or supported ISO timestamps. Required text cannot be blank; bounded text is limited to the schema character count, and notes must be text without null characters. These input errors return real HTTP400 and make no writes. Omitted optional update fields retain their documented meaning.
+Create/update requests validate their raw object before coercion and check sanitized text again before mapping (`src/utils/ledgerInput.js`). The amount must meet the `unitCost` limits above before any write. Booleans/arrays/objects are refused. Customer IDs must be positive integer scalars; malformed nonempty optional selections refuse instead of becoming null. Dates must be real YYYY-MM-DD calendar dates or supported ISO timestamps. Required text cannot be blank; bounded text is limited to the schema character count, and notes must be text without null characters. These input errors return real HTTP400 and make no writes. Omitted optional update fields retain their documented meaning.
 
 After a successful commit, a failed list refresh returns HTTP200 with `status:200`, `committed:true`, and a warning to reload without resubmitting. The write remains committed. Ordinary successful responses keep their existing tables. Tests: `scenario-what-if-01-values`, `02-retries` and `06-boundaries`.
 
@@ -133,7 +133,7 @@ The important links/status are `[retainer_draw:N]` on payments; `[prepayment_ret
 
 ## 6. Calculations
 
-1. A directly entered root sets both amounts to `-round2(abs(unitCost))` and active true. A hold/split root instead receives the already rounded negative receipt/excess from the payment core. `round2` uses JavaScript `Math.round` plus epsilon; the positive magnitude is rounded before applying the negative credit sign. Thus1.005 becomes-1.01 on both create and edit (Pass2 fix). (`src/endpoints/retainer/retainer-logic.js:64`, `src/endpoints/payments/payment-logic.js:396`, `src/endpoints/payments/ledger-helpers.js:11`.)
+1. A directly entered root stores the negative of the validated deposit in both balances and starts active. A submitted `1.005` returns HTTP 400 on create and edit. A hold/split root receives the already rounded negative receipt or excess from the payment core.
 2. Available funds are `round2(max(0,-latest.current_amount))`. Require active and available greater than zero, then require draw magnitude no greater than available. (`src/endpoints/retainer/retainer-logic.js:37`.)
 3. Draw balance is `round2(latest.current_amount + drawMagnitude)`. -$300 plus a $120 draw is -$180, available $180. Zero is inactive. The root's original balance remains historical. (`src/endpoints/payments/payment-logic.js:520`.)
 4. Direct starting-amount edit: `delta = round2(newStarting - selectedRow.starting_amount)`. Require `round2(latestCurrent + delta) <= 0`. Shift every row's current by delta and set every starting amount to the new starting amount; recalculate active from `<0`. Root -$300 and child -$180 changed to a $400 starting credit become -$400 and -$280. The $120 draw is preserved. Reducing starting credit below $120 would exceed zero and is refused. (`src/endpoints/retainer/retainer-logic.js:100`.)

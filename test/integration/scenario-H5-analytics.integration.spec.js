@@ -99,9 +99,9 @@ describe('H5 honest analytics hand-computed scenarios',function(){
  it('tracker source cannot be reused, moved to another employee or stolen from another account',async()=>{
   const client=await s.customer('H5 source mistakes'),job=await s.job(client),t=await tracker();
   const work=await s.work(client,job,100,{entityId:e,transactionType:'Time',quantity:1,unitCost:100,timesheetEntryID:t.timesheet_entry_id});
-  await s.refused(()=>s.post('/transactions/createTransaction/1/1',{transaction:work.payload}),200,500,/already been posted/);
-  const next=await tracker();await s.refused(()=>s.post('/transactions/createTransaction/1/1',{transaction:{...work.payload,timesheetEntryID:next.timesheet_entry_id,loggedForUserID:2}}),200,500,/employee must match/);
-  const named=await tracker();await s.db('timesheet_entries').where({timesheet_entry_id:named.timesheet_entry_id}).update({matched_user_id:null});await s.refused(()=>s.post('/transactions/createTransaction/1/1',{transaction:{...work.payload,timesheetEntryID:named.timesheet_entry_id,loggedForUserID:2}}),200,500,/employee must match/);
-  await s.refused(()=>s.post('/transactions/createTransaction/1/1',{transaction:{...work.payload,timesheetEntryID:2147483646}}),200,500,/source was not found/);
+  await s.refused(()=>s.post('/transactions/createTransaction/1/1',{transaction:work.payload}),409,409,/already been posted/);
+  const next=await tracker();await s.refused(()=>s.post('/transactions/createTransaction/1/1',{transaction:{...work.payload,timesheetEntryID:next.timesheet_entry_id,loggedForUserID:2}}),409,409,/employee must match/);
+  const named=await tracker();await s.db('timesheet_entries').where({timesheet_entry_id:named.timesheet_entry_id}).update({matched_user_id:null});await s.refused(()=>s.post('/transactions/createTransaction/1/1',{transaction:{...work.payload,timesheetEntryID:named.timesheet_entry_id,loggedForUserID:2}}),409,409,/employee must match/);
+  await s.refused(()=>s.post('/transactions/createTransaction/1/1',{transaction:{...work.payload,timesheetEntryID:2147483646}}),404,404,/source was not found/);
  });
 });

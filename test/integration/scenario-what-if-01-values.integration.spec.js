@@ -70,9 +70,9 @@ describe('what-if V: explicit inputs, cent rounding and unchanged-state refusals
          await invalid(() => send(kind, { [field]: value }, edit), /reason|hold|text/i);
       });
    }
-   for (const kind of kinds) for (const [input, expected] of [[10, '-10.00'], [-10, '-10.00'], [0.005, '-0.01'], [-0.005, '-0.01'], [1.005, '-1.01'], [-1.005, '-1.01'], [1.015, '-1.02'], [2.675, '-2.68'], [12.345, '-12.35']]) {
-      if (input < 0 && kind !== 'retainer') {
-         it(`V02/V03 ${kind} refuses negative entry ${input} on create and edit`, async () => {
+   for (const kind of kinds) for (const [input, expected] of [[10, '-10.00'], ['0.01', '-0.01'], [12.34, '-12.34'], [-10], [0.005], [-0.005], [1.005], [-1.005], [1.015], [2.675], [12.345]]) {
+      if (expected === undefined) {
+         it(`V02/V03 ${kind} refuses invalid money entry ${input} on create and edit`, async () => {
             for (const edit of [false, true]) await invalid(() => send(kind, { unitCost: input }, edit), /amount/i);
          });
          continue;

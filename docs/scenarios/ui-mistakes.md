@@ -29,7 +29,7 @@ Execution results, corrected expectations, defects and remaining business questi
 
 ### Expectation correction from the specification, before value-case execution
 
-The initial negative-receipt refusal expectation above was too strict. The payment, write-off and retainer contracts explicitly accept either sign and store the negative magnitude. Therefore entering `-5` must create exactly one **$5 credit**, never a positive debt/reversal. Zero, nonfinite/garbage and out-of-range values still refuse. Charge quantities/rates must remain nonnegative. No accounting rule is changed to fit a test.
+The December 3 API change supersedes the original Pass 4 result for signed entry. Entering `5.25` posts a −$5.25 payment, write-off or retainer credit. Entering `-5`, `0` or `5.255` returns HTTP 400 and creates no row. [API decision](../decisions/2026-12-03-api-matrix-fixes.md#billing-collections-and-recurring-work)
 
 The duplicate contract also preserves a resolved, unchanged review: flagging the same pair again must return409 and retain the existing history. Removal is tested on a separate unbilled charge. A dismissed pair can reopen only after its candidate changes; that condition is covered by the backend duplicate scenarios.
 

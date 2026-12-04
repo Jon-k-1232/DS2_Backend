@@ -100,8 +100,8 @@ describe('scenario lifecycle F: database, storage and concurrent ledger failures
          await blocker.commit();
       } catch (e) { await blocker.rollback(); if (requests) await Promise.all(requests); throw e; }
       const results = await Promise.all(requests);
-      expect(results.map(r => r.body.status).sort()).to.deep.equal([200, 500]);
-      refused(results.find(r => r.body.status !== 200), /exceed/i);
+      expect(results.map(r => [r.status, r.body.status]).sort()).to.deep.equal([[200, 200], [422, 422]]);
+      refused(results.find(r => r.status === 422), /exceed/i, 422);
       await s.check(c, { n: 80, b: 80 });
       const payments = await s.db('customer_payments').where({ customer_id: c.id }); expect(payments).to.have.lengthOf(1); expect(money(payments[0].payment_amount)).to.equal(-120);
    });
