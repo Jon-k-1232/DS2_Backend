@@ -87,3 +87,32 @@ Trello #43. This builds on Phases 1, 2 and 3a.
 **Fixed on the branch along the way:** the statement gate (`invoiceService.applyLastBillGate`) bound a whole marker object as a timestamp when the newest same-day statement had no creation time, and Create invoices failed. It now uses the statement-date gate, the same as Account audit's `makeStatementGate`. Production has no such rows today.
 
 **Still to build:** the explainer screen (an "Explain this account" page with fix buttons). The API and checks are ready.
+
+## Scale pass 2 (2026-12-04, branch crew/be-explain2; not committed or deployed)
+
+On a production-sized copy Explain took 5.0 s for a normal client, 21.3 s for the firm's internal client, and under 12 concurrent users every request timed out at 30 s and starved cheap endpoints.
+
+**Concurrency guard (contract addition).** Explain, an Account audit run, the Account audit PDF rebuild, and the Audit record view and print all share one per-process gate (`src/utils/heavyGate.js`): at most **2** run at once, and the rest queue in arrival order.
+- **Explain, the audit PDF rebuild and Audit record (view and print)** wait at most 20 s for a slot. After that they answer **`503`** with a `Retry-After` header (seconds) and `{ status: 503, message }`. Clients should retry after that delay.
+- **The Account audit run** is a background job, so it waits without a limit. It now computes in time-budgeted batches (`runBatches(auditSteps(...))`) instead of blocking the event loop for the whole ledger.
+- **Gate scope.** The gate covers the snapshot reads as well as the computation, so a queued report does not hold a pool connection either.
+
+**No paging of Explain detail.** The response is already summary-shaped:
+- issue refs are capped at 25 (with `refCount`);
+- there is one timeline entry per statement, not per line;
+- the per-line groups behind an issue (`groupLines`) are kept off the JSON.
+
+The response therefore does not grow with the transaction count, and its shape is unchanged.
+
+**In-memory hot spots fixed (identical output):**
+- `payments/legacy-obligations.js` `derive`: three `Array.find` scans per payment (invoices, parents, open obligations), O(payments × invoices). It runs in Explain's AR figure (`arOutstanding` → `receipt-balances.readMany` → `legacy.plan`) for every client without an AR derivation. Now map lookups, first match wins as before.
+- `accountAudit/account-audit-logic.js`:
+  - the chronological ledger sort built its same-day rank table on every comparison;
+  - invoice and retainer snapshot sorts re-parsed `created_at_exact` with a regex on every comparison (each payment adds a snapshot);
+  - the statement gate re-parsed the newest statement's timestamp for every payment and write-off;
+  - `unbilled_pre_bill_transactions` built a Date per row.
+- `explain/*` itself was already linear after the first pass; nothing quadratic remained there.
+
+**Still slow, not changed here:** `auditRecord/audit-record-service.js` `fullHistory` recomputes the whole Account audit (`balance` → `auditCustomerLedger`) once per reconstructed row and once per event group. That is O(N²) in a client's rows, and it runs before paging even for the paged view. It is gated now, but it needs an incremental balance to scale.
+
+Tests: `test/endpoints/accountAudit/explain-scale.spec.js` (a synthetic 20,000-transaction client with known totals, and a 2 s in-memory bound) and `heavy-gate.spec.js`. Timing: `node scripts/bench-explain-scale.js [--src <other checkout>/src]`.

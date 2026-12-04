@@ -137,7 +137,38 @@ const makeStatementGate = newestStatement => {
          return c !== null && c >= statementDateMs;
       };
    }
-   return row => compareCreatedAt(row, newestStatement) === 1;
+   // compareCreatedAt(row, newestStatement) === 1, with the statement's side parsed once instead of per row.
+   const statementExact = exactCreatedAt(newestStatement);
+   const statementMs = toMs(newestStatement.created_at);
+   return row => {
+      const exact = exactCreatedAt(row);
+      if (exact !== null && statementExact !== null) return exact > statementExact;
+      const ms = toMs(row ? row.created_at : null);
+      return ms !== null && statementMs !== null && ms > statementMs;
+   };
+};
+
+// createdAtAsc for sorting many rows: each row's created_at is parsed once (keyed by row), not on every comparison.
+const createdAtAscKeyed = () => {
+   const keys = new Map();
+   const keyOf = row => {
+      let k = keys.get(row);
+      if (k === undefined) {
+         k = { exact: exactCreatedAt(row), ms: toMs(row ? row.created_at : null) };
+         keys.set(row, k);
+      }
+      return k;
+   };
+   return (a, b) => {
+      const ka = keyOf(a), kb = keyOf(b);
+      if (ka.exact !== null && kb.exact !== null) return ka.exact === kb.exact ? 0 : ka.exact < kb.exact ? -1 : 1;
+      if (ka.ms !== null && kb.ms !== null) return Math.sign(ka.ms - kb.ms);
+      // hasCreatedAt: an exact text or a parseable created_at.
+      const aMissing = ka.exact === null && ka.ms === null;
+      const bMissing = kb.exact === null && kb.ms === null;
+      if (aMissing === bMissing) return 0;
+      return aMissing ? 1 : -1;
+   };
 };
 
 const buildInvoiceChains = invoices => {
@@ -151,6 +182,7 @@ const buildInvoiceChains = invoices => {
       if (isStatementRow(inv)) chain.parent = inv;
       else chain.snapshots.push(inv);
    });
+   const byCreated = createdAtAscKeyed();
    chains.forEach(chain => {
       if (!chain.parent && byId.has(chain.rootId)) {
          chain.parent = byId.get(chain.rootId);
@@ -158,7 +190,7 @@ const buildInvoiceChains = invoices => {
       // Oldest → newest, the reverse of the engine's ORDER BY created_at DESC,
       // customer_invoice_id DESC (microsecond-exact, NULL created_at newest), so
       // the last snapshot is the one the engine reads as the chain's latest.
-      chain.snapshots.sort((a, b) => createdAtAsc(a, b) || a.customer_invoice_id - b.customer_invoice_id);
+      chain.snapshots.sort((a, b) => byCreated(a, b) || a.customer_invoice_id - b.customer_invoice_id);
    });
    return chains;
 };
@@ -425,7 +457,8 @@ const detectDiscrepancies = ({
 
    const orphanTx = transactions.filter(t => !t.customer_invoice_id && t.is_transaction_billable);
    if (orphanTx.length && lastBillDate) {
-      const stale = orphanTx.filter(t => new Date(t.transaction_date) < new Date(lastBillDate));
+      const lastBill = new Date(lastBillDate);
+      const stale = orphanTx.filter(t => new Date(t.transaction_date) < lastBill);
       if (stale.length) {
          out.push({
             kind: 'unbilled_pre_bill_transactions',
@@ -438,6 +471,23 @@ const detectDiscrepancies = ({
 
    return out;
 };
+
+// On the same day: work happens, then the invoice is issued for it,
+// then payments land, then write-offs adjust. This order keeps the
+// running balance increasing-then-settling in a way that reads naturally.
+// (Built once, not per comparison: the ledger sort compares O(n log n) times.)
+const SAME_DAY_ORDER = Object.freeze({
+   retainer_established: -1,
+   transaction_billed: 0,
+   transaction_unbilled: 0,
+   transaction_nonbillable: 0,
+   invoice_issued: 1,
+   payment: 2,
+   payment_retainer: 2,
+   payment_reversal: 2,
+   writeoff_invoice: 3,
+   writeoff_job: 3
+});
 
 const buildChronologicalLedger = ({ invoices, payments, writeoffs, transactions, retainers = [], retainerEvents = [], corrections = [] }) => {
    const events = [];
@@ -559,22 +609,7 @@ const buildChronologicalLedger = ({ invoices, payments, writeoffs, transactions,
 
    events.sort((a, b) => {
       if (a.sort_ts !== b.sort_ts) return a.sort_ts - b.sort_ts;
-      // On the same day: work happens, then the invoice is issued for it,
-      // then payments land, then write-offs adjust. This order keeps the
-      // running balance increasing-then-settling in a way that reads naturally.
-      const order = {
-         retainer_established: -1,
-         transaction_billed: 0,
-         transaction_unbilled: 0,
-         transaction_nonbillable: 0,
-         invoice_issued: 1,
-         payment: 2,
-         payment_retainer: 2,
-         payment_reversal: 2,
-         writeoff_invoice: 3,
-         writeoff_job: 3
-      };
-      return (order[a.type] ?? 9) - (order[b.type] ?? 9);
+      return (SAME_DAY_ORDER[a.type] ?? 9) - (SAME_DAY_ORDER[b.type] ?? 9);
    });
 
    let running = 0;
@@ -601,11 +636,12 @@ const buildRetainerChains = retainers => {
       if (!r.parent_retainer_id) chain.root = r;
       else chain.snapshots.push(r);
    });
+   const byCreated = createdAtAscKeyed();
    chains.forEach(chain => {
       // Microsecond-exact when the row carries created_at_exact (audit-service
       // selects it); a millisecond Date tie broken by id picked the wrong
       // snapshot when two draws landed within one millisecond in id-reversed order.
-      chain.snapshots.sort((a, b) => createdAtAsc(a, b) || a.retainer_id - b.retainer_id);
+      chain.snapshots.sort((a, b) => byCreated(a, b) || a.retainer_id - b.retainer_id);
       // Defensive: if the chain's root row was deleted but snapshots survive
       // (orphan parent_retainer_id pointing to a non-existent retainer),
       // promote the earliest snapshot to act as the root so we don't silently

@@ -70,6 +70,7 @@ All required accountID/userID path segments are scoped as above. auditID/custome
 | Body | customer_ids required nonempty array, maximum 200 **before** conversion. Items map Number and retain finite values. Positive/integer/uniqueness checks are absent; duplicates can be audited twice and all invalid strings can leave zero IDs. notes optional, defaults null, no explicit text/length validation. |
 | Success | HTTP **200**, {status:200,job_id,total}; processing continues asynchronously. This is not a completed-audit response. |
 | Errors | Shared errors; HTTP 400 missing/nonarray/empty customer_ids or >200 original items; 500 startup failures. Per-customer failures are returned later in job results. |
+| Concurrency | Each customer's read and computation takes a slot of the per-process heavy-report gate (`src/utils/heavyGate.js`, at most 2 at once, shared with Explain and the PDF rebuild). The background job waits for a slot without a time limit and yields to other requests while it computes. |
 | Evidence | `src/endpoints/accountAudit/account-audit-router.js:278`. |
 
 ### GET /accountAudit/job/:jobId/:accountID/:userID
@@ -102,7 +103,7 @@ All required accountID/userID path segments are scoped as above. auditID/custome
 | Path | `/accountAudit/audit/:auditID/pdf/:accountID/:userID` |
 | Inputs | Required auditID. No client-supplied S3 key. |
 | Success | HTTP 200 application/pdf, inline filename audit-ID.pdf. Fetch saved object, or rebuild from the stored audit if missing/unreadable. |
-| Errors | Shared errors; 404 unknown/foreign audit; 500 fallback rendering/data failure. An S3 failure alone does not fail the request if rebuild succeeds. |
+| Errors | Shared errors; 404 unknown/foreign audit; 500 fallback rendering/data failure. An S3 failure alone does not fail the request if rebuild succeeds. 503 with `Retry-After` (seconds) when the rebuild waited 20 s for a heavy-report slot (`src/utils/heavyGate.js`, at most 2 at once per process); fetching a saved PDF never waits. |
 | Evidence | `src/endpoints/accountAudit/account-audit-router.js:382`. |
 
 ### GET /accountAudit/customer/:customerID/:accountID/:userID

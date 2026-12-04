@@ -9,7 +9,9 @@ accountAuditRouter.param('accountID', enforceAccountId);
 
 const { requireAuth, requireSuperAdmin } = require('../auth/jwt-auth');
 const accountAuditService = require('./account-audit-service');
-const { auditCustomerLedger } = require('./account-audit-logic');
+const { auditSteps } = require('./account-audit-logic');
+const { runBatches } = require('../../utils/cooperative');
+const { heavyReports } = require('../../utils/heavyGate');
 const { generateAuditNarrative } = require('./account-audit-narrative');
 const { buildAuditPdf } = require('./account-audit-pdf');
 const { putObject, getObject } = require('../../utils/s3');
@@ -149,7 +151,9 @@ async function runAuditBatch(db, accountId, ids, notes, auditUser, jobId) {
          // query and the engine read manufacture a discrepancy (audit $400 vs
          // app $350) that no ledger state ever had. The transaction is read-only
          // and released before the narrative / PDF / persistence work.
-         const snapshot = await db.transaction(async readTrx => {
+         // The read and the computation share the per-process heavy-report gate with Explain (utils/heavyGate). A
+         // background job has no HTTP caller to answer, so it waits for a slot without the 20 s cap.
+         const snapshot = await heavyReports.run(() => db.transaction(async readTrx => {
             await readTrx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
             const customer = await accountAuditService.getCustomer(readTrx, accountId, customerId);
             if (!customer) return null;
@@ -162,7 +166,8 @@ async function runAuditBatch(db, accountId, ids, notes, auditUser, jobId) {
                accountAuditService.getRetainerEvents(readTrx, accountId, customerId)
             ]);
             const corrections=await accountAuditService.getCorrections(readTrx,accountId,customerId);
-            const result = auditCustomerLedger({ customer, invoices, payments, writeoffs, transactions, retainers, retainerEvents,corrections });
+            // Driven in time-budgeted batches so a large ledger yields to other requests instead of blocking the loop.
+            const result = await runBatches(auditSteps({ customer, invoices, payments, writeoffs, transactions, retainers, retainerEvents,corrections }));
             let appBalance = null;
             let appBalanceError = null;
             try {
@@ -177,7 +182,7 @@ async function runAuditBatch(db, accountId, ids, notes, auditUser, jobId) {
             result.totals.proposed_credit_use=appBalance?.heldCreditApplied || 0;
             result.totals.proposed_statement_total=appBalance?.proposedStatementTotal ?? result.totals.audit_balance;
             return { result, appBalance, appBalanceError };
-         });
+         }), { maxWaitMs: Infinity });
          if (!snapshot) {
             job.results.push({ customer_id: customerId, status: 'failed', error: 'Customer not found.' });
             job.done++;
@@ -435,9 +440,10 @@ accountAuditRouter.get('/audit/:auditID/pdf/:accountID/:userID', async (req, res
          }
       }
 
-      // Fallback: rebuild on the fly so the user always gets something.
+      // Fallback: rebuild on the fly so the user always gets something. Rendering a large ledger is heavy, so the
+      // rebuild shares the heavy-report gate (503 with Retry-After when no slot frees within 20 s).
       const parse = v => (v == null ? null : (typeof v === 'string' ? JSON.parse(v) : v));
-      const pdf = await buildAuditPdf({
+      const pdf = await heavyReports.run(() => buildAuditPdf({
          audit: {
             audit_id: audit.audit_id,
             created_at: audit.created_at,
@@ -449,10 +455,14 @@ accountAuditRouter.get('/audit/:auditID/pdf/:accountID/:userID', async (req, res
             ledger: parse(audit.ledger) || []
          },
          summary: parse(audit.summary) || {}
-      });
+      }));
       return sendPdf(pdf);
    } catch (err) {
       if (sendDatabaseError(err, req, res)) return;
+      if (err.statusCode === 503) {
+         res.set('Retry-After', String(err.retryAfter || 5));
+         return res.status(503).send({ message: err.message, status: 503 });
+      }
       console.error('Account audit pdf error:', err);
       res.status(500).send({ message: clientSafeMessage(err, 'Error returning PDF.'), status: 500 });
    }

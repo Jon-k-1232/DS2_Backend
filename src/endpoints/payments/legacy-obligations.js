@@ -36,13 +36,16 @@ function derive(invoices,billedCents,{asOf=today(),payments=[]}={}){
  let reductions=Math.max(0,gross-target);
  const exactReductions=[];
  const remaining=candidates.map(p=>({...p,openCents:p.faceCents}));
+ // Lookups by id, first row wins (what Array.find returned); one pass each instead of a scan per payment.
+ const firstBy=(rows,key)=>{const out=new Map();for(const r of rows)if(!out.has(r[key]))out.set(r[key],r);return out;};
+ const invoiceById=firstBy(invoices,'customer_invoice_id'),parentById=firstBy(parents,'customer_invoice_id'),openById=firstBy(remaining,'original_invoice_id');
  for(const payment of payments){
   if(Number(payment.payment_amount)>=0 || !payment.customer_invoice_id)continue;
-  const snapshot=invoices.find(i=>i.customer_invoice_id===payment.customer_invoice_id),root=parents.find(i=>i.customer_invoice_id===(snapshot?.parent_invoice_id || snapshot?.customer_invoice_id));
+  const snapshot=invoiceById.get(payment.customer_invoice_id),root=parentById.get(snapshot?.parent_invoice_id || snapshot?.customer_invoice_id);
   // A balance-forward carrier cannot prove which old debt was paid. Only an
   // independently issued charge with no brought-forward balance is exact.
   if(!root || money(root.beginning_balance)!==0)continue;
-  const target=remaining.find(o=>o.original_invoice_id===root.customer_invoice_id);if(!target)continue;
+  const target=openById.get(root.customer_invoice_id);if(!target)continue;
   const applied=Math.min(target.openCents,reductions,-money(payment.payment_amount));if(applied<=0)continue;
   target.openCents-=applied;reductions-=applied;exactReductions.push({paymentId:payment.payment_id,invoiceId:root.customer_invoice_id,amountCents:applied});
  }

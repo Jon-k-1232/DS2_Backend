@@ -11,6 +11,7 @@ const pdf=require('./audit-record-pdf');
 const {TYPES}=require('./audit-record-presentation');
 const publicRecord=({storage_key,evidence_storage_key,...record})=>record;
 const storage=require('../../utils/s3');
+const {heavyReports}=require('../../utils/heavyGate');
 const router=express.Router();
 router.use(requireAdmin);
 router.param('accountID',enforceAccountId);
@@ -32,7 +33,9 @@ const handler=fn=>async(req,res)=>{
    try {id(req.params.userID);const accountId=id(req.params.accountID),customerId=id(req.params.customerID);await fn(req,res,accountId,customerId);}
    catch(e) {
       if (sendDatabaseError(e, req, res)) return;
-      const status=e.statusCode || (e.code==='P0409'?409:500);res.status(status).send({status,code:e.code,message:status===500?'Unable to complete the audit record request. Please retry.':e.message});}
+      const status=e.statusCode || (e.code==='P0409'?409:500);
+      if(status===503 && e.retryAfter)res.set('Retry-After',String(e.retryAfter));
+      res.status(status).send({status,code:e.code,message:status===500?'Unable to complete the audit record request. Please retry.':e.message});}
 };
 // Verification timing (migration 064, docs/platform/audit-ledger.md "Verification timing"):
 // the view checks incrementally from the last checkpoint; Verify, printing and the nightly job
@@ -50,7 +53,8 @@ router.get(base,handler(async(req,res,a,c)=>{
    try {advanced=await service.checkpoint(db,a,'incremental');checked=true;}
    catch(e) {console.error(`[audit] checkpoint before viewing history for account ${a} failed:`,e.message);}
    if(checked)service.requireValid(advanced);
-   const data=await db.transaction(async trx=>{await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');return service.history(trx,a,c,{...filter,verification:'incremental'});});
+   // The history replays the client's whole ledger before paging, so it shares the heavy-report gate (utils/heavyGate).
+   const data=await heavyReports.run(()=>db.transaction(async trx=>{await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');return service.history(trx,a,c,{...filter,verification:'incremental'});}));
    res.send({status:200,...data});
 }));
 router.get(base+'/verify',handler(async(req,res,a,c)=>{
@@ -74,21 +78,25 @@ router.post(base+'/records',handler(async(req,res,a,c)=>{
    const recordType=req.body.recordType===undefined?'client':req.body.recordType;
    if(typeof recordType!=='string' || !Object.prototype.hasOwnProperty.call(TYPES,recordType))throw ruleError('Record type must be client or full_evidence.',400);
    const db=req.app.get('db');
-   const snapshot=await db.transaction(async trx=>{
-      await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      // Full check of exactly the snapshot being printed. READ ONLY: no checkpoint here.
-      const data=await service.history(trx,a,c,{...filter,limit:null,offset:0,verification:'full'});
-      const firm=await trx('accounts').where({account_id:a}).first();
-      return {data,firm};
-   });
-   const {data,firm}=snapshot;
    const record_id=randomUUID();
-   const meta={record_id,record_type:recordType,firm:firm.account_name,generated_by:req.user.user_id,generated_by_name:req.user.display_name,generated_at:new Date().toISOString()};
-   const evidencePath=`/auditRecord/customer/${c}/${a}/${req.user.user_id}/records/${record_id}/evidence`;
-   const evidence=Buffer.from(JSON.stringify({version:1,meta,data}),'utf8');
+   // The replay and the render are the heavy part of a print: they share the heavy-report gate (utils/heavyGate),
+   // 503 with Retry-After when no slot frees within 20 s. Storage and the insert run after the slot is released.
+   const {data,meta,evidence,evidenceHash,rendered}=await heavyReports.run(async()=>{
+      const {data,firm}=await db.transaction(async trx=>{
+         await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+         // Full check of exactly the snapshot being printed. READ ONLY: no checkpoint here.
+         const data=await service.history(trx,a,c,{...filter,limit:null,offset:0,verification:'full'});
+         const firm=await trx('accounts').where({account_id:a}).first();
+         return {data,firm};
+      });
+      const meta={record_id,record_type:recordType,firm:firm.account_name,generated_by:req.user.user_id,generated_by_name:req.user.display_name,generated_at:new Date().toISOString()};
+      const evidencePath=`/auditRecord/customer/${c}/${a}/${req.user.user_id}/records/${record_id}/evidence`;
+      const evidence=Buffer.from(JSON.stringify({version:1,meta,data}),'utf8');
+      const evidenceHash=pdf.sha256(evidence);
+      const rendered=await pdf.render(data,{...meta,evidence_sha256:evidenceHash,evidence_path:evidencePath});
+      return {data,meta,evidence,evidenceHash,rendered};
+   });
    const evidenceKey=`audit-records/${a}/${c}/${record_id}.evidence.json`;
-   const evidenceHash=pdf.sha256(evidence);
-   const rendered=await pdf.render(data,{...meta,evidence_sha256:evidenceHash,evidence_path:evidencePath});
    await storage.putObject(evidenceKey,evidence,'application/json',{'sha256':evidenceHash},{ifNoneMatch:'*'});
    const key=`audit-records/${a}/${c}/${record_id}.pdf`;
    await storage.putObject(key,rendered.body,'application/pdf',{'sha256':rendered.document_sha256},{ifNoneMatch:'*'});

@@ -11,6 +11,7 @@ const explainService = require('./explain-service');
 const flags = require('../integrity/integrity-flags');
 const { workPeriod } = require('../../invoice/workPeriod');
 const { billingDateToday } = require('../../invoice/billingDate');
+const { heavyReports } = require('../../../utils/heavyGate');
 
 router.param('accountID', enforceAccountId);
 
@@ -20,6 +21,7 @@ const handle = (action, fn) => async (req, res) => {
    } catch (err) {
       if (sendDatabaseError(err, req, res)) return;
       const status = err.statusCode || (err.code === 'P0409' ? 409 : 500);
+      if (status === 503 && err.retryAfter) res.set('Retry-After', String(err.retryAfter));
       if (status === 500) console.error(`[accountAudit] ${action} failed:`, err);
       return res.status(status).send({ status, message: status === 500 ? `Unable to ${action}. Please retry.` : err.message });
    }
@@ -32,10 +34,13 @@ const entityOf = req => {
 // GET /accountAudit/explain/:customerID/:accountID/:userID?entityId=&workThroughDate=
 // workThroughDate is the Create invoices grid's cutoff, validated exactly as the grid validates it (400 when
 // invalid or after the billing date), so Explain prices the same period as the grid it was opened from.
+// At most two heavy reports run at once per process (utils/heavyGate); a request not started within 20 s answers
+// 503 with Retry-After. Invalid input is refused before queueing.
 router.get('/explain/:customerID/:accountID/:userID', requireManagerOrAdmin, handle('explain this account', async (db, accountId, req) => {
    const period = workPeriod(req.query.workThroughDate === '' ? undefined : req.query.workThroughDate, billingDateToday());
+   const customerId = id(req.params.customerID), entityId = entityOf(req);
    // The acknowledgement link names the authenticated requester, as the acknowledge handler records it, not the URL's userID.
-   const body = await explainService.explain(db, accountId, id(req.params.customerID), { entityId: entityOf(req), period, userId: req.user ? Number(req.user.user_id) : null });
+   const body = await heavyReports.run(() => explainService.explain(db, accountId, customerId, { entityId, period, userId: req.user ? Number(req.user.user_id) : null }));
    delete body.status;
    return body;
 }));
