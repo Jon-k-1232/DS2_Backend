@@ -36,8 +36,7 @@ paymentsRouter.route('/createPayment/:accountID/:userID').post(jsonParser, async
       const sanitizedNewPayment = sanitizeFields(req.body.payment || {});
       validateLedgerInput(sanitizedNewPayment, 'payment', { update: false, signedAmount: true });
       const input = buildCreatePaymentInput(sanitizedNewPayment, req.params.accountID, req.user?.user_id);
-      const { message, paymentTableFields, payment, snapshot, prepaymentRetainer, retainerDraw } = await require('./ledger-helpers').withTransaction(db, async trx => {
-         await require('../../utils/ledgerAction').actionContext(trx, Number(req.user.user_id), 'Manual payment entry');
+      const { message, paymentTableFields, payment, snapshot, prepaymentRetainer, retainerDraw } = await require('./legacy-posting').post(db, req, 'payment', input, input.paymentFields.customer_id, async trx => {
          const result = await createPaymentCore(trx, input);
          await require('../duplicates/duplicates-service').detectCreated(trx, 'payment', result.payment, Number(req.user.user_id));
          // A manually held prepayment is a receipt, not an automatic excess split.

@@ -747,9 +747,8 @@ invoiceRouter.route('/getInvoiceDetails/:invoiceID/:accountID/:userID').get(asyn
    // Retainers active during the statement window — THIS customer's only (the
    // date-window query is account-wide).
    const invoiceRetainers = (await retainersService.getRetainersBetweenDates(db, accountID, start_date, end_date)).filter(retainer => Number(retainer.customer_id) === Number(customer_id));
-   const lastBillDate = await invoiceService.getLastInvoiceDatesByCustomerID(db, accountID, [customer_id]);
-   // getOutstandingInvoices expects the whole { customer_id: date } map.
-   const customerOutstandingInvoices = await invoiceService.getOutstandingInvoices(db, accountID, [customer_id], lastBillDate);
+   // Read in the invoice's own billing business (scope.run), not every business of the client.
+   const customerOutstandingInvoices = await invoiceService.getOutstandingInvoicesForInvoice(db, accountID, invoiceDetails);
    const invoiceOutstandingInvoices = sentHistory.issue?.payload?.outstandingInvoices?.outstandingInvoiceRecords || customerOutstandingInvoices[customer_id];
 
    if (sentHistory.issue) {

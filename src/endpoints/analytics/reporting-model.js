@@ -100,7 +100,7 @@ const PROJECTIONS={
  obligations:'obligation_id,billing_entity_id,original_invoice_id,created_at',
  applications:'application_id,customer_id,billing_entity_id,obligation_id,receipt_id,credit_id,amount,direction,reversal_of,source_kind,source_key,compatibility_payment_id,effective_date,created_at',
  receipts:'receipt_id,customer_id,billing_entity_id,amount,receipt_date,source_kind,created_at',
- creditLots:'credit_id,customer_id,billing_entity_id,amount,kind,source_key,effective_date,created_at',
+ creditLots:'credit_id,origin_receipt_id,customer_id,billing_entity_id,amount,kind,source_key,effective_date,created_at',
  creditEvents:'event_id,billing_entity_id,credit_id,amount,direction,effective_date,created_at',
  receiptEvents:'event_id,customer_id,billing_entity_id,receipt_id,kind,effective_date,created_at',
  memos:'memo_id,customer_id,billing_entity_id,original_invoice_id,amount,effective_date,created_at',
@@ -491,7 +491,16 @@ function prepareCollections(d,docs,rootFor) {
   }
   else {const cash=take(e.root,e.amount);if(e.kind==='draw')paymentCash.set(e.id,cash);if(e.kind==='transfer')add(e.destination,e.amount,cash);}
  }
- const isCash=p=>!p.retainer_id && !['retainer','prepayment','receipt application','receipt credit'].includes(String(p.form_of_payment).toLowerCase());
+ const manualReceipts=new Set(d.receipts.filter(r=>r.source_kind==='manual').map(r=>String(r.receipt_id)));
+ const manualPayments=new Set();
+ const receiptOf=a=>a?.receipt_id ?? lots.get(String(a?.credit_id))?.origin_receipt_id;
+ for(const app of d.applications){
+  const receipt=receiptOf(app) ?? receiptOf(apps.get(String(app.reversal_of)));
+  if(app.compatibility_payment_id && manualReceipts.has(String(receipt)))manualPayments.add(String(app.compatibility_payment_id));
+ }
+ const manualPosting=p=>manualPayments.has(String(p.payment_id)) || (Number(p.payment_amount)>0 &&
+  manualPayments.has(/^\[reversal of payment #(\d+)\]/.exec(p.note || '')?.[1]));
+ const isCash=p=>!manualPosting(p) && !p.retainer_id && !['retainer','prepayment','receipt application','receipt credit'].includes(String(p.form_of_payment).toLowerCase());
  for(const p of d.payments)if(isCash(p))paymentCash.set(p.payment_id,-cents(p.payment_amount));
  d.cashEvents=[];
  for(const r of d.receipts.filter(valid))if(r.source_kind==='manual')d.cashEvents.push({date:day(r.receipt_date),customer_id:r.customer_id,billing_entity_id:r.billing_entity_id,amount:cents(r.amount),kind:'cash received',source:`receipt/${r.receipt_id}`});
@@ -551,7 +560,7 @@ function prepareCollections(d,docs,rootFor) {
  // Exact invoice-linked compatibility payments not represented in the new
  // subledger still count once; unlinked receipts stay out of collections.
  for(const p of d.payments.filter(valid)){
-  if(linkedPayments.has(p.payment_id) || !p.customer_invoice_id || ['Receipt application','Receipt credit'].includes(p.form_of_payment))continue;
+  if(manualPosting(p) || linkedPayments.has(p.payment_id) || !p.customer_invoice_id || ['Receipt application','Receipt credit'].includes(p.form_of_payment))continue;
   const doc=docs.get(String(rootFor(p.customer_invoice_id)?.customer_invoice_id));if(!doc)continue;
   if(d.applications.some(a=>a.source_kind==='legacy_pending_payment' && String(a.source_key).startsWith(`issue-pending/${doc.id}/`)))continue;
   const cash=paymentCash.get(p.payment_id)||0;

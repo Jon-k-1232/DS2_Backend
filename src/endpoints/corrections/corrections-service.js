@@ -2,7 +2,7 @@
 const actorNames=require('../../utils/actorNames');
 const {randomUUID}=require('crypto');
 const {id,reason,text,record}=require('../../utils/ledgerAction');
-const {ruleError,ledgerNow}=require('../payments/ledger-helpers');
+const {ruleError,ledgerNow,parseBoolean}=require('../payments/ledger-helpers');
 const ctx=require('../billingEntities/entity-context');
 const ledger=require('../payments/receipt-ledger'),v=require('../payments/receipt-values'),receipts=require('../payments/receipts-service');
 const invoices=require('../invoice/invoice-service'),locks=require('../invoice/sentInvoiceLocks');
@@ -38,6 +38,8 @@ async function usable(trx,p){
 }
 async function context(db,args){
  const {parent,scope}=await source(db,args.accountId,args.invoiceId);
+ const selected=ctx.current() ?? args.query?.entityId;
+ if(selected!=null && selected!=='all' && id(selected)!==Number(scope.entityId))throw ruleError('Invoice not found.',404);
  return ctx.run(scope.entityId,()=>db.transaction(async trx=>{await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
   const p=await position(trx,scope,parent);
   return {invoice:parent,entityId:scope.entityId,customerId:scope.customerId,originalNetCharges:v.dollars(p.originalCents),remainingCreditMemoAmount:v.dollars(Math.max(0,p.remainingCents)),openAmount:v.dollars(p.openCents),void:p.voided,rebill:p.link,memos:await actorNames(trx,args.accountId,p.memos),ledgerFingerprint:p.state.ledgerFingerprint,finalized:!parent.parent_invoice_id && !!await locks.lockNumber(trx,args.accountId,'customer_invoices',parent.customer_invoice_id),lines:p.issue?.payload?.correctionLines || p.issue?.payload?.transactions?.allTransactionRecords || []};
@@ -69,6 +71,11 @@ async function assertReconciled(trx,scope){
  const actual=targets.reduce((n,t)=>n+Math.round(t.remaining*100),0);
  if(state.billedCents!==actual)throw ruleError(`Correction reconciliation differs by ${v.dollars(state.billedCents-actual)}. No changes saved.`,409);
 }
+function checkLineCredit(original, amount, prior) {
+ const issued = parseBoolean(original.is_transaction_billable, false) ? Number(original.total_transaction) : 0;
+ const cap = Number.isFinite(issued) ? Math.max(0, Math.round(issued * 100)) : 0;
+ if (amount + prior > cap) throw ruleError('Credit exceeds the uncredited amount of the original charge line.',409);
+}
 async function memo(db,args){
  const {body,actorId,accountId}=args,amount=v.cents(body.amount),why=reason(body.reason),date=v.date(body.date || v.today());
  const {parent,scope}=await source(db,accountId,args.invoiceId);
@@ -83,10 +90,22 @@ async function memo(db,args){
   let lines=[{description:why,amount:v.dollars(amount),original_transaction_id:null}];
   if(body.lines!==undefined){
    if(!Array.isArray(body.lines) || !body.lines.length || body.lines.length>100)throw ruleError('Provide 1 to 100 credit lines.',400);
-   const sourceLines=p.issue?.payload?.transactions?.allTransactionRecords || [];
-   lines=body.lines.map(record).map(l=>{const tid=id(l.transactionId),original=sourceLines.find(t=>Number(t.transaction_id)===tid);if(!original)throw ruleError('Credit line is not on this invoice.',404);const n=v.cents(l.amount);if(n>Math.round(Number(original.total_transaction)*100))throw ruleError('Credit exceeds the original charge line.',409);return {original_transaction_id:tid,description:text(l.description || original.detailed_work_description || why,'Description',2000),amount:v.dollars(n)};});
+   const sourceLines = new Map((p.issue?.payload?.transactions?.allTransactionRecords || [])
+    .map(t => [Number(t.transaction_id), t]));
+   lines = body.lines.map(record).map(line => {
+    const tid = id(line.transactionId), original = sourceLines.get(tid);
+    if (!original) throw ruleError('Credit line is not on this invoice.',404);
+    return { original_transaction_id:tid, description:text(line.description || original.detailed_work_description || why,'Description',2000),
+     amount:v.dollars(v.cents(line.amount)) };
+   });
    if(new Set(lines.map(l=>l.original_transaction_id)).size!==lines.length || lines.reduce((n,l)=>n+v.cents(l.amount),0)!==amount)throw ruleError('Credit lines must be unique and total the memo amount.',400);
-   for(const line of lines){const prior=await trx('credit_memo_lines as l').join('credit_memos as m','m.memo_id','l.memo_id').where({'l.account_id':accountId,'l.original_transaction_id':line.original_transaction_id}).whereNotExists(trx('credit_memo_reversals as r').select(trx.raw('1')).whereRaw('r.memo_id=m.memo_id')).sum({amount:'l.amount'}).first();const original=sourceLines.find(t=>Number(t.transaction_id)===line.original_transaction_id);if(Math.round(Number(prior.amount || 0)*100)+v.cents(line.amount)>Math.round(Number(original.total_transaction)*100))throw ruleError('Cumulative credits exceed the original charge line.',409);}
+   for (const line of lines) {
+    const prior = await trx('credit_memo_lines as l').join('credit_memos as m','m.memo_id','l.memo_id')
+     .where({'l.account_id':accountId,'l.original_transaction_id':line.original_transaction_id})
+     .whereNotExists(trx('credit_memo_reversals as r').select(trx.raw('1')).whereRaw('r.memo_id=m.memo_id'))
+     .sum({amount:'l.amount'}).first();
+    checkLineCredit(sourceLines.get(line.original_transaction_id), v.cents(line.amount), Math.round(Number(prior.amount || 0)*100));
+   }
   }
   const memoId=await nextId(trx,'credit_memos','memo_id'),number=`CM-${date.slice(0,4)}-${memoId}`;
   const artifact=await document(trx,scope,{title:'Credit memo',number,amount:-amount/100,date,why,details:[`Original invoice: ${parent.invoice_number}`,`Debt reduction: ${v.dollars(Math.min(amount,p.openCents))}; client credit: ${v.dollars(Math.max(0,amount-p.openCents))}`,...lines.map(l=>`${l.description}: ${l.amount}`)]});
@@ -136,7 +155,22 @@ function refundableCents(state,lot){
 // billed balance on that day as well as today's (the later of the two limits wins).
 async function refundableOn(trx,scope,state,lot,date){
  const today=refundableCents(state,lot);
- if(!today || lot.kind!=='statement_credit' || !date || date>=v.today())return today;
+ if(!today || !date || date>=v.today())return today;
+ if(lot.effective_date && date<v.day(lot.effective_date))return 0;
+ if(lot.kind==='held_receipt'){
+  // Walk back from today's balance. Events on one effective date form one daily balance.
+  const events=await trx('client_credit_events').where({...base(scope),credit_id:lot.credit_id})
+   .where('effective_date','>',date).where('effective_date','<=',state.asOf)
+   .where('created_at','<=',state.recordedThrough).orderBy('effective_date','desc').select('effective_date','direction','amount');
+  let balance=today, minimum=today, lastDay;
+  for(const event of events){
+   const eventDay=v.day(event.effective_date);
+   if(eventDay!==lastDay)minimum=Math.min(minimum,balance);
+   balance-=event.direction*v.cents(event.amount);
+   lastDay=eventDay;
+  }
+  return Math.max(0,Math.min(minimum,balance));
+ }
  const past=await ledger.read(trx,scope,{asOf:date});
  const pastLot=past.credits.find(c=>c.credit_id===lot.credit_id);
  return Math.min(today,pastLot?refundableCents(past,pastLot):0);
@@ -158,6 +192,7 @@ async function refund(db,args){
   if(lot.receiptBlocked)throw ruleError('Resolve the bounced-check exception before returning its credit.',409);
   if(date<v.day(lot.effective_date))throw ruleError('Refund cannot precede the source credit.',400);
   const cap=await refundableOn(trx,scope,state,lot,date);
+  if(amount>cap && lot.kind==='held_receipt')throw ruleError(`At most $${v.dollars(cap)} of this credit was continuously available from the refund date through today.`,409);
   if(amount>cap)throw ruleError(`Issued statement credit can only be returned while the client's billed balance is negative${date<v.today()?` on the refund date and today`:''}. This client's billed balance today is ${state.billedCents<0?'-':''}$${v.dollars(Math.abs(state.billedCents))}, so at most $${v.dollars(cap)} can be returned${date<v.today()?` with this date`:''}.`,409);
   const rid=await nextId(trx,'client_refunds','refund_id');
   const artifact=await document(trx,scope,{title:'Money returned to client',number:`RF-${rid}`,amount:amount/100,date,why,details:[`Credit #${lot.credit_id}; ${methodLabel(method)}; ${reference || ''}`,`Available credit after refund: ${v.dollars(lot.availableCents-amount)}`]});

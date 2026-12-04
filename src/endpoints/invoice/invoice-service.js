@@ -497,7 +497,7 @@ const invoiceService = {
          : parentInvoices;
       const parentIDs = parentsForChildren.map(parent => parent.customer_invoice_id);
       const allChildren = parentIDs.length
-         ? await db.select('*').from('customer_invoices').whereIn('parent_invoice_id', parentIDs)
+         ? await db.select('*').from('customer_invoices').where('account_id', accountID).whereIn('parent_invoice_id', parentIDs)
             .whereColumn('parent_invoice_id', '<>', 'customer_invoice_id')
             .orderBy([{ column: 'created_at', order: 'desc' }, { column: 'customer_invoice_id', order: 'desc' }])
          : [];
@@ -551,6 +551,25 @@ const invoiceService = {
       parentInvoices.forEach(handleChildren);
 
       return outstandingInvoices;
+   },
+
+   /**
+    * Outstanding invoices of the invoice's own client, read in the invoice's billing
+    * business: the last bill date and the chains come from that business only, so
+    * another company's statements never show up as this invoice's carried balance.
+    * Reads through the entity views report the effective business; outside a scope
+    * a legacy row's business is resolved with ds2_effective_entity.
+    */
+   async getOutstandingInvoicesForInvoice(db, accountID, invoice) {
+      let entityId = invoice.billing_entity_id ?? null;
+      if (entityId == null) {
+         const { rows } = await db.raw("SELECT public.ds2_effective_entity(?, 'customer_invoices', ?, NULL) AS billing_entity_id", [Number(accountID), Number(invoice.customer_invoice_id)]);
+         entityId = rows[0]?.billing_entity_id ?? null;
+      }
+      return require('../billingEntities/entity-context').run(entityId, async () => {
+         const lastBillDate = await invoiceService.getLastInvoiceDatesByCustomerID(db, accountID, [invoice.customer_id]);
+         return invoiceService.getOutstandingInvoices(db, accountID, [invoice.customer_id], lastBillDate);
+      });
    },
 
    // Update an existing invoice row. Strips joined/derived fields before writing.
@@ -692,23 +711,30 @@ const invoiceService = {
     * Each table contributes `count:md5(every column of every row, in id order)`,
     * so ANY field change (amount, date, reference, note, active flag) changes
     * the fingerprint — a `count|sum|max id` digest missed a payment date edit,
-    * a retainer top-up and an offsetting pair of edits. Read it inside the same
-    * snapshot as the pricing reads (billingSnapshot.readBillingSnapshot) and
-    * compare under the finalize lock (dataInsertionOrchestrator).
+    * a retainer top-up and an offsetting pair of edits — and restoring a row
+    * restores it. Read it inside the same snapshot as the pricing reads
+    * (billingSnapshot.readBillingSnapshot) and compare under the finalize lock
+    * (dataInsertionOrchestrator).
+    *
+    * The receipt/credit subledger has no entity view: in a business scope its
+    * queries are filtered to the selected billing_entity_id here, so activity in
+    * another business never aborts this business's finalize.
     */
    async getLedgerFingerprint(db, accountID, customerIDs, options = {}) {
       if (!customerIDs.length) return {};
       const ids = [...new Set(customerIDs.map(Number))];
-      // Positions are part of the persisted draft/finalize contract.
+      const entityId = require('../billingEntities/entity-context').current();
+      // Positions are part of the persisted draft/finalize contract. The third
+      // element marks the receipt/credit subledger (no entity view).
       const tables = [
          ['customer_payments', 'payment_id'], ['customer_writeoffs', 'writeoff_id'],
          ['customer_invoices', 'customer_invoice_id'], ['customer_transactions', 'transaction_id'],
          ['customer_retainers_and_prepayments', 'retainer_id'], ['retainer_events', 'event_id'],
-         ['payment_receipts', 'receipt_id'], ['ar_obligations', 'obligation_id'],
-         ['ar_applications', 'application_id'], ['client_credit_lots', 'credit_id'],
-         ['client_credit_events', 'event_id'], ['receipt_events', 'event_id']
+         ['payment_receipts', 'receipt_id', true], ['ar_obligations', 'obligation_id', true],
+         ['ar_applications', 'application_id', true], ['client_credit_lots', 'credit_id', true],
+         ['client_credit_events', 'event_id', true], ['receipt_events', 'event_id', true]
       ];
-      const parts = tables.map(([table, idColumn], position) => {
+      const parts = tables.map(([table, idColumn, subledger = false], position) => {
          const work = table === 'customer_transactions';
          const rowData = work && options.workThroughDate
             ? "to_jsonb(ledger)::text || COALESCE((SELECT to_jsonb(o)::text FROM recurring_charge_occurrences o WHERE o.transaction_id=ledger.transaction_id), '')"
@@ -717,6 +743,7 @@ const invoiceService = {
             this.on('scope.account_id', 'ledger.account_id').on('scope.customer_id', 'ledger.customer_id');
          }).select('ledger.customer_id', db.raw(`${position} AS position, count(*)::text || ':' || md5(string_agg(${rowData}, '|' ORDER BY ??)) AS fp`, [`ledger.${idColumn}`]))
             .groupBy('ledger.customer_id');
+         if (subledger && entityId != null) query.where('ledger.billing_entity_id', entityId);
          if (work) {
             query.whereNull('ledger.customer_invoice_id');
             if (options.workThroughDate) require('./workPeriod').restrictWork(query, db, 'ledger', options);

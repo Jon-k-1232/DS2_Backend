@@ -80,6 +80,23 @@ const customerService = {
       return buildActiveCustomersQuery(db, accountID).orderBy('customers.customer_name', 'asc');
    },
 
+   // Every client of the account for the Create Invoice grid, active or not, with its
+   // active address when it has one (LEFT JOIN). An inactive or address-less client can
+   // still carry a balance; the grid lists it flagged instead of hiding it.
+   getBillingCandidates(db, accountID) {
+      return db
+         // customer_id/account_id are repeated last so a missing address never nulls them.
+         .select('customers.*', 'customer_information.*', 'customers.customer_id', 'customers.account_id')
+         .from('customers')
+         .leftJoin('customer_information', function () {
+            this.on('customers.customer_id', '=', 'customer_information.customer_id')
+               .andOn('customer_information.is_this_address_active', db.raw('?', [true]))
+               .andOn('customer_information.account_id', db.raw('?', [accountID]));
+         })
+         .where('customers.account_id', '=', accountID)
+         .orderBy('customers.customer_name', 'asc');
+   },
+
    async getActiveCustomersPaginated(db, accountID, { limit, offset, searchTerm }) {
       const baseQuery = buildActiveCustomersQuery(db, accountID);
       applyCustomersSearchFilter(baseQuery, searchTerm);

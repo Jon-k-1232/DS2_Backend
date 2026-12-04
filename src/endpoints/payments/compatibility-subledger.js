@@ -215,6 +215,70 @@ async function restorePaymentApplications(trx,base,paymentId,reversalId){
  })));
  return true;
 }
+function activeApplications(trx, base, key, recordId) {
+ return trx('ar_applications').where({...base,[key]:recordId,direction:1})
+  .whereNotExists(trx('ar_applications as r').select(trx.raw('1')).whereRaw('r.reversal_of=ar_applications.application_id'));
+}
+async function reversalTarget(trx, payment, targets) {
+ const owner = { account_id: payment.account_id, customer_id: payment.customer_id };
+ const invoice = payment.customer_invoice_id && await trx('customer_invoices')
+  .where({ ...owner, customer_invoice_id: payment.customer_invoice_id }).first();
+ // Undo the snapshot on the chain it actually debited, even if an older version
+ // of the allocator assigned one or more of its applications to a different chain.
+ const root = invoice?.parent_invoice_id || invoice?.customer_invoice_id;
+ const original = targets.find(t => t.parent.customer_invoice_id === root);
+ if (original) return original;
+
+ const base = { ...owner, billing_entity_id: ctx.current() || payment.billing_entity_id };
+ if (base.billing_entity_id) {
+  const apps = await activeApplications(trx, base, 'compatibility_payment_id', payment.payment_id);
+  if (apps.length) {
+   const carriers = await trx('ar_obligation_carriers').where(base)
+    .whereIn('obligation_id', apps.map(a => a.obligation_id)).orderBy('carrier_id');
+   const latest = new Map(carriers.map(c => [c.obligation_id, c.invoice_id]));
+   const roots = new Set(apps.map(a => latest.get(a.obligation_id) || a.carrying_invoice_id));
+   const current = targets.find(t => roots.has(t.parent.customer_invoice_id));
+   if (roots.size === 1 && current) return current;
+  }
+ }
+ if (root) {
+  const history = await trx('customer_invoices').where(owner)
+   .select('customer_invoice_id','parent_invoice_id','invoice_number','invoice_date','created_at','notes');
+  const matches = targets.filter(t => carriedRoots(t.parent.customer_invoice_id, history).has(root));
+  if (matches.length === 1) return matches[0];
+ }
+ throw ruleError('The current statement for this payment cannot be determined from its allocations or invoice. Reconcile the payment before reversing it.',409);
+}
+
+// Find the historical chains rolled into this root when no subledger carrier was recorded.
+// With independent same-day statements, only their absorption markers establish membership.
+function carriedRoots(carrierId, sources = []) {
+ const { newestChains } = require('./legacy-obligations');
+ const { selectLiveChainTargets } = require('./payment-logic');
+ const { absorberNumbers } = require('../invoice/absorptionMarkers');
+ const current = selectLiveChainTargets(newestChains(sources));
+ const root = current.find(t => t.parent.customer_invoice_id === carrierId);
+ if (!root) return new Set();
+ if (current.length === 1) return new Set(sources.map(r => r.parent_invoice_id || r.customer_invoice_id));
+
+ const roots = new Set([carrierId]), names = [root.parent.invoice_number];
+ const absorbed = new Map();
+ for (const row of sources) {
+  for (const number of absorberNumbers(row)) {
+   if (!absorbed.has(number)) absorbed.set(number, []);
+   absorbed.get(number).push(row);
+  }
+ }
+ for (const number of names) {
+  for (const row of absorbed.get(number) || []) {
+   const id = row.parent_invoice_id || row.customer_invoice_id;
+   if (roots.has(id)) continue;
+   roots.add(id);
+   names.push(row.invoice_number);
+  }
+ }
+ return roots;
+}
 async function sync(trx,kind,row,{removed=false,reverseOf=null,carrierId=null,deletedReversal=null}={}){
  if(!trx.client || !row || (!row.customer_invoice_id && !deletedReversal))return;
  const entityId=ctx.current() || deletedReversal?.billing_entity_id || row.billing_entity_id;if(!entityId)return;
@@ -229,7 +293,7 @@ async function sync(trx,kind,row,{removed=false,reverseOf=null,carrierId=null,de
  // A pre-subledger NSF has no reversal rows. Allocate from its payment date.
  const date=v.day(deletedReversal?.payment_date ?? (kind==='payment'?row.payment_date:row.writeoff_date));
  const why=reverseOf?reversalReason(kind,recordId):`Legacy ${kind} ${removed?'removal':deletedReversal?'restoration':'application'} #${recordId}`;
- const existing=await trx('ar_applications').where({...base,[key]:reverseOf || recordId,direction:1}).whereNotExists(trx('ar_applications as r').select(trx.raw('1')).whereRaw('r.reversal_of=ar_applications.application_id'));
+ const existing=await activeApplications(trx,base,key,reverseOf || recordId);
  if(!removed && !reverseOf && existing.reduce((n,a)=>n+v.cents(a.amount),0)===-signed && existing.every(a=>v.day(a.effective_date)===date))return;
  for(const app of existing)await ledger.reverseApplication(trx,scope,app,{date:date<v.day(app.effective_date)?v.day(app.effective_date):date,actorId:row.created_by_user_id,reason:why,compatibility:false});
    if (reverseOf && !existing.length) {
@@ -239,10 +303,22 @@ async function sync(trx,kind,row,{removed=false,reverseOf=null,carrierId=null,de
  if(signed>=0)return;
  let left=-signed;
  const state=await ledger.read(trx,scope);
- for(const o of state.obligations){const amount=Math.min(left,o.openCents);if(amount<=0)continue;left-=amount;
+ if(kind==='payment' && !carrierId){
+  const invoice=await trx('customer_invoices').where({account_id:scope.accountId,customer_id:scope.customerId,customer_invoice_id:row.customer_invoice_id}).first();
+  carrierId=invoice?.parent_invoice_id || invoice?.customer_invoice_id;
+  if(!carrierId)throw ruleError('The statement for this payment could not be found.',409);
+ }
+ let openingSources;
+ for(const o of state.obligations){
+  if(kind==='payment' && (o.carrying_invoice_id || o.original_invoice_id)!==carrierId){
+   if(!o.source_key?.startsWith('legacy/') || o.carrying_invoice_id!==o.original_invoice_id)continue;
+   openingSources ??= carriedRoots(carrierId,derivation.manifest.sources);
+   if(!openingSources.has(o.original_invoice_id))continue;
+  }
+  const amount=Math.min(left,o.openCents);if(amount<=0)continue;left-=amount;
   await trx('ar_applications').insert({...base,obligation_id:o.obligation_id,amount:v.dollars(amount),source_kind:row.retainer_id?'retainer_draw':`legacy_${kind}`,source_key:`compatibility/${kind}/${recordId}/${randomUUID()}`,[key]:recordId,
-   carrying_invoice_id:o.carrying_invoice_id || o.original_invoice_id,effective_date:date<v.day(o.effective_date)?v.day(o.effective_date):date,reason:why});
+   carrying_invoice_id:carrierId || o.carrying_invoice_id || o.original_invoice_id,effective_date:date<v.day(o.effective_date)?v.day(o.effective_date):date,reason:why});
  }
  if(left)throw ruleError('The payment or write-off does not reconcile to the remaining obligations. Refresh Account Audit.',409);
 }
-module.exports={protect,sync};
+module.exports={protect,sync,reversalTarget};

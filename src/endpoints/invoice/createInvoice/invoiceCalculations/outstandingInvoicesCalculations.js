@@ -46,7 +46,9 @@ const filterInvoices = (rows, lastInvoiceDate, lastInvoiceMarker, statementNumbe
    // with a stale balance. A marked chain whose absorber is missing stays billed
    // debt instead of silently dropping to $0. The absorber may be any statement of
    // the client in the business, including a fully paid one pruned from these rows.
-   const parents = new Map(rows.filter(row => !row.parent_invoice_id).map(row => [row.invoice_number, row]));
+   // A parent is a root row or a legacy self-parent, as getOutstandingInvoices selects them.
+   const isParent = row => row.parent_invoice_id == null || Number(row.parent_invoice_id) === Number(row.customer_invoice_id);
+   const parents = new Map(rows.filter(isParent).map(row => [row.invoice_number, row]));
    const statements = new Set([...parents.keys(), lastInvoiceMarker?.invoice_number, ...statementNumbers].filter(Boolean));
    return [...latest.values()].filter(row =>
       row.invoice_date && toISODateString(row.invoice_date) <= lastDay &&
