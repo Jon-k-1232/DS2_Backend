@@ -1,10 +1,18 @@
+const { storage } = require('../../utils/auditContext');
+
+const joinOccurrence = query => query.leftJoin('public.recurring_charge_occurrences as occurrence',
+   'occurrence.transaction_id', 'customer_transactions.transaction_id');
+
 // Preserve ordinary work's owned-label joins. Only occurrence-backed fees may
 // appear without a staff/catalog/job selection.
-const validRelations = (query, db, staff = true) => query.andWhere(function () {
+const validRelations = (query, staff = true) => query.andWhere(function () {
    this.where(function () {
       this.whereNotNull('customer_jobs.customer_job_id').whereNotNull('customer_job_types.job_type_id');
       if (staff) this.whereNotNull('users.user_id').whereNotNull('customer_general_work_descriptions.general_work_description_id');
-   }).orWhereExists(db('public.recurring_charge_occurrences as ro').select(db.raw('1')).whereRaw('ro.transaction_id=customer_transactions.transaction_id AND ro.account_id=customer_transactions.account_id AND ro.customer_id=customer_transactions.customer_id'));
+   }).orWhere(function () {
+      this.whereColumn('occurrence.account_id', 'customer_transactions.account_id')
+         .whereColumn('occurrence.customer_id', 'customer_transactions.customer_id');
+   });
 });
 // A skipped recurring period keeps its nonbillable charge row and amount as
 // evidence (registers still show it), but it is never earned or billed. Money
@@ -16,7 +24,7 @@ const buildActiveTransactionsQuery = (db, accountID) => {
    return db
       .select(
          'customer_transactions.*',
-         db.raw('(SELECT plan_id FROM public.recurring_charge_occurrences o WHERE o.transaction_id=customer_transactions.transaction_id) AS recurring_plan_id'),
+         'occurrence.plan_id as recurring_plan_id',
          db.raw('customers.display_name as customer_name'),
          db.raw('users.display_name as logged_for_user_name'),
          'customer_general_work_descriptions.general_work_description',
@@ -24,6 +32,7 @@ const buildActiveTransactionsQuery = (db, accountID) => {
          'customer_job_types.job_description'
       )
       .from('customer_transactions')
+      .modify(joinOccurrence)
       .join('customers', function () {
          this.on('customer_transactions.customer_id', '=', 'customers.customer_id')
             .andOn('customers.account_id', '=', 'customer_transactions.account_id');
@@ -45,7 +54,31 @@ const buildActiveTransactionsQuery = (db, accountID) => {
          this.on('customer_jobs.job_type_id', '=', 'customer_job_types.job_type_id')
             .andOn('customer_job_types.account_id', '=', 'customer_jobs.account_id');
       })
-      .where('customer_transactions.account_id', accountID).modify(validRelations, db);
+      .where('customer_transactions.account_id', accountID).modify(validRelations);
+};
+
+// The unsearched count needs ownership and eligibility only. The ID sets
+// let Postgres check membership without fetching display rows for each charge.
+const countableTransactions = (db, accountID) => {
+   // In the request's all-business scope, the read views admit every physical
+   // work/job row. Counting needs none of their projected attribution columns.
+   const scope = storage.getStore();
+   const schema = scope?.billingScope && scope.billingEntityId == null ? 'public.' : '';
+   const ownedIds = (table, column) => db(table).select(column).where('account_id', accountID);
+   const jobs = db(schema + 'customer_jobs').select('customer_job_id', 'customer_id')
+      .where('account_id', accountID)
+      .whereIn('job_type_id', ownedIds('customer_job_types', 'job_type_id'));
+   const recurring = db('public.recurring_charge_occurrences').select('transaction_id', 'customer_id')
+      .where('account_id', accountID).whereNotNull('transaction_id');
+   return db(schema + 'customer_transactions').where('account_id', accountID)
+      .whereIn('customer_id', ownedIds('customers', 'customer_id'))
+      .andWhere(function () {
+         this.where(function () {
+            this.whereIn(['customer_job_id', 'customer_id'], jobs)
+               .whereIn('logged_for_user_id', ownedIds('users', 'user_id'))
+               .whereIn('general_work_description_id', ownedIds('customer_general_work_descriptions', 'general_work_description_id'));
+         }).orWhereIn(['transaction_id', 'customer_id'], recurring);
+      });
 };
 
 const applyTransactionsSearchFilter = (query, searchTerm) => {
@@ -89,13 +122,11 @@ const transactionsService = {
       const baseQuery = buildActiveTransactionsQuery(db, accountID);
       applyTransactionsSearchFilter(baseQuery, searchTerm);
 
-      const sortedQuery = baseQuery.clone().orderBy('customer_transactions.created_at', 'desc');
-
-      const dataQuery = sortedQuery.clone().limit(limit).offset(offset);
-
-      const countResult = await baseQuery.clone().clearSelect().count({ count: '*' }).first();
-
-      const transactions = await dataQuery;
+      // Searches can match the display labels, so keep those joins for that count.
+      const countQuery = searchTerm?.trim() ? baseQuery.clone().clearSelect() : countableTransactions(db, accountID);
+      const countResult = await countQuery.count({ count: '*' }).first();
+      const transactions = await baseQuery.orderBy('customer_transactions.created_at', 'desc')
+         .orderBy('customer_transactions.transaction_id', 'desc').limit(limit).offset(offset);
       const totalCount = Number(countResult?.count || 0);
 
       return { transactions, totalCount };
@@ -120,7 +151,7 @@ const transactionsService = {
       return db
          .select(
             'customer_transactions.*',
-         db.raw('(SELECT plan_id FROM public.recurring_charge_occurrences o WHERE o.transaction_id=customer_transactions.transaction_id) AS recurring_plan_id'),
+            'occurrence.plan_id as recurring_plan_id',
             'customers.business_name',
             'customers.customer_name',
             'customers.display_name',
@@ -134,6 +165,7 @@ const transactionsService = {
             'customer_job_types.estimated_straight_time'
          )
          .from('customer_transactions')
+         .modify(joinOccurrence)
          .join('customers', function () {
          this.on('customer_transactions.customer_id', '=', 'customers.customer_id')
             .andOn('customers.account_id', '=', 'customer_transactions.account_id');
@@ -148,47 +180,14 @@ const transactionsService = {
             .andOn('customer_job_types.account_id', '=', 'customer_jobs.account_id');
       })
          .where('customer_transactions.account_id', accountID)
-         .modify(validRelations, db, false)
+         .modify(validRelations, false)
          .andWhere('customer_transactions.transaction_date', '>=', start_date)
          .andWhere('customer_transactions.transaction_date', '<=', end_date);
    },
 
    getCustomerTransactionsByID(db, accountID, customerID) {
-      return db
-         .select(
-            'customer_transactions.*',
-         db.raw('(SELECT plan_id FROM public.recurring_charge_occurrences o WHERE o.transaction_id=customer_transactions.transaction_id) AS recurring_plan_id'),
-            db.raw('customers.display_name as customer_name'),
-            db.raw('users.display_name as logged_for_user_name'),
-            'customer_general_work_descriptions.general_work_description',
-            'customer_jobs.job_type_id',
-            'customer_job_types.job_description'
-         )
-         .from('customer_transactions')
-         .join('customers', function () {
-         this.on('customer_transactions.customer_id', '=', 'customers.customer_id')
-            .andOn('customers.account_id', '=', 'customer_transactions.account_id');
-      })
-         .leftJoin('users', function () {
-         this.on('customer_transactions.logged_for_user_id', '=', 'users.user_id')
-            .andOn('users.account_id', '=', 'customer_transactions.account_id');
-      })
-         .leftJoin('customer_general_work_descriptions', function () {
-         this.on('customer_transactions.general_work_description_id', '=', 'customer_general_work_descriptions.general_work_description_id')
-            .andOn('customer_general_work_descriptions.account_id', '=', 'customer_transactions.account_id');
-      })
-         .leftJoin('customer_jobs', function () {
-         this.on('customer_transactions.customer_job_id', '=', 'customer_jobs.customer_job_id')
-            .andOn('customer_jobs.account_id', '=', 'customer_transactions.account_id')
-            .andOn('customer_jobs.customer_id', '=', 'customer_transactions.customer_id');
-      })
-         .leftJoin('customer_job_types', function () {
-         this.on('customer_jobs.job_type_id', '=', 'customer_job_types.job_type_id')
-            .andOn('customer_job_types.account_id', '=', 'customer_jobs.account_id');
-      })
-         .where('customer_transactions.account_id', accountID)
+      return buildActiveTransactionsQuery(db, accountID)
          .where('customer_transactions.customer_id', customerID)
-         .modify(validRelations, db)
          .orderBy('customer_transactions.created_at', 'desc');
    },
 

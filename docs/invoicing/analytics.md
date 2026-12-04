@@ -31,7 +31,7 @@ All paths begin `/analytics`; `A=:accountID`, `U=:userID`.
 
 | Method | Path | Response / behavior |
 |---|---|---|
-| GET | `/billingPerformance/A/U` | `{status:200,billingPerformance:{version:2,period,definitions,totals,byEntity,unattributed_legacy_work,cohorts,attribution,work,events}}` |
+| GET | `/billingPerformance/A/U` | `{status:200,billingPerformance:{version:2,period,definitions,totals,byEntity,unattributed_legacy_work,cohorts,attribution,work,events,pagination}}` |
 | GET | `/billingPerformance/A/U/export` | CSV by default; `format=pdf` for PDF. Other formats 400. |
 | GET | `/clientRates/A/U` | `{clientRates:{version:2,definitions,clients,years,firm},status:200}`; `yearsBack=1..15`, default 6 |
 | GET | `/clientRates/A/U/export` | Customer/year CSV, including net issued, cohort hours, work entered, margin, cost basis and unknown-cost count |
@@ -45,6 +45,8 @@ All paths begin `/analytics`; `A=:accountID`, `U=:userID`.
 | POST | `/rateAgreement/A/U` | `{customerId,year,agreedRate,notes}`; returns saved agreement; no invoice repricing |
 
 Report query inputs: `entityId` positive ID or `all`/omitted for aggregate; `exclude` comma-separated customer IDs; `year` integer 1900–2100; optional ISO `start`, `end`, `asOf` date and `recordedThrough` UTC timestamp. `start>end`, invalid calendar dates/cutoffs, malformed entity/year or invalid yearsBack fail 400. Missing/foreign business is 404, wrong session account 403, no login 401, unexpected database/export failure 500. Empty periods/businesses are successful zero reports with null denominator-based rates. No locked/stale/double-submit states exist for these reads.
+
+Billing Performance JSON accepts `page` (default 1) and `limit` (default 50, maximum 500). Each of `cohorts`, `attribution`, `work` and `events` returns the requested page with its own `pagination[section]` containing `page`, `limit`, `totalItems` and `totalPages`. Totals cover the full filtered period on every page. Reuse `period.recordedThrough` across page requests to keep the same knowledge cutoff. CSV, PDF and the year-end packet retain their full-period scope.
 
 Billing Performance defaults to the requested/current calendar year, with As of the earlier of its end or today. Time Allocation and Capacity default to selected year-end; Time Allocation opens the prior year and Capacity opens the current year. WIP defaults to the billing calendar's today; job budgets are cumulative through As of. Client Rates uses a multi-year window ending in `year`; standalone UI defaults to the current year. WIP/budgets expose As of and Recorded through in their screens. Billing Performance exposes all dates. Historical service/issue/application distinctions remain in report definitions and exports.
 

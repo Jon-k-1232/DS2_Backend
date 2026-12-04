@@ -1,6 +1,7 @@
 const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const { id } = require('../../utils/ledgerAction');
+const { getPaginationParams, getPaginationMetadata } = require('../../utils/pagination');
 const { cents } = require('../payments/receipt-values');
 const { ruleError } = require('../payments/ledger-helpers');
 const dayjs = require('dayjs');
@@ -191,12 +192,39 @@ const buildArAgingCsvLines = rows => {
    return lines;
 };
 
+// Whole-period totals stay visible on every page. The four grids have
+// independent row counts and share the requested page and limit.
+function pageBillingDetails(data, { page, limit, offset }) {
+   const order = {
+      cohorts: (a, b) => b.invoice_id - a.invoice_id,
+      attribution: (a, b) => b.invoice_id - a.invoice_id || b.work_id - a.work_id,
+      work: (a, b) => b.work_id - a.work_id,
+      events: (a, b) => b.date.localeCompare(a.date) || (b.invoice_id ?? 0) - (a.invoice_id ?? 0)
+         || a.kind.localeCompare(b.kind) || (a.billing_entity_id ?? 0) - (b.billing_entity_id ?? 0) || a.amount - b.amount
+   };
+   const result = { ...data, pagination: {} };
+   for (const [section, compare] of Object.entries(order)) {
+      const rows = data[section];
+      result.pagination[section] = getPaginationMetadata(rows.length, page, limit);
+      result[section] = rows.sort(compare).slice(offset, offset + limit);
+   }
+   return result;
+}
+
 for (const suffix of ['', '/export']) {
    analyticsRouter.get(`/billingPerformance/:accountID/:userID${suffix}`, async (req, res) => {
       try {
          if (suffix && req.query.format && !['csv','pdf'].includes(req.query.format)) throw Object.assign(new Error('Export format must be csv or pdf.'), { statusCode:400 });
+         let pagination;
+         if (!suffix) {
+            try {
+               pagination = getPaginationParams({ limit: 50, ...req.query });
+            } catch (error) {
+               throw ruleError(error.message, 400);
+            }
+         }
          const data = await analyticsService.getBillingPerformance(req.app.get('db'), Number(req.params.accountID), reportOptions(req));
-         if (!suffix) return res.send({ status:200, billingPerformance:data });
+         if (!suffix) return res.send({ status:200, billingPerformance:pageBillingDetails(data, pagination) });
          if (req.query.format === 'pdf') {
             const bytes = await performancePdf(data);
             return res.type('application/pdf').set('Content-Disposition','attachment; filename="billing_performance.pdf"').send(bytes);

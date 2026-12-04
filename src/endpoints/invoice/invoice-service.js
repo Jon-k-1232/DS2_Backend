@@ -43,18 +43,32 @@ const rolledIntoLastBill = (parent, lastBillDate) =>
  * Keep every matching charge: one outside the period vetoes the payment even
  * when another charge in the same note qualifies.
  */
-const unbilledLinkedCharges = (db, accountID, customerIDs) => db('customer_payments as draw_payment')
-   .where('draw_payment.account_id', accountID)
-   .modify(q => { if (customerIDs.length) q.whereIn('draw_payment.customer_id', customerIDs); })
-   .whereRaw("strpos(draw_payment.note, '[retainer_draw:') > 0")
-   .joinRaw("CROSS JOIN LATERAL regexp_matches(draw_payment.note, ?, 'g') AS draw(marker)", [String.raw`\[retainer_draw:(-?[0-9]+)\]`])
-   .join('customer_transactions as linked_charge', function () {
-      this.on('linked_charge.account_id', 'draw_payment.account_id')
-         .on('linked_charge.customer_id', 'draw_payment.customer_id')
-         .on(db.raw('linked_charge.retainer_id::text = draw.marker[1]'));
-   })
-   .whereNull('linked_charge.customer_invoice_id')
-   .whereNotNull('linked_charge.retainer_id');
+const unbilledLinkedCharges = (db, accountID, customerIDs) => {
+   const restrictCustomers = (q, column) => {
+      if (customerIDs.length) q.whereIn(column, customerIDs);
+   };
+   const drawMarkers = db('customer_payments as draw_payment')
+      .select('payment_id', 'account_id', 'customer_id')
+      .select(db.raw("(regexp_matches(draw_payment.note, ?, 'g'))[1] AS draw_id", [String.raw`\[retainer_draw:(-?[0-9]+)\]`]))
+      .where('draw_payment.account_id', accountID)
+      .modify(restrictCustomers, 'draw_payment.customer_id')
+      .whereRaw("strpos(draw_payment.note, '[retainer_draw:') > 0");
+
+   // Expand each filtered note once before joining work. Materializing only
+   // IDs prevents a join plan from rerunning the regex for each charge.
+   // An empty ID list means all customers in this account (eligibility grid).
+   return db('draw_markers as draw_payment')
+      .withMaterialized('draw_markers', drawMarkers)
+      .join('customer_transactions as linked_charge', function () {
+         this.on('linked_charge.account_id', 'draw_payment.account_id')
+            .on('linked_charge.customer_id', 'draw_payment.customer_id')
+            .on(db.raw('linked_charge.retainer_id::text = draw_payment.draw_id'));
+      })
+      .where('linked_charge.account_id', accountID)
+      .modify(restrictCustomers, 'linked_charge.customer_id')
+      .whereNull('linked_charge.customer_invoice_id')
+      .whereNotNull('linked_charge.retainer_id');
+};
 
 // Eligibility and pricing must test every still-unbilled charge linked to the payment.
 const paymentWorkPeriod = (db, accountID, customerIDs, options) => {

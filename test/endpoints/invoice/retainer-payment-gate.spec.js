@@ -86,6 +86,7 @@ describe('getPaymentsByCustomerID — the auto retainer payment follows its unbi
       const ids = Array.from({ length: 310 }, (_, i) => i + 1);
       const lookup = Object.fromEntries(ids.map(id => [id, { ...marker, customer_invoice_id: 500 + id }]));
       const { sql } = await paymentsSql(lookup, { billingDate: '2026-12-31' }, ids);
+      expect(sql).to.include('"draw_markers" as materialized (select');
       expect(sql.match(/regexp_matches\(/g)).to.have.length(1);
       expect(sql.match(/"customer_transactions" as "linked_charge"/g)).to.have.length(1);
       expect(sql.match(/"customer_payments"\."payment_id" in \(/g)).to.have.length(1);
@@ -100,8 +101,8 @@ describe('getPaymentsByCustomerID — the auto retainer payment follows its unbi
 
    it('matches the same literal IDs as the old position test, including every marker in free-form notes', async () => {
       const { sql, bindings: [pattern] } = await paymentsSql({}, { billingDate: '2026-12-31' });
-      expect(sql).to.include("regexp_matches(draw_payment.note, ?, 'g')");
-      expect(sql).to.include('linked_charge.retainer_id::text = draw.marker[1]');
+      expect(sql).to.include("(regexp_matches(draw_payment.note, ?, 'g'))[1] AS draw_id");
+      expect(sql).to.include('linked_charge.retainer_id::text = draw_payment.draw_id');
       const ids = [-2147483648, -4, 0, 4, 41, 2147483647];
       for (const note of [null, 'ordinary', '[retainer_draw:004] [retainer_draw:+4] [retainer_draw:-0]',
          '[retainer_draw:41][retainer_draw:4] again [retainer_draw:41]', '[retainer_draw:999999999999999999999]',
@@ -129,8 +130,9 @@ describe('captureIssue — a held-back auto retainer payment is not locked onto 
    it('payments: issuance boundary, minus unstamped payments of still-unbilled entries', async () => {
       const payments = (await run()).find(q => /from "customer_payments"/.test(q.sql));
       expect(payments.sql).to.include('created_at <= (SELECT issued_at FROM invoice_issues WHERE account_id=? AND invoice_id=?)');
-      expect(payments.sql).to.include('and not ("customer_payments"."customer_invoice_id" is null and "customer_payments"."payment_id" in (select "draw_payment"."payment_id"');
-      expect(payments.sql).to.include('linked_charge.retainer_id::text = draw.marker[1]');
+      expect(payments.sql).to.include('and not ("customer_payments"."customer_invoice_id" is null and "customer_payments"."payment_id" in (with "draw_markers" as materialized (');
+      expect(payments.sql).to.include('select "draw_payment"."payment_id" from "draw_markers" as "draw_payment"');
+      expect(payments.sql).to.include('linked_charge.retainer_id::text = draw_payment.draw_id');
       expect(payments.sql).not.to.include('transaction_date');
    });
 

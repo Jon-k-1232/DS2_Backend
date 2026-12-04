@@ -21,8 +21,7 @@ const TABLES = {legacy_work_cost_estimates:'estimate_id',recurring_plan_cutovers
    customer_payments_processed:'payment_id',timesheet_entries:'timesheet_entry_id',
    ai_time_tracker_transaction_suggestions:'suggestion_id',ai_category_training_examples:'training_id'
 };
-const INDIRECT=new Set(['invoice_history','invoice_revisions','invoice_statement_members','invoice_exceptions','invoice_exception_payments','duplicate_history',
-   'timesheet_entries','ai_time_tracker_transaction_suggestions','ai_category_training_examples']);
+const INDIRECT=new Set(['invoice_history','invoice_revisions','invoice_statement_members','invoice_exceptions','invoice_exception_payments','duplicate_history']);
 const money = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const utcTimestamp = value => typeof value==='string' && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value) ? value.replace(' ','T')+'Z' : value;
 const phoenixDay = value => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Phoenix', year:'numeric', month:'2-digit', day:'2-digit' }).format(new Date(value));
@@ -142,11 +141,16 @@ async function fullHistory(db, accountId, customerId, options={}) {
    // client's history includes it only when it supports that client's atomic
    // posting (for example, allocating an invoice number during finalization).
    // Otherwise another client's numbering changes can bury this client's work.
-   const clientPostings=db('audit_events').select('transaction_id').where({account_id:accountId})
-      .where(q=>q.where('customer_id',customerId).orWhere('previous_customer_id',customerId));
-   const events=await db('audit_events').where({account_id:accountId}).where(q=>q.where('customer_id',customerId)
-      .orWhere('previous_customer_id',customerId)
-      .orWhere(q=>q.whereIn('entity',companyTables).whereIn('transaction_id',clientPostings))).orderBy('event_id');
+   const clientEvents = column => db('audit_events').select('event_id', 'transaction_id')
+      .where({ account_id: accountId, [column]: customerId });
+   const companyEvents = db('audit_events').select('event_id').where({ account_id: accountId })
+      .whereIn('entity', companyTables)
+      .whereIn('transaction_id', db('client_events').select('transaction_id'));
+   // Deduplicate narrow IDs before loading the potentially large before/after images.
+   const events = await db('audit_events')
+      .with('client_events', clientEvents('customer_id').unionAll(clientEvents('previous_customer_id')))
+      .whereIn('event_id', db('client_events').select('event_id').union(companyEvents))
+      .orderBy('event_id');
    const legacy=new Map((await db('legacy_financial_entity_attributions').where({account_id:accountId,customer_id:customerId})).map(r=>[`${r.table_name}:${r.record_id}`,r.billing_entity_id]));
    const openingScopes=new Map((await db('legacy_billing_scopes').where({account_id:accountId,customer_id:customerId})).map(r=>[`${r.table_name}:${r.record_id}`,r.billing_entity_id]));
    const inScope=e=>{
@@ -160,7 +164,13 @@ async function fullHistory(db, accountId, customerId, options={}) {
       // to_jsonb preserves timestamp microseconds and decimal amounts, unlike
       // JS Date conversion; essential for the statement creation-time gate.
       const query=db({[table]:`public.${table}`}).select(db.raw('to_jsonb(??) AS row',[table])).where({account_id:accountId});
-      if(INDIRECT.has(table))query.whereRaw('ds2_audit_customer(?,to_jsonb(??))=?',[table,table,customerId]);
+      if (table === 'timesheet_entries' || table === 'ai_time_tracker_transaction_suggestions') {
+         query.where('suggested_customer_id', customerId);
+      } else if (table === 'ai_category_training_examples') {
+         // ds2_audit_customer derives training ownership from its posted transaction.
+         query.whereIn('transaction_id', db('public.customer_transactions').select('transaction_id')
+            .where({account_id:accountId, customer_id:customerId}));
+      } else if(INDIRECT.has(table))query.whereRaw('ds2_audit_customer(?,to_jsonb(??))=?',[table,table,customerId]);
       else query.where({customer_id:customerId});
       const rows=await query;
       state[table]=new Map(rows.map(({row})=>[key.split(':').map(k=>String(row[k])).join(':'),exact(row)]));
