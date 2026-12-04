@@ -47,8 +47,8 @@ describe('analytics snapshot loader', () => {
   expect(calls[0].sql).to.equal(beginSql);
   expect(calls.at(-1).sql).to.equal('COMMIT;');
   const reads = calls.filter(c => tableRead.test(c.sql));
-  expect(reads).to.have.length(30);
-  expect(new Set(reads.map(c => c.sql.match(tableRead)[2])).size).to.equal(30);
+  expect(reads).to.have.length(31);
+  expect(new Set(reads.map(c => c.sql.match(tableRead)[2])).size).to.equal(31);
   for (const c of reads) expect(c.values[0]).to.equal(17);
   expect(reads.find(c => c.sql.match(tableRead)[2] === 'invoice_issues').sql).to.include('invoice_date <= $3');
   expect(db.client.pool.numUsed()).to.equal(0);
@@ -69,6 +69,10 @@ describe('analytics snapshot loader', () => {
   expect(read('client_refunds').sql).to.include('effective_date BETWEEN $3 AND $4');
   expect(read('timesheet_entries').sql).to.include('date <= $3');
   expect(read('invoice_issues').sql).not.to.include('invoice_date <=');
+  expect(read('ar_derivations').sql).to.include("manifest->'exactReductions' AS exact_reductions");
+  expect(read('customer_invoices').sql).to.include('beginning_balance');
+  expect(read('ar_obligations').sql).to.include('source_kind');
+  expect(read('ar_applications').sql).to.include('compatibility_writeoff_id');
   expect(read('customer_transactions').sql).not.to.include('transaction_date <');
   calls.length=0;
   await model.load(db,1,input);
@@ -80,7 +84,7 @@ describe('analytics snapshot loader', () => {
   setup();
   await db.transaction(async trx => {
    await model.load(trx, 1);
-   expect(calls.filter(c => tableRead.test(c.sql))).to.have.length(30);
+   expect(calls.filter(c => tableRead.test(c.sql))).to.have.length(31);
    expect(calls.some(c => /pg_export_snapshot|^SET TRANSACTION|^COMMIT|^ROLLBACK/i.test(c.sql))).to.be.false;
    expect(db.client.pool.numUsed()).to.equal(1);
    expect(new Set(calls.map(c => c.connection)).size).to.equal(1);
@@ -182,6 +186,7 @@ describe('analytics snapshot loader', () => {
    customer_retainers_and_prepayments:[{...base, retainer_id:1, parent_retainer_id:null, starting_amount:-100, form_of_payment:'check'}],
    retainer_events:[{...base, event_id:2, root_retainer_id:1, kind:'refund', amount:10, balance_delta:10, event_date:'2025-03-03'}],
    billing_credit_transfers:[{transfer_id:'tx', billing_entity_id:2, source_retainer_id:1, destination_retainer_id:2, amount:2}],
+   ar_derivations:[],
    ar_obligations:[{obligation_id:2, billing_entity_id:2, original_invoice_id:5}],
    ar_applications:[{...base, application_id:11, obligation_id:2, receipt_id:1, credit_id:null, direction:1,
     amount:14, reversal_of:null, source_kind:'receipt', source_key:'receipt/1', compatibility_payment_id:null, effective_date:'2025-03-01'}],
@@ -239,7 +244,7 @@ describe('analytics snapshot loader', () => {
   }
   expect(await outputs(narrow)).to.deep.equal(await outputs(full));
   projected = false;
-  const reportReads = { getBillingPerformance:29, getClientRates:27, getTimeAllocation:15, getWipAging:11, getJobBudgets:10, getTaxSeasonCapacity:8 };
+  const reportReads = { getBillingPerformance:30, getClientRates:28, getTimeAllocation:15, getWipAging:11, getJobBudgets:10, getTaxSeasonCapacity:8 };
   for (const [method, expectedReads] of Object.entries(reportReads)) {
    calls.length = 0;
    const expected = await service[method](() => agreements, 1, cutoff, full);

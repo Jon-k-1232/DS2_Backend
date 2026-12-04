@@ -4,7 +4,7 @@
 const { finish, runBatches, mapRows, filterRows } = require('../../utils/cooperative');
 const { billedHours } = require('../../utils/timeAmounts');
 const context = require('../billingEntities/entity-context');
-const { ruleError } = require('../payments/ledger-helpers');
+const { ruleError, parseReversalOf } = require('../payments/ledger-helpers');
 const { day, date, today, utcTimestamp } = require('../payments/receipt-values');
 const { billingDateToday } = require('../invoice/billingDate');
 const round = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
@@ -61,6 +61,7 @@ const TABLES = {
  invoices:['customer_invoices','customer_invoice_id'], issues:['invoice_issues','invoice_id'],
  payments:['customer_payments','payment_id'], writeoffs:['customer_writeoffs','writeoff_id'],
  retainers:['customer_retainers_and_prepayments','retainer_id'], retainerEvents:['retainer_events','event_id'],
+ derivations:['ar_derivations','derivation_id'],
  transfers:['billing_credit_transfers','transfer_id'], obligations:['ar_obligations','obligation_id'],
  applications:['ar_applications','application_id'], receipts:['payment_receipts','receipt_id'],
  creditLots:['client_credit_lots','credit_id'], creditEvents:['client_credit_events','event_id'],
@@ -91,15 +92,16 @@ const MUTABLE = new Set(['work','trackers','invoices','payments','writeoffs','re
 const PROJECTIONS={
  work:'transaction_id,customer_id,customer_job_id,customer_invoice_id,logged_for_user_id,general_work_description_id,transaction_date,transaction_type,quantity,unit_cost,total_transaction,is_transaction_billable,is_excess_to_subscription,billing_entity_id,source_timesheet_entry_id,actual_duration_minutes,duration_source,cost_rate_snapshot,cost_rate_source,cost_snapshot_at,standard_value_snapshot,created_at',
  trackers:'timesheet_entry_id,suggested_customer_id,matched_user_id,employee_name,date,entity,category,duration,is_processed,is_deleted,billing_entity_id,cost_rate_snapshot,cost_rate_source,cost_snapshot_at,standard_value_snapshot,created_at',
- invoices:'customer_invoice_id,parent_invoice_id,customer_id,billing_entity_id,invoice_number,invoice_date,invoice_file_location,total_charges,total_write_offs,created_at',
+ invoices:'customer_invoice_id,parent_invoice_id,customer_id,billing_entity_id,invoice_number,invoice_date,invoice_file_location,beginning_balance,total_charges,total_write_offs,created_at',
  issues:'invoice_id,billing_entity_id,issued_at,payload',
  payments:'payment_id,customer_id,billing_entity_id,customer_invoice_id,retainer_id,payment_date,payment_amount,form_of_payment,note,created_at',
  writeoffs:'writeoff_id,customer_id,billing_entity_id,customer_invoice_id,writeoff_date,writeoff_amount,created_at',
  retainers:'retainer_id,parent_retainer_id,customer_id,billing_entity_id,starting_amount,form_of_payment,created_at',
  retainerEvents:'event_id,customer_id,billing_entity_id,root_retainer_id,kind,amount,balance_delta,event_date,created_at',
  transfers:'transfer_id,billing_entity_id,source_retainer_id,destination_retainer_id,amount,created_at',
- obligations:'obligation_id,billing_entity_id,original_invoice_id,created_at',
- applications:'application_id,customer_id,billing_entity_id,obligation_id,receipt_id,credit_id,amount,direction,reversal_of,source_kind,source_key,compatibility_payment_id,effective_date,created_at',
+ derivations:"derivation_id,billing_entity_id,manifest->'exactReductions' AS exact_reductions,created_at",
+ obligations:'obligation_id,billing_entity_id,original_invoice_id,source_kind,created_at',
+ applications:'application_id,customer_id,billing_entity_id,obligation_id,receipt_id,credit_id,amount,direction,reversal_of,source_kind,source_key,compatibility_payment_id,compatibility_writeoff_id,carrying_invoice_id,effective_date,reason,created_at',
  receipts:'receipt_id,customer_id,billing_entity_id,amount,receipt_date,source_kind,created_at',
  creditLots:'credit_id,origin_receipt_id,customer_id,billing_entity_id,amount,kind,source_key,effective_date,created_at',
  creditEvents:'event_id,billing_entity_id,credit_id,amount,direction,effective_date,created_at',
@@ -234,7 +236,7 @@ function* prepareSteps(d, reportName) {
  const visibleCustomer=c=>!excluded.has(Number(c));
  for(const [name,[table,key]] of Object.entries(TABLES)) {
   if(name==='jobs' && reportName && reportName!=='jobBudgets')continue;
-  if(!['entities','legacyScopes','attributions','estimates'].includes(name))d[name]=yield* mapRows(d[name], r=>({...r,billing_entity_id:effective(table,key,r)}));
+  if(!['entities','legacyScopes','attributions','estimates','derivations'].includes(name))d[name]=yield* mapRows(d[name], r=>({...r,billing_entity_id:effective(table,key,r)}));
  }
  d.trackers=yield* mapRows(d.trackers, t=>{
   const scope=legacy.get(`timesheet_entries/${t.timesheet_entry_id}`);
@@ -519,7 +521,7 @@ function* prepareCollections(d,docs,rootFor) {
   else {const cash=take(e.root,e.amount);if(e.kind==='draw')paymentCash.set(e.id,cash);if(e.kind==='transfer')add(e.destination,e.amount,cash);}
  }
  const manualReceipts=new Set(d.receipts.filter(r=>r.source_kind==='manual').map(r=>String(r.receipt_id)));
- const manualPayments=new Set();
+ const manualPayments=new Set(), linkedPayments=new Set();
  const receiptOf=a=>a?.receipt_id ?? lots.get(String(a?.credit_id))?.origin_receipt_id;
  const pendingInvoices = new Set();
  for(const app of d.applications){
@@ -528,7 +530,16 @@ function* prepareCollections(d,docs,rootFor) {
    const match = /^issue-pending\/([^/]+)\//.exec(app.source_key);
    if (match) pendingInvoices.add(match[1]);
   }
-  const receipt=receiptOf(app) ?? receiptOf(apps.get(String(app.reversal_of)));
+  const original=apps.get(String(app.reversal_of));
+  if(app.compatibility_payment_id)linkedPayments.add(app.compatibility_payment_id);
+  // Compatibility sync names the NSF row in the signed reversal's reason.
+  // Edits and rebills also reverse allocations on the same original payment.
+  if(original?.compatibility_payment_id){
+   const nsfId=/^Legacy payment reversal #(\d+)$/.exec(app.reason)?.[1];
+   const nsf=payments.get(nsfId);
+   if(nsf && parseReversalOf(nsf.note)?.paymentId===original.compatibility_payment_id)linkedPayments.add(nsf.payment_id);
+  }
+  const receipt=receiptOf(app) ?? receiptOf(original);
   if(app.compatibility_payment_id && manualReceipts.has(String(receipt)))manualPayments.add(String(app.compatibility_payment_id));
  }
  const manualPosting=p=>manualPayments.has(String(p.payment_id)) || (Number(p.payment_amount)>0 &&
@@ -542,7 +553,7 @@ function* prepareCollections(d,docs,rootFor) {
  for(const r of d.retainers.filter(r=>valid(r) && !r.parent_retainer_id && String(r.form_of_payment).toLowerCase()!=='transfer'))d.cashEvents.push({date:depositDay(r.created_at),customer_id:r.customer_id,billing_entity_id:r.billing_entity_id,amount:-cents(r.starting_amount),kind:'retainer deposit',source:`retainer/${r.retainer_id}`});
  const receipts=map(d.receipts,'receipt_id');
  for(const e of d.receiptEvents.filter(e=>valid(e) && ['reversed','cancelled'].includes(e.kind))){const r=receipts.get(String(e.receipt_id));if(r?.source_kind==='manual')d.cashEvents.push({date:day(e.effective_date),customer_id:e.customer_id,billing_entity_id:e.billing_entity_id,amount:-cents(r.amount),kind:'cash reversal',source:`receipt-event/${e.event_id}`});}
- d.collectionEvents=[];const linkedPayments=new Set();
+ d.collectionEvents=[];
  const pendingBudgets=new Map();
  for(const doc of d.documents){
   const rows=doc.payload.payments?.allPaymentRecords || doc.payload.payments?.paymentRecords || [];
@@ -564,7 +575,7 @@ function* prepareCollections(d,docs,rootFor) {
   else if(a.receipt_id || lot?.kind==='held_receipt'){cash=amount;kind='receipt-backed application';}
   else if(a.compatibility_payment_id){
    const p=payments.get(String(a.compatibility_payment_id));
-   if(p){linkedPayments.add(p.payment_id);const total=Math.abs(cents(p.payment_amount));cash=total?Math.round(amount*Math.abs(paymentCash.get(p.payment_id)||0)/total):0;retainer=p.retainer_id?amount:0;kind=p.retainer_id?'receipt-backed retainer draw':'legacy payment application';}
+   if(p){const total=Math.abs(cents(p.payment_amount));cash=total?Math.round(amount*Math.abs(paymentCash.get(p.payment_id)||0)/total):0;retainer=p.retainer_id?amount:0;kind=p.retainer_id?'receipt-backed retainer draw':'legacy payment application';}
   }else if(a.source_kind==='legacy_pending_payment'){
    const budget=pendingBudgets.get(Number(String(a.source_key).split('/')[1]));
    if(budget?.total>0){cash=Math.round(amount*Math.max(0,Math.min(budget.cash,budget.total))/budget.total);retainer=Math.round(amount*Math.max(0,Math.min(budget.retainer,budget.total))/budget.total);kind='pending source payments applied at issue';}
@@ -583,27 +594,88 @@ function* prepareCollections(d,docs,rootFor) {
   }
   const result={cash,retainer,kind};applicationFunding.set(key,result);return result;
  }
+ const exactReductions=new Map();
+ for(const derivation of d.derivations || []){
+  for(const split of derivation.exact_reductions || [])exactReductions.set(split.paymentId,split);
+ }
+ const allocatedWriteoffs=new Set(), mixedCarriers=new Map();
+ for(const doc of d.documents){
+  const opening=cents(doc.parent.beginning_balance);
+  if(opening!==0)mixedCarriers.set(doc.id,{opening,charges:doc.net,events:[]});
+ }
  for(const a of d.applications.filter(valid).sort((a,b)=>Number(a.application_id)-Number(b.application_id))){
   yield;
   const obligation=obligations.get(String(a.obligation_id)),amount=cents(a.amount)*Number(a.direction);
   const {cash,retainer,kind}=fundingFor(a);
-  const invoiceId=obligation?.original_invoice_id;
+  // An unresolved opening can name the oldest statement solely as evidence of age.
+  const unresolved=obligation?.source_kind==='legacy_unresolved';
+  const invoiceId=unresolved?null:obligation?.original_invoice_id;
+  const date=day(a.effective_date),doc=docs.get(String(invoiceId));
+  const original=apps.get(String(a.reversal_of)) || a;
+  const writeoff=original.compatibility_writeoff_id!=null || original.source_kind==='legacy_writeoff';
+  if(original.compatibility_writeoff_id!=null)allocatedWriteoffs.add(original.compatibility_writeoff_id);
+  if(date<=o.asOf){
+   if(doc){
+    doc.collected+=cash;
+    if(writeoff)doc.writeoffs+=amount;
+    const own=mixedCarriers.get(doc.id);
+    if(own)own.charges-=amount;
+   }
+   const carrier=mixedCarriers.get(a.carrying_invoice_id);
+   if(carrier && invoiceId!=null && invoiceId!==a.carrying_invoice_id)carrier.opening-=amount;
+  }
   const noncash=kind==='legacy NSF cancellation'?0:amount-cash;
-  d.collectionEvents.push({date:day(a.effective_date),customer_id:a.customer_id,billing_entity_id:a.billing_entity_id,invoice_id:invoiceId,cash,retainer,noncash,amount,kind,source:a.source_kind,application_id:a.application_id});
+  d.collectionEvents.push({date,customer_id:a.customer_id,billing_entity_id:a.billing_entity_id,invoice_id:invoiceId,cash,retainer,noncash,amount,kind,source:a.source_kind,application_id:a.application_id,
+   unresolved,unattributed:doc?0:cash,unattributedWriteoff:!doc && writeoff?amount:0});
  }
- // Exact invoice-linked compatibility payments not represented in the new
- // subledger still count once; unlinked receipts stay out of collections.
+ d.writeoffEvents=d.writeoffs.filter(valid).map(w=>({date:day(w.writeoff_date),customer_id:w.customer_id,billing_entity_id:w.billing_entity_id,amount:-cents(w.writeoff_amount),invoice_id:rootFor(w.customer_invoice_id)?.customer_invoice_id,writeoff_id:w.writeoff_id,kind:w.customer_invoice_id?'bad debt write-off':'prebill concession'}));
+ for(const w of d.writeoffEvents){
+  if(w.date>o.asOf || w.kind!=='bad debt write-off' || allocatedWriteoffs.has(w.writeoff_id))continue;
+  const doc=docs.get(String(w.invoice_id));
+  if(doc){
+   doc.writeoffs+=w.amount;
+   const mixed=mixedCarriers.get(doc.id);
+   if(mixed)mixed.charges-=w.amount;
+  }
+ }
  for(const p of d.payments.filter(valid)){
   yield;
   if(manualPosting(p) || linkedPayments.has(p.payment_id) || !p.customer_invoice_id || ['Receipt application','Receipt credit'].includes(p.form_of_payment))continue;
-  const doc=docs.get(String(rootFor(p.customer_invoice_id)?.customer_invoice_id));if(!doc)continue;
+  const originalId=Number(p.payment_amount)>0?parseReversalOf(p.note)?.paymentId:null;
+  const original=payments.get(String(originalId));
+  const split=exactReductions.get(originalId || p.payment_id);
+  const doc=docs.get(String(split?.invoiceId ?? rootFor(original?.customer_invoice_id || p.customer_invoice_id)?.customer_invoice_id));
+  if(!doc)continue;
   if(pendingInvoices.has(String(doc.id)))continue;
-  const cash=paymentCash.get(p.payment_id)||0;
-  d.collectionEvents.push({date:day(p.payment_date)>doc.date?day(p.payment_date):doc.date,customer_id:p.customer_id,billing_entity_id:p.billing_entity_id,invoice_id:doc.id,cash,noncash:-cents(p.payment_amount)-cash,amount:-cents(p.payment_amount),kind:'legacy exact invoice link',source:p.retainer_id?'retainer_draw':'legacy_payment'});
+  const cash=paymentCash.get(p.payment_id)||0,mixed=mixedCarriers.get(doc.id);
+  const event={date:day(p.payment_date)>doc.date?day(p.payment_date):doc.date,customer_id:p.customer_id,billing_entity_id:p.billing_entity_id,invoice_id:doc.id,cash,noncash:-cents(p.payment_amount)-cash,amount:-cents(p.payment_amount),kind:mixed?'legacy mixed carrier':'legacy exact invoice link',source:p.retainer_id?'retainer_draw':'legacy_payment',payment_id:p.payment_id};
+  d.collectionEvents.push(event);
+  if(event.date>o.asOf)continue;
+  if(split){
+   // A reconstructed opening can document only part of an independent check.
+   // A retainer draw contributes its original cash fraction on that part.
+   const face=Math.abs(cents((original || p).payment_amount));
+   const applied=face?Math.round(Math.abs(cash)*Math.min(face,split.amountCents)/face)*Math.sign(cash):0;
+   doc.collected+=applied;
+   event.unattributed=cash-applied;
+  }else if(mixed)mixed.events.push(event);
+  else doc.collected+=cash;
  }
- for(const e of d.collectionEvents)if(e.date<=o.asOf){const doc=docs.get(String(e.invoice_id));if(doc)doc.collected+=e.cash;}
- d.writeoffEvents=d.writeoffs.filter(valid).map(w=>({date:day(w.writeoff_date),customer_id:w.customer_id,billing_entity_id:w.billing_entity_id,amount:-cents(w.writeoff_amount),invoice_id:rootFor(w.customer_invoice_id)?.customer_invoice_id,kind:w.customer_invoice_id?'bad debt write-off':'prebill concession'}));
- for(const w of d.writeoffEvents)if(w.date<=o.asOf && w.kind==='bad debt write-off'){const doc=docs.get(String(w.invoice_id));if(doc)doc.writeoffs+=w.amount;}
+ for(const [invoiceId,mixed] of mixedCarriers){
+  // Only the cumulative cash above the remaining carried balance can prove a
+  // collection on new charges. Several checks share the same opening and face.
+  const doc=docs.get(String(invoiceId));
+  const provable=received=>Math.min(Math.max(0,mixed.charges),Math.max(0,received-Math.max(0,mixed.opening)));
+  let received=0;
+  for(const event of mixed.events.sort((a,b)=>a.date.localeCompare(b.date) || a.payment_id-b.payment_id)){
+   yield;
+   const before=provable(received);
+   received+=event.cash;
+   const applied=provable(received)-before;
+   doc.collected+=applied;
+   event.unattributed=event.cash-applied;
+  }
+ }
  d.refundEvents=[...d.refunds.map(r=>({date:day(r.effective_date),customer_id:r.customer_id,billing_entity_id:r.billing_entity_id,amount:cents(r.amount),kind:'client credit refund'})),...d.retainerEvents.filter(r=>r.kind==='refund').map(r=>({date:day(r.event_date),customer_id:r.customer_id,billing_entity_id:r.billing_entity_id,amount:cents(r.amount),kind:'retainer refund'}))].filter(valid);
  const changesByCredit = new Map();
  for (const event of d.creditEvents) {
@@ -639,6 +711,7 @@ function summarize(d, override={}) {
  const refund=rows('refundEvents').filter(r=>match(r) && period(r));
  const writeoffs=rows('writeoffEvents').filter(r=>match(r) && period(r));
  const net=sum(events,e=>e.net),cohortNet=sum(docs,r=>r.net_after_corrections),standard=sum(docs,r=>r.standard),labor=sum(docs,r=>r.labor),collected=sum(docs,r=>r.collected),badDebt=sum(docs,r=>r.writeoffs);
+ const collectible=cohortNet-badDebt;
  const unknown=sum(docs,r=>r.unknown_count);
  const estimated=sum(docs,r=>r.estimated_count);
  return {
@@ -652,7 +725,8 @@ function summarize(d, override={}) {
   writeoffs:sum(writeoffs.filter(r=>r.kind==='bad debt write-off'),r=>r.amount)/100,entered_prebill_concessions:sum(writeoffs.filter(r=>r.kind==='prebill concession'),r=>r.amount)/100,
   retainer_use:sum(collection,r=>r.retainer ?? (r.source==='retainer_draw'?r.amount:0))/100,
   cohort_net_billed:cohortNet/100,cohort_standard_value:standard/100,cohort_hours:round(sum(docs,r=>r.hours)),cohort_collected:collected/100,cohort_writeoffs:badDebt/100,
-  billing_realization_pct:standard>0?round(cohortNet/standard*100):null,collection_realization_pct:cohortNet-badDebt>0?round(collected/(cohortNet-badDebt)*100):null,
+  billing_realization_pct:standard>0?round(cohortNet/standard*100):null,collection_realization_pct:collectible>0?round(collected/collectible*100):null,
+  applied_receipts:collected/100,collectible_charges:collectible/100,unattributed:sum(collection,r=>r.unattributed || 0)/100,unattributed_writeoffs:sum(collection,r=>r.unattributedWriteoff || 0)/100,
   known_labor_cost:labor/100,labor_cost:unknown?null:labor/100,margin:unknown?null:(cohortNet-labor)/100,margin_pct:unknown || cohortNet<=0?null:round((cohortNet-labor)/cohortNet*100),
   cost_status:unknown?'unknown':estimated?'estimated':'recorded',estimated_cost_count:estimated,unknown_cost_count:unknown,estimated_labor_cost:sum(docs,r=>r.estimated_labor)/100,unknown_cost_standard_value:sum(docs,r=>r.unknown_standard)/100,
   recurring_fees:sum(docs,r=>r.recurring_fee)/100,fixed_fees:sum(docs,r=>r.fixed_fee)/100,entries:work.length,issued_statements:docs.length
@@ -672,13 +746,20 @@ const DEFINITIONS={
 function report(d) {
  const o=d.options;
  const docs=d.documents.filter(r=>(o.entityId==null || r.billing_entity_id===o.entityId) && r.date>=o.start && r.date<=o.end);
+ const collectionEvents=d.collectionEvents.flatMap(e=>{
+  if(!e.unattributed)return [{...e,amount:e.cash/100}];
+  const applied=e.cash-e.unattributed;
+  const kind=e.unresolved?'receipt on unresolved legacy obligation':'unattributed applied receipts';
+  const uncertain={...e,invoice_id:null,kind,amount:e.unattributed/100};
+  return applied?[{...e,amount:applied/100},uncertain]:[uncertain];
+ });
  return {version:2,period:{start:o.start,end:o.end,asOf:o.asOf,recordedThrough:o.recordedThrough,entityId:o.entityId,entity:o.entityId?d.entityName(o.entityId):'All businesses'},definitions:DEFINITIONS,
   totals:summarize(d),byEntity:d.entities.filter(e=>o.entityId==null || e.billing_entity_id===o.entityId).map(e=>({entity_id:e.billing_entity_id,name:e.name,active:e.active,...summarize(d,{entityId:e.billing_entity_id})})),
   unattributed_legacy_work:{value:sum(d.work.filter(w=>w.worked_for_entity_id==null && w.date>=o.start && w.date<=o.end && w.date<=o.asOf),w=>w.standard)/100,hours:round(sum(d.work.filter(w=>w.worked_for_entity_id==null && w.date>=o.start && w.date<=o.end && w.date<=o.asOf),w=>w.hours))},
   cohorts:docs.map(r=>({invoice_id:r.id,invoice_number:r.number,customer_id:r.customer_id,issue_date:r.date,billed_by:d.entityName(r.billing_entity_id),billing_entity_id:r.billing_entity_id,gross_billed:r.gross/100,prebill_concessions:r.prebill/100,corrections:r.corrections/100,net_billed:r.net_after_corrections/100,collected:r.collected/100,writeoffs:r.writeoffs/100,standard_value:r.standard/100,actual_hours:round(r.hours),labor_cost:r.unknown_count?null:r.labor/100,cost_status:r.unknown_count?'unknown':r.estimated_count?'estimated':'recorded',legacy:r.legacy})),
   attribution:docs.flatMap(r=>r.attribution.map(a=>({...a,invoice_id:r.id,invoice_number:r.number}))),
   work:d.work.filter(w=>(o.entityId==null || w.worked_for_entity_id===o.entityId) && w.date>=o.start && w.date<=o.end && w.date<=o.asOf).map(w=>({work_id:w.transaction_id,customer:w.customer,service_date:w.date,employee:w.employee,staff_active:w.staff_active,worked_for:w.worked_for,billed_by:w.billed_by,attribution_basis:w.attribution_basis,hours:round(w.hours),standard_value:w.standard/100,is_billable:w.is_transaction_billable,status:w.document?'Issued':!w.eligible?'Held':'Unissued',cost_rate:w.cost_rate_snapshot,cost_rate_source:w.cost_rate_source,cost_status:w.cost_status,labor_cost:w.cost_status==='unknown'?null:w.labor/100,duration_source:w.duration_source,cost_snapshot_at:w.cost_snapshot_at})),
-  events:[...d.billingEvents.map(e=>({...e,amount:e.net/100})),...d.collectionEvents.map(e=>({...e,amount:e.cash/100}))].filter(e=>(o.entityId==null || e.billing_entity_id===o.entityId) && e.date>=o.start && e.date<=o.end && e.date<=o.asOf).map(({date,kind,amount,invoice_id,billing_entity_id})=>({date,kind,amount,invoice_id,billing_entity_id}))
+  events:[...d.billingEvents.map(e=>({...e,amount:e.net/100})),...collectionEvents].filter(e=>(o.entityId==null || e.billing_entity_id===o.entityId) && e.date>=o.start && e.date<=o.end && e.date<=o.asOf).map(({date,kind,amount,invoice_id,billing_entity_id})=>({date,kind,amount,invoice_id,billing_entity_id}))
  };
 }
 const prepare = (d, reportName) => finish(prepareSteps(d, reportName));

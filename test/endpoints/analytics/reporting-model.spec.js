@@ -22,6 +22,97 @@ describe('standardValueCents',()=>{
   expect(model.standardValueCents({},estimate)).to.equal(7500);
  });
 });
+describe('Billing performance collection realization',()=>{
+ const base={customer_id:1,billing_entity_id:1};
+ const jan='2025-01-15',feb='2025-02-15',mar='2025-03-01';
+ function fixture(){
+  const d=empty();
+  d.options={...d.options,start:'2025-02-01',end:'2025-02-28',asOf:'2025-02-28'};
+  d.invoices=[[1,jan,20,0],[2,feb,100,20]].map(([invoiceId,date,charges,opening])=>({...base,
+   customer_invoice_id:invoiceId,invoice_date:date,created_at:date,invoice_file_location:'issued.pdf',
+   total_charges:charges,beginning_balance:opening}));
+  d.invoices.push({...d.invoices[1],customer_invoice_id:3,parent_invoice_id:2});
+  d.obligations=[1,2].map(n=>({...base,obligation_id:n,original_invoice_id:n,source_kind:'issued_charges'}));
+  return d;
+ }
+ const check=(id,amount)=>({...base,payment_id:id,customer_invoice_id:3,payment_amount:-amount,payment_date:feb,form_of_payment:'Check'});
+ const application=(id,obligation,amount,fields)=>({...base,application_id:id,obligation_id:obligation,
+  carrying_invoice_id:2,amount,direction:1,effective_date:feb,...fields});
+ const report=d=>model.report(model.prepare(d));
+ for(const amounts of [[120],[60,60]])it(`discloses the carried $20 when ${amounts.join(' + ')} pays $100 of new charges`,()=>{
+  const d=fixture();
+  d.payments=amounts.map((amount,i)=>check(i+1,amount));
+  const r=report(d);
+  expect(r.totals).to.include({gross_cash_received:120,collected:120,cohort_collected:100,
+   applied_receipts:100,collectible_charges:100,collection_realization_pct:100,unattributed:20});
+  expect(r.cohorts[0].collected).to.equal(100);
+  expect(r.events.filter(e=>e.invoice_id===null).map(e=>e.amount)).to.deep.equal([20]);
+ });
+ it('uses the recorded $20 January and $100 February split on a single $120 check',()=>{
+  const d=fixture();
+  d.payments=[check(1,120)];
+  d.applications=[application(1,1,20,{compatibility_payment_id:1}),application(2,2,100,{compatibility_payment_id:1})];
+  const prepared=model.prepare(d);
+  expect(model.report(prepared).totals).to.include({applied_receipts:100,collectible_charges:100,
+   collection_realization_pct:100,unattributed:0,gross_cash_received:120,collected:120});
+  expect(model.summarize(prepared,{start:jan,end:jan})).to.include({applied_receipts:20,collection_realization_pct:100});
+ });
+ it('honors a partial exact reduction documented in the legacy opening',()=>{
+  const d=fixture();
+  d.payments=[{...check(1,30),customer_invoice_id:1}];
+  d.derivations=[{exact_reductions:[{paymentId:1,invoiceId:1,amountCents:2000}]}];
+  d.options.start=jan;
+  expect(report(d).totals).to.include({gross_cash_received:30,collected:30,applied_receipts:20,unattributed:10});
+ });
+ it('assigns a $20 write-off to January and restores its collectible charges at reversal',()=>{
+  const d=fixture();
+  d.payments=[check(1,100)];
+  d.writeoffs=[{...base,writeoff_id:7,customer_invoice_id:3,writeoff_date:feb,writeoff_amount:-20}];
+  d.applications=[application(1,2,100,{compatibility_payment_id:1}),
+   application(2,1,20,{source_kind:'legacy_writeoff',compatibility_writeoff_id:7}),
+   application(3,1,20,{source_kind:'reversal',direction:-1,reversal_of:2,effective_date:mar})];
+  const after=structuredClone(d);
+  const prepared=model.prepare(d);
+  expect(model.report(prepared).totals).to.include({writeoffs:20,cohort_writeoffs:0,applied_receipts:100,
+   collectible_charges:100,collection_realization_pct:100});
+  expect(model.summarize(prepared,{start:jan,end:jan})).to.include({cohort_writeoffs:20,
+   collectible_charges:0,collection_realization_pct:null});
+  after.options={...after.options,start:jan,end:jan,asOf:mar};
+  expect(report(after).totals).to.include({cohort_writeoffs:0,collectible_charges:20,collection_realization_pct:0});
+ });
+ it('discloses receipts and write-offs on unresolved debt even when it names an issued invoice',()=>{
+  const d=fixture();
+  d.obligations.push({...base,obligation_id:3,original_invoice_id:2,source_kind:'legacy_unresolved'});
+  d.payments=[check(1,30)];
+  d.applications=[application(1,2,10,{compatibility_payment_id:1}),application(2,3,20,{compatibility_payment_id:1}),
+   application(3,3,5,{source_kind:'legacy_writeoff',compatibility_writeoff_id:7})];
+  d.writeoffs=[{...base,writeoff_id:7,customer_invoice_id:3,writeoff_date:feb,writeoff_amount:-5}];
+  const r=report(d);
+  expect(r.totals).to.include({gross_cash_received:30,collected:30,writeoffs:5,cohort_writeoffs:0,
+   applied_receipts:10,collectible_charges:100,collection_realization_pct:10,unattributed:20,unattributed_writeoffs:5});
+  expect(r.events.find(e=>e.amount===20)).to.include({invoice_id:null,kind:'receipt on unresolved legacy obligation'});
+ });
+ it('counts a bounced $20 check and its two signed reversals once',()=>{
+  const d=fixture();
+  d.payments=[check(1,20),{...check(2,-20),note:'[reversal of payment #1] NSF',payment_date:mar}];
+  d.applications=[application(1,1,5,{compatibility_payment_id:1}),application(2,2,15,{compatibility_payment_id:1})];
+  for(const a of [...d.applications])d.applications.push({...a,application_id:a.application_id+2,direction:-1,
+   source_kind:'reversal',reversal_of:a.application_id,compatibility_payment_id:null,effective_date:mar,reason:'Legacy payment reversal #2'});
+  const before=structuredClone(d);
+  expect(report(before).totals).to.include({collected:20,applied_receipts:15,cash_reversed:0});
+  d.options={...d.options,start:jan,end:mar,asOf:mar};
+  expect(report(d).totals).to.include({gross_cash_received:20,cash_reversed:20,collected:0,applied_receipts:0,
+   collectible_charges:120,collection_realization_pct:0,unattributed:0});
+ });
+ it('keeps the percentage uncapped when a later memo reduces collectible charges',()=>{
+  const d=fixture();
+  d.payments=[check(1,100)];
+  d.applications=[application(1,2,100,{compatibility_payment_id:1})];
+  d.memos=[{...base,memo_id:1,original_invoice_id:2,amount:20,effective_date:mar}];
+  d.options.asOf=mar;
+  expect(report(d).totals).to.include({applied_receipts:100,collectible_charges:80,collection_realization_pct:125});
+ });
+});
 describe('H5 reporting identities and attribution',()=>{
  it('counts a bounced manual receipt once, including applications of held credit',()=>{
   const d=empty(),base={customer_id:1,billing_entity_id:2},date='2025-03-10';
