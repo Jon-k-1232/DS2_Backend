@@ -8,7 +8,7 @@ H5 implements definition version **2**. “Billed” now means newly issued stat
 
 | Screen | Route | Measures |
 |---|---|---|
-| Billing Performance | `/reports/billing-performance`; compatibility `/reports/billing-performance` | Work, WIP, billed, applied receipts, cash, corrections, realizations, cohort margin, business totals and provenance |
+| Billing Performance | `/reports/billing-performance`; compatibility `/reports/billing-performance` | Work, WIP, billed, applied receipts, cash, corrections, realizations, cohort margin, business totals and provenance. A cash reconciliation shows three lines beside cash received: **unused retainer cash change in period**, **unapplied cash** and the **difference**. A separate **open retainer balance** card shows the cash-funded retainer balance as of the selected As of date, not the change during the period (see [Reconciling cash received to collections](#reconciling-cash-received-to-collections)) |
 | Client Rates | `/reports/client-rates` | Issued cohort hours/rates, work entered, realization, estimated/unknown cost and margins |
 | Time Allocation | `/reports/time-allocation` | Actual service hours and standard work value, separately labeled net issued amounts, raw tracker categories; the API also returns [all tracked time and labor cost](#time-allocation-effort-and-labor-cost) by work type, staff, client and month |
 | WIP / Unbilled | `/reports/wip-aging` | Eligible unissued work at cutoff, held/unresolved work and future work separately |

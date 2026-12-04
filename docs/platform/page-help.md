@@ -228,7 +228,7 @@ Route: `/reports/billing-performance`
 
 - What: Compare work entered, unbilled work, issued revenue, applied receipts and margin.
 - Use: Choose matching dates and businesses. Use AR for unpaid invoice ages; use the cash figures when asking how much money was received or returned.
-- Business effect: Billed revenue counts finalized new charges less pre-bill concessions, credit memos and voids, without counting balance forward twice. Margin uses captured staff costs; estimated or unknown costs are labeled.
+- Business effect: Billed revenue counts finalized new charges less pre-bill concessions, credit memos and voids, without counting balance forward twice. Margin uses captured staff costs; estimated or unknown costs are labeled. The Reconciliation panel ties cash received, less reversals and returns, to applied receipts through the change in unused retainer cash and unapplied cash; Difference should read $0.00; any nonzero difference is highlighted for review, even one small enough to round to $0.00. Open retainer balance is the whole balance at the As of date, not the change in the period.
 - Who: Super admins can use these reports. Opening or exporting a report does not change the ledger.
 - Correcting mistakes: Changing filters changes only the report. Correct source records through their workflow; sent records require an admin correction and historical cost evidence is not overwritten by today’s rate.
 
