@@ -186,6 +186,38 @@ describe('API matrix runner (offline)', function () {
       assert.ok(moneyCheck(r, spec, result(50)));
    });
 
+   it('expects a negative entry on create to store one credit and still probes zero and sub-cent refusals', () => {
+      const f = { ...fixtures, paymentInvoiceID: 56 };
+      for (const [path, wrapper, amount] of [['/payments/createPayment/:accountID/:userID', 'payment', 5],
+         ['/writeOffs/createWriteOffs/:accountID/:userID', 'writeOff', 5], ['/retainers/createRetainer/:accountID/:userID', 'retainer', 50]]) {
+         const r = route('POST', path);
+         const spec = requestFor(r, f);
+         const cases = [...invalidCases(r, spec, f)];
+         const expected = new Map(cases.map(([label, , status]) => [label, status]));
+         const credit = cases.find(([label]) => label === 'negative entry is one credit in ' + wrapper + '.unitCost');
+         assert.equal(credit[2], '2xx');
+         assert.equal(credit[1].body[wrapper].unitCost, '-' + amount.toFixed(2));
+         assert.equal(spec.body[wrapper].unitCost, amount);
+         assert.ok(!expected.has('negative money in ' + wrapper + '.unitCost'));
+         for (const [label, value] of [['zero money', 0], ['negative zero money', '-0.00'], ['sub-cent negative money', '-1.005'], ['wrong type', 'not-a-number']]) {
+            const name = label + ' in ' + wrapper + '.unitCost';
+            assert.equal(expected.get(name), '4xx', name);
+            assert.equal(cases.find(([l]) => l === name)[1].body[wrapper].unitCost, value);
+         }
+         const kind = { payment: 'payments', writeOff: 'writeoffs', retainer: 'retainers' }[wrapper];
+         const column = { payment: 'payment_amount', writeOff: 'writeoff_amount', retainer: 'starting_amount' }[wrapper];
+         const stored = n => ({ changed: { [kind]: [{ [column]: n, current_amount: n }] } });
+         assert.equal(moneyCheck(r, credit[1], stored(-amount)), undefined);
+         assert.ok(moneyCheck(r, credit[1], stored(amount)));
+      }
+      for (const path of ['/payments/updatePayment/:accountID/:userID', '/writeOffs/updateWriteOffs/:accountID/:userID']) {
+         const r = route('PUT', path);
+         const labels = [...invalidCases(r, requestFor(r, { ...fixtures, paymentID: 57, writeOffID: 8 }), fixtures)].map(([label]) => label);
+         assert.ok(labels.some(l => l.startsWith('negative money in ')));
+         assert.ok(!labels.some(l => l.startsWith('negative entry is one credit')));
+      }
+   });
+
    it('uses the amendment guard, edited occurrence version, and a distinct work destination', () => {
       const f = { ...fixtures, reclassTransactionID: 7, destinationID: 43, occurrenceVersion: 1 };
       const path = '/billing-entities/cutover/amendment';

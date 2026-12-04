@@ -13,3 +13,9 @@ Review of the 1 unit and 47 synthetic integration failures after `a85a5e3`. The 
 | Transaction ledger seams (3) | A foreign-key violation returns HTTP 409 and `A related record is missing or still in use.` An invalid date returns HTTP 400 and `Enter a valid date or time.` Division by zero after payment sync returns the generic 500. Each body carries the same status as HTTP. |
 
 The scenarios still check the writes reached before each injected fault, the rolled-back or preserved rows, and the retry outcome wherever the original test covered them. These changes affect error presentation after the service returns or throws.
+
+## Frontend e2e expectation to update: used retainer deletion (2026-12-04)
+
+`tests/user-mistakes-delete.spec.js:57` ("used retainer cannot be deleted") in the frontend e2e suite expects `refusal.status` 500 from `DELETE /retainers/deleteRetainer/`. The backend now returns HTTP 422 with `status: 422` and the same message: "This row is a draw-down entry on retainer #N. Delete the payment or time/charge entry that drew on it instead." **422 is correct and stays.** The refusal is a business rule on a valid request (`ruleError`, default 422, in `src/endpoints/retainer/retainer-logic.js`), not a server fault. The [retainer API contract](../ledger/retainers-and-prepayments.md#3-api-reference) already documents 422 for draws, cancellations and linked payments or transactions. A 500 would tell the client to retry an action that can never succeed.
+
+Update the frontend assertion to `expect(refusal.status).toBe(422)` and keep the message, alert and unchanged-balance checks. The e2e suite lives in the frontend repository, so this backend branch makes no change for it.

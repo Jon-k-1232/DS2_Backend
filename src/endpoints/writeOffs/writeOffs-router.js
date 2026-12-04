@@ -25,9 +25,9 @@ writeOffsRouter.route('/createWriteOffs/:accountID/:userID').post(requireAdmin, 
    const accountID = Number(req.params.accountID);
 
    try {
-      validateLedgerInput(req.body?.writeOff, 'writeoff');
+      validateLedgerInput(req.body?.writeOff, 'writeoff', { update: false, signedAmount: true });
       const sanitizedNewWriteOffs = sanitizeFields(req.body.writeOff || {});
-      validateLedgerInput(sanitizedNewWriteOffs, 'writeoff', { update: false });
+      validateLedgerInput(sanitizedNewWriteOffs, 'writeoff', { update: false, signedAmount: true });
 
       // Create new object with sanitized fields
       const writeOffTableFields = restoreDataTypesWriteOffsTableOnCreate(sanitizedNewWriteOffs);

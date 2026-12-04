@@ -49,6 +49,17 @@ Executable H10 budgets use one warmup plus three measured samples at real accoun
 
 Original readers are frozen under `test/fixtures/h10-baseline` with SHA-256 checks. Ordered public AR/analytics reports are byte-identical; complete invoice inputs/calculations are compared as canonical JSON, preserving every value/type/record while normalizing unordered SQL row sets and object keys. The old readers have no ORDER BY on some invoice input sets and do not themselves guarantee byte order under parallel query execution. Separate checks compare every new view row against the original attribution function. Every money oracle and drift check remains required.
 
+### Round trips on a remote database (2026-12-04)
+
+The H10 budgets were measured against PostgreSQL on 127.0.0.1. A run against a NAS-hosted database missed them: Create invoices 3.3 s, AR 1.1 s, and four analytics pages 2.0–2.7 s. There, every sequential query adds network latency. Four independent reads in the Create invoices grid no longer wait on one another:
+
+- Statement inputs look up the business together with the last-statement dates and markers.
+- Credit, correction and receipt evidence (`statementExtras.read`) needs only the business and the markers. It now loads alongside the main input batch.
+- Within that evidence, credit lots and credit events load together. The four correction tables and receipts start together; their rows are still added in the original table order.
+- Eligibility resolves the business name alongside its ledger reads.
+
+The queries, their bindings and the calculation are unchanged. Inside a transaction (finalize snapshot) the driver still runs them one at a time on the same connection, so that path is unaffected. Re-measure on the target database with `phaseTiming` hooks before changing anything else. The remaining costs are the eligibility and input batches, AR's per-business snapshot reads, and analytics loading all ~30 account tables, including `invoice_issues.payload`, for every report.
+
 ## H8 browser continuation
 
 H8 retains H9's bounded bootstrap, per-client job/client lookups and lazy route coverage, and H10's real-data loading budgets. Correction controls additionally wait for all required balance reads. Delayed grid reads respect keyboard focus. The H8 acceptance contains two complete Chromium runs without retries, including the unchanged H9/H10 budgets; their H8 measurements are retained separately from earlier-run evidence.

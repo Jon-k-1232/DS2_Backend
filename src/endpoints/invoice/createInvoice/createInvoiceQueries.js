@@ -9,22 +9,32 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, option
    const { billingDate, gridOnly = false } = options;
    try {
       const customerIDs = Object.keys(invoicesToCreateMap);
-      const entity = await require('../../billingEntities/invoice-entity').selected(db, accountID);
       const billingYear = Number(String(billingDate || billingDateToday()).slice(0, 4));
 
       // All other data fetching depends on this returning the correct date of the last invoice per customer.
       // The DATE lookup drives the outstanding-invoice (rolling balance) logic; the MARKER lookup
       // (newest parent row incl. its created_at timestamp) drives the payments / write-offs
       // statement gate so bill-day entries are never reflected on two statements.
-      const [lastInvoiceDateByCustomerID, lastInvoiceMarkerByCustomerID] = await Promise.all([
+      // The business lookup is independent of both, so it shares their round trip (issued first, so a
+      // refusal is still the error reported).
+      const [entity, lastInvoiceDateByCustomerID, lastInvoiceMarkerByCustomerID] = await Promise.all([
+         require('../../billingEntities/invoice-entity').selected(db, accountID),
          invoiceService.getLastInvoiceDatesByCustomerID(db, accountID, customerIDs),
          invoiceService.getLastInvoiceMarkersByCustomerID(db, accountID, customerIDs)
       ]);
 
+      // The credit/correction/receipt evidence needs only the business and the statement markers,
+      // so it loads alongside the main inputs instead of after them.
+      const extrasP = entity
+         ? require('./statementExtras').read(db, {
+            accountId: Number(accountID), entityId: entity.billing_entity_id, customerIds: customerIDs.map(Number)
+         }, lastInvoiceMarkerByCustomerID, billingDate, options)
+         : Promise.resolve({ customerCreditLots: {}, customerCorrections: {}, customerReceipts: {} });
+
       // Filled by getOutstandingInvoices from its parent read, before pruning: the
       // engine resolves `[absorbed_by:]` markers against every statement in the business.
       const statementNumbersByCustomerID = {};
-      const [lastInvoiceNumber, accountPayToInfo, customerInformation, customerTransactions, customerPayments, customerWriteOffs, customerRetainers, customerOutstandingInvoices, customerRetainerEvents] = await Promise.all([
+      const [lastInvoiceNumber, accountPayToInfo, customerInformation, customerTransactions, customerPayments, customerWriteOffs, customerRetainers, customerOutstandingInvoices, customerRetainerEvents, extras] = await Promise.all([
          invoiceService.getLastInvoiceNumber(db, accountID, { year: billingYear, prefix:entity?.invoice_prefix || 'INV' }),
          gridOnly ? undefined : invoiceService.getAccountPayToInfo(db, accountID),
          gridOnly ? undefined : invoiceService.getCustomerInformation(db, accountID, customerIDs),
@@ -33,14 +43,11 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, option
          invoiceService.getWriteOffsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID),
          invoiceService.getRetainersByCustomerID(db, accountID, customerIDs, lastInvoiceDateByCustomerID),
          invoiceService.getOutstandingInvoices(db, accountID, customerIDs, lastInvoiceDateByCustomerID, { ...options, statementNumbersByCustomerID }),
-         gridOnly ? undefined : invoiceService.getRetainerEventsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID)
+         gridOnly ? undefined : invoiceService.getRetainerEventsByCustomerID(db, accountID, customerIDs, lastInvoiceMarkerByCustomerID),
+         extrasP
       ]);
 
-      const { customerCreditLots, customerCorrections, customerReceipts } = entity
-         ? await require('./statementExtras').read(db, {
-            accountId: Number(accountID), entityId: entity.billing_entity_id, customerIds: customerIDs.map(Number)
-         }, lastInvoiceMarkerByCustomerID, billingDate, options)
-         : { customerCreditLots: {}, customerCorrections: {}, customerReceipts: {} };
+      const { customerCreditLots, customerCorrections, customerReceipts } = extras;
       return {
          ...(options.workThroughDate && { workThroughDate: options.workThroughDate }),
          customerReceipts,

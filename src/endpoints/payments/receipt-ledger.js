@@ -16,8 +16,8 @@ const derivedBy=(derivation,recordedThrough)=>{const saved=derivation.created_at
 async function creditLotsMany(trx,{accountId,entityId,customerIds},options={}){
  const {asOf,recordedThrough}=await values.databaseCutoffs(trx,options);
  const query=table=>trx(table).where({account_id:accountId,billing_entity_id:entityId}).whereIn('customer_id',customerIds).where('effective_date','<=',asOf).where('created_at','<=',recordedThrough);
- const lots=await query('client_credit_lots').orderBy(['effective_date','credit_id']);
- const events=await query('client_credit_events'),deltas=new Map();
+ // Independent reads with the same cutoffs; a transaction still runs them in this order on its one connection.
+ const [lots,events]=await Promise.all([query('client_credit_lots').orderBy(['effective_date','credit_id']),query('client_credit_events')]),deltas=new Map();
  for(const e of events)deltas.set(e.credit_id,(deltas.get(e.credit_id)||0)+cents(e.amount)*e.direction);
  const blocked=await unresolvedReceiptIds(trx,accountId,lots.map(l=>l.origin_receipt_id),recordedThrough,options.exceptionsAsOf?asOf:undefined);
  const result=Object.fromEntries(customerIds.map(id=>[id,[]]));

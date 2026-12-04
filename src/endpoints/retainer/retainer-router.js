@@ -20,9 +20,9 @@ retainerRouter.route('/createRetainer/:accountID/:userID').post(jsonParser, asyn
    const { accountID } = req.params;
 
    try {
-      validateLedgerInput(req.body?.retainer, 'retainer', { update: false });
+      validateLedgerInput(req.body?.retainer, 'retainer', { update: false, signedAmount: true });
       const sanitizedNewRetainer = sanitizeFields(req.body.retainer || {});
-      validateLedgerInput(sanitizedNewRetainer, 'retainer', { update: false });
+      validateLedgerInput(sanitizedNewRetainer, 'retainer', { update: false, signedAmount: true });
 
       // Create new object with sanitized fields
       const retainerTableFields = restoreDataTypesRetainersTableOnCreate(sanitizedNewRetainer);

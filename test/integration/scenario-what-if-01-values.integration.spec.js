@@ -70,7 +70,14 @@ describe('what-if V: explicit inputs, cent rounding and unchanged-state refusals
          await invalid(() => send(kind, { [field]: value }, edit), /reason|hold|text/i);
       });
    }
-   for (const kind of kinds) for (const [input, expected] of [[10, '-10.00'], ['0.01', '-0.01'], [12.34, '-12.34'], [-10], [0.005], [-0.005], [1.005], [-1.005], [1.015], [2.675], [12.345]]) {
+   // Owner decision: a negative entry on create is one credit, never a reversal. Edits keep the positive amount.
+   for (const kind of kinds) for (const input of [-10, '-10.00']) it(`V02/V03 ${kind} create ${JSON.stringify(input)} stores one -10.00 credit; edit refuses it`, async () => {
+      ok(await send(kind, { unitCost: input }));
+      const created = await s.db(table[kind]).where({ customer_id: kind === 'payment' ? c.id : other.id }).orderBy(key[kind], 'desc').first();
+      expect(created[amountColumn[kind]]).to.equal('-10.00');
+      await invalid(() => send(kind, { unitCost: input }, true), /amount/i);
+   });
+   for (const kind of kinds) for (const [input, expected] of [[10, '-10.00'], ['0.01', '-0.01'], [12.34, '-12.34'], [0.005], [-0.005], [1.005], [-1.005], [1.015], [2.675], [12.345]]) {
       if (expected === undefined) {
          it(`V02/V03 ${kind} refuses invalid money entry ${input} on create and edit`, async () => {
             for (const edit of [false, true]) await invalid(() => send(kind, { unitCost: input }, edit), /amount/i);
