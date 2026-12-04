@@ -142,7 +142,7 @@ describe('Billing performance collection realization',()=>{
  function creditApplication(d,id,amount,fields={}){
   const app=application(id,2,amount,{credit_id:7,source_kind:'statement_credit',...fields});
   d.applications.push(app);
-  d.creditEvents.push({...base,event_id:id,credit_id:7,application_id:id,amount,
+  d.creditEvents.push({...base,event_id:id,credit_id:app.credit_id,application_id:id,amount,
    direction:-app.direction,effective_date:app.effective_date});
  }
  it('collects the $100 pending check as $50 at issue and $50 on the later credit use',()=>{
@@ -174,6 +174,8 @@ describe('Billing performance collection realization',()=>{
   expect(r.cohorts.map(c=>c.collected)).to.deep.equal([50,20]);
   expect(r.totals).to.include({gross_cash_received:90,collected:70,retainer_use:50,
    noncash_applications:30,statement_credit:50});
+  expect(r.totals.reconciliation).to.include({statement_credit_movement:50,statement_credit_noncash_movement:30,
+   unapplied_cash:0,unused_retainer_cash_movement:0,difference:0});
  });
  it('keeps the other payment’s funding when an NSF reverses only part of a credit use',()=>{
   const draw={...check(2,50),retainer_id:7,form_of_payment:'Retainer'};
@@ -218,6 +220,7 @@ describe('Billing performance collection realization',()=>{
   const after=report(structuredClone(d));
   expect(after.totals).to.include({cash_reversed:50,collected:0,cohort_collected:0,
    retainer_use:50,noncash_applications:50,statement_credit:0});
+  expect(after.totals.reconciliation).to.include({statement_credit_noncash_movement:0,unapplied_cash:0,difference:0});
   expect(after.events).to.deep.include({date:mar,invoice_id:2,billing_entity_id:1,
    kind:'pending credit funding adjustment',amount:-25});
   const cancelled=structuredClone(d);
@@ -231,6 +234,74 @@ describe('Billing performance collection realization',()=>{
   d.options.end=d.options.asOf=reversed;
   expect(report(d).totals).to.include({collected:0,cohort_collected:0,retainer_use:0,
    noncash_applications:0,statement_credit:50});
+ });
+ it('excludes every collection measure for an internal customer using pending credit',()=>{
+  const draw={...check(2,50),retainer_id:7,form_of_payment:'Retainer'};
+  const d=pendingSurplus([check(1,50),draw],0,100);
+  // Keep the issuing document visible so its surplus is processed, while the
+  // application on the unresolved obligation belongs to the excluded customer.
+  d.options.excludeIds=[2];
+  d.options.end=d.options.asOf=mar;
+  d.obligations[1].source_kind='legacy_unresolved';
+  creditApplication(d,1,50,{customer_id:2});
+  d.creditEvents.push({...base,event_id:2,credit_id:7,amount:50,direction:-1,effective_date:mar,
+   kind:'legacy_pending_reversal',reason:'Reversal of legacy pending payment #1'});
+  const prepared=model.prepare(d);
+  expect(model.summarize(prepared,{customerId:2})).to.deep.equal(report(empty()).totals);
+  expect(model.report(prepared).totals).to.include({collected:0,cohort_collected:0,
+   retainer_use:0,noncash_applications:0,unattributed:0});
+ });
+ it('flags a withdrawal with no matching payment slice and pro-rates the remaining credit',()=>{
+  const draw={...check(2,80),retainer_id:7,form_of_payment:'Retainer'};
+  const d=pendingSurplus([check(1,20),draw],0,100);
+  d.creditEvents.push({...base,event_id:3,credit_id:7,amount:50,direction:-1,effective_date:feb,
+   kind:'legacy_pending_reversal',reason:'Reversal of legacy pending payment #99'});
+  creditApplication(d,4,50,{effective_date:mar});
+  d.options.end=d.options.asOf=mar;
+  const r=report(d);
+  expect(r.totals).to.include({collected:10,retainer_use:40,noncash_applications:40,statement_credit:0});
+  expect(r.events).to.deep.include({date:feb,invoice_id:1,billing_entity_id:1,
+   kind:'Unresolved funding for pending credit withdrawal #3 (pro-rated)',amount:0});
+ });
+ it('withdraws a bounced check from surplus after a void and rebill releases its at-issue application',()=>{
+  const draw={...check(3,80),retainer_id:7,form_of_payment:'Retainer'};
+  const d=pendingSurplus([check(1,50),check(2,20),draw],50,100);
+  d.voids=[{...base,void_id:1,original_invoice_id:1,amount:50,effective_date:feb}];
+  d.rebills=[{...base,original_invoice_id:1,replacement_invoice_id:2}];
+  d.applications.push(application(2,1,50,{direction:-1,reversal_of:1,source_kind:'reversal'}));
+  d.creditLots.push({...base,credit_id:8,kind:'statement_credit',amount:50,effective_date:feb,
+   source_key:'rebill/1/application/1'});
+  creditApplication(d,3,50);
+  d.payments.push({...check(4,-50),note:'[reversal of payment #1] NSF',payment_date:mar});
+  d.creditEvents.push({...base,event_id:4,credit_id:7,amount:50,direction:-1,effective_date:mar,
+   kind:'legacy_pending_reversal',reason:'Reversal of legacy pending payment #1'});
+  expect(report(structuredClone(d)).totals).to.include({collected:10,retainer_use:40,noncash_applications:40});
+  d.options.end=d.options.asOf=mar;
+  const r=report(structuredClone(d));
+  expect(r.totals).to.include({collected:20,cash_reversed:50,retainer_use:30,
+   noncash_applications:30,statement_credit:50});
+  expect(r.events).to.deep.include({date:mar,invoice_id:2,billing_entity_id:1,
+   kind:'pending credit funding adjustment',amount:10});
+  const spent='2025-03-02';
+  creditApplication(d,6,50,{credit_id:8,effective_date:spent});
+  d.options.end=d.options.asOf=spent;
+  const totals=report(structuredClone(d)).totals;
+  expect(totals).to.include({collected:20,retainer_use:80,noncash_applications:80,statement_credit:0});
+  expect(totals.collected).to.equal(totals.gross_cash_received-totals.cash_reversed);
+
+  const usedBeforeBounce=structuredClone(d);
+  usedBeforeBounce.applications.at(-1).effective_date=feb;
+  usedBeforeBounce.creditEvents.at(-1).effective_date=feb;
+  const prepared=model.prepare(usedBeforeBounce);
+  expect(model.summarize(prepared,{end:feb})).to.include({collected:60,retainer_use:40});
+  expect(model.report(prepared).totals).to.include({collected:20,retainer_use:80});
+  creditApplication(d,7,50,{credit_id:8,direction:-1,reversal_of:6,source_kind:'reversal',effective_date:spent});
+  expect(report(structuredClone(d)).totals).to.include({collected:20,retainer_use:30,statement_credit:50});
+  d.payments.pop();
+  d.creditEvents.push({...base,event_id:5,credit_id:7,amount:50,direction:1,effective_date:mar,
+   kind:'legacy_pending_reversal_cancel',reversal_of:4,reason:'Cancel reversal of legacy pending payment #1 after deleting NSF #4'});
+  expect(report(d).totals).to.include({collected:10,cash_reversed:0,retainer_use:40,
+   noncash_applications:40,statement_credit:100});
  });
  it('assigns a $20 write-off to January and restores its collectible charges at reversal',()=>{
   const d=fixture();
@@ -279,6 +350,97 @@ describe('Billing performance collection realization',()=>{
   d.memos=[{...base,memo_id:1,original_invoice_id:2,amount:20,effective_date:mar}];
   d.options.asOf=mar;
   expect(report(d).totals).to.include({applied_receipts:100,collectible_charges:80,collection_realization_pct:125});
+ });
+});
+describe('Billing performance cash reconciliation',()=>{
+ const scope={customer_id:1,billing_entity_id:1};
+ const jan='2025-01-15',feb='2025-02-15',mar='2025-03-15';
+ const business=id=>({billing_entity_id:id,name:`Business ${id}`});
+ const payment=(id,amount,date,extra={})=>({...scope,payment_id:id,payment_amount:-amount,payment_date:date,
+  created_at:date,form_of_payment:'Check',...extra});
+ const deposit=(id,amount,date,extra={})=>({...scope,retainer_id:id,starting_amount:-amount,created_at:date,
+  form_of_payment:'Check',...extra});
+ const invoice=(id,date,extra={})=>({...scope,customer_invoice_id:id,invoice_date:date,created_at:date,
+  invoice_file_location:'issued.pdf',total_charges:300000,...extra});
+ it('closes $288,003 gross less a $150 reversal with $287,803 collected and a $50 unused retainer',async()=>{
+  const d=empty();
+  d.entities=[business(1),business(2)];
+  d.invoices=[invoice(1,jan)];
+  const linked={customer_invoice_id:1};
+  d.payments=[payment(1,287803,jan,linked),payment(2,150,jan,linked),
+   payment(3,-150,feb,{...linked,note:'[reversal of payment #2] NSF'})];
+  d.retainers=[deposit(1,50,jan,{billing_entity_id:2})];
+  const report=model.report(model.prepare(d));
+  expect(report.totals).to.include({unused_retainer_cash:50,unapplied_cash:0,noncash_applications:0,held_receipt_credit:0});
+  expect(report.totals.reconciliation).to.include({gross_cash_received:288003,cash_reversed:150,cash_returned:0,
+   collected:287803,unused_retainer_cash_movement:50,difference:0});
+  expect(report.byEntity.map(r=>[r.unused_retainer_cash,r.reconciliation.difference])).to.deep.equal([[0,0],[50,0]]);
+  const {performanceCsv,performancePdf}=require('../../../src/endpoints/analytics/reporting-export');
+  expect(performanceCsv(report)).to.include('Change in unused cash-funded retainers,50,0,50')
+   .and.to.include('Cash reconciliation difference (expected zero),0,0,0');
+  expect((await performancePdf(report)).subarray(0,4).toString()).to.equal('%PDF');
+ });
+ it('uses signed period movements for old payments and held credit and an as-of balance for unused retainers',()=>{
+  const d=empty();
+  d.options.start='2025-02-01';d.options.end='2025-02-28';d.options.asOf=mar;
+  d.payments=[payment(1,30,jan),payment(2,12,feb)];
+  d.applications=[{...scope,application_id:1,compatibility_payment_id:1,amount:20,direction:1,effective_date:feb},
+   {...scope,application_id:2,credit_id:1,amount:6,direction:1,effective_date:feb}];
+  d.receipts=[{...scope,receipt_id:1,source_kind:'manual',amount:10,receipt_date:jan}];
+  d.creditLots=[{...scope,credit_id:1,origin_receipt_id:1,kind:'held_receipt',amount:10,effective_date:jan}];
+  d.creditEvents=[{...scope,credit_id:1,amount:6,direction:-1,kind:'application',effective_date:feb}];
+  d.retainers=[deposit(1,50,jan),deposit(2,15,mar),deposit(3,200,'2025-04-01')];
+  const data=model.prepare(d), totals=model.summarize(data);
+  expect(totals).to.include({unused_retainer_cash:65,unapplied_cash:-8,held_receipt_credit:4});
+  expect(totals.reconciliation).to.include({unused_retainer_cash_movement:0,held_receipt_credit_movement:-6,
+   gross_cash_received:12,collected:26,difference:0});
+  expect(model.summarize(data,{start:jan,end:jan,asOf:jan}).reconciliation)
+   .to.include({unapplied_cash:30,held_receipt_credit_movement:10,unused_retainer_cash_movement:50,difference:0});
+ });
+ it('preserves mixed FIFO funding through a restored draw, a cross-business transfer and a refund',()=>{
+  const d=empty(),target={billing_entity_id:2};
+  d.options.start='2025-03-01';
+  d.entities=[business(1),business(2)];
+  d.retainers=[deposit(1,100,jan),deposit(2,50,mar,{...target,form_of_payment:'Transfer'}),
+   deposit(3,0,feb,{parent_retainer_id:1})];
+  d.retainerEvents=[{...scope,event_id:1,root_retainer_id:1,kind:'adjustment',amount:50,balance_delta:-50,event_date:feb,created_at:feb},
+   {...scope,event_id:2,root_retainer_id:1,kind:'refund',amount:25,balance_delta:25,event_date:'2025-03-17',created_at:'2025-03-17'}];
+  d.transfers=[{transfer_id:1,source_retainer_id:3,destination_retainer_id:2,amount:50,created_at:mar}];
+  d.invoices=[invoice(1,jan),invoice(2,jan,target)];
+  const draw={retainer_id:3,customer_invoice_id:1,form_of_payment:'Retainer'};
+  d.payments=[payment(1,150,'2025-02-16',draw),payment(2,-150,'2025-02-17',{...draw,note:'[reversal of payment #1]'}),
+   payment(3,50,'2025-03-16',{...target,customer_invoice_id:2,retainer_id:2,form_of_payment:'Retainer'})];
+  const report=model.report(model.prepare(d));
+  expect(report.totals).to.include({unused_retainer_cash:50,collected:33.33,cash_returned:25,unapplied_cash:0});
+  expect(report.totals.reconciliation).to.include({unused_retainer_cash_movement:-50,retainer_noncash_refunds:8.33,net_transfers_out:0,difference:0});
+  expect(report.byEntity.map(r=>[r.unused_retainer_cash,r.reconciliation.net_transfers_out,r.reconciliation.difference]))
+   .to.deep.equal([[50,33.33,0],[0,-33.33,0]]);
+ });
+ it('exposes an application with a missing receipt as a difference',()=>{
+  const d=empty();
+  d.receipts=[{...scope,receipt_id:1,source_kind:'manual',amount:20,receipt_date:jan}];
+  d.applications=[{...scope,application_id:1,receipt_id:1,amount:12,direction:1,effective_date:jan},
+   {...scope,application_id:2,receipt_id:99,amount:5,direction:1,effective_date:jan}];
+  expect(model.summarize(model.prepare(d)).reconciliation).to.include({collected:17,unapplied_cash:8,difference:-5});
+ });
+ it('separates a held receipt transfer from a refund of noncash statement credit',()=>{
+  const d=empty(),target={...scope,billing_entity_id:2};
+  d.options.start='2025-02-01';
+  d.entities=[business(1),business(2)];
+  d.receipts=[{...scope,receipt_id:1,source_kind:'manual',amount:40,receipt_date:jan}];
+  d.creditLots=[{...scope,credit_id:1,origin_receipt_id:1,kind:'held_receipt',amount:40,effective_date:jan},
+   {...target,credit_id:2,origin_receipt_id:1,kind:'held_receipt',source_key:'transfer/abc',amount:30,effective_date:feb},
+   {...scope,credit_id:3,kind:'statement_credit',source_key:'memo/1',amount:20,effective_date:feb}];
+  d.creditEvents=[{credit_id:1,event_id:1,kind:'transfer',direction:-1,amount:30,effective_date:feb},
+   {credit_id:2,event_id:2,kind:'application',direction:-1,amount:15,effective_date:feb},
+   {credit_id:3,event_id:3,kind:'refund',direction:-1,amount:10,effective_date:feb}];
+  d.applications=[{...target,application_id:1,credit_id:2,amount:15,direction:1,effective_date:feb}];
+  d.refunds=[{...scope,amount:10,effective_date:feb}];
+  const r=model.report(model.prepare(d));
+  expect(r.byEntity[0].reconciliation).to.include({cash_returned:10,statement_credit_movement:10,
+   statement_credit_noncash_movement:20,held_receipt_credit_movement:-30,net_transfers_out:30,difference:0});
+  expect(r.byEntity[1].reconciliation).to.include({collected:15,held_receipt_credit_movement:15,net_transfers_out:-30,difference:0});
+  expect(r.totals.reconciliation).to.include({unapplied_cash:0,net_transfers_out:0,difference:0});
  });
 });
 describe('H5 reporting identities and attribution',()=>{

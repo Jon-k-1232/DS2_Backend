@@ -101,11 +101,11 @@ const PROJECTIONS={
  retainerEvents:'event_id,customer_id,billing_entity_id,root_retainer_id,kind,amount,balance_delta,event_date,created_at',
  transfers:'transfer_id,billing_entity_id,source_retainer_id,destination_retainer_id,amount,created_at',
  derivations:"derivation_id,billing_entity_id,as_of,manifest->'exactReductions' AS exact_reductions,created_at",
- obligations:'obligation_id,billing_entity_id,original_invoice_id,source_kind,source_key,amount,effective_date,created_at',
+ obligations:'obligation_id,billing_entity_id,original_invoice_id,obligation_date,source_kind,source_key,amount,effective_date,created_at',
  applications:'application_id,customer_id,billing_entity_id,obligation_id,receipt_id,credit_id,amount,direction,reversal_of,source_kind,source_key,compatibility_payment_id,compatibility_writeoff_id,carrying_invoice_id,effective_date,reason,created_at',
  receipts:'receipt_id,customer_id,billing_entity_id,amount,receipt_date,source_kind,created_at',
  creditLots:'credit_id,origin_receipt_id,customer_id,billing_entity_id,amount,kind,source_key,effective_date,created_at',
- creditEvents:'event_id,billing_entity_id,credit_id,amount,direction,kind,reason,effective_date,created_at',
+ creditEvents:'event_id,billing_entity_id,credit_id,amount,direction,kind,reason,reversal_of,effective_date,created_at',
  receiptEvents:'event_id,customer_id,billing_entity_id,receipt_id,kind,effective_date,created_at',
  memos:'memo_id,customer_id,billing_entity_id,original_invoice_id,amount,effective_date,created_at',
  memoReversals:'reversal_id,customer_id,billing_entity_id,memo_id,amount,effective_date,created_at',
@@ -482,84 +482,177 @@ function* prepareSteps(d, reportName) {
  if(reportName!=='timeAllocation')yield* prepareCollections(d,docs,rootFor);
  return d;
 }
-// Issuance applies payments in payment-id order across the oldest debts, then
-// creates one lot for the excess. Preserve the original offsets here: a later
-// rebill needs the original application funding even after it releases that debt.
-function pendingSurplusFunding(payments, paymentCash, applications, lot, applicationFunding, pendingPayments) {
- const peers=payments.filter(p=>cents(p.payment_amount)<0).sort((a,b)=>a.payment_id-b.payment_id);
- let next=0,used=0;
- function take(amount,shares){
-  let cash=0,retainer=0,left=amount;
-  while(left>0 && next<peers.length){
-   const p=peers[next],face=-cents(p.payment_amount),part=Math.min(face-used,left);
-   pendingPayments.add(p.payment_id);
-   const paid=paymentCash.get(p.payment_id) || 0;
-   const partCash=Math.round((used+part)*paid/face)-Math.round(used*paid/face);
-   cash+=partCash;
-   if(p.retainer_id)retainer+=part;
-   if(shares)shares.set(String(p.payment_id),{amount:part,cash:partCash,retainer:p.retainer_id?part:0});
-   left-=part;
-   used+=part;
-   if(used===face){next++;used=0;}
-  }
-  return {cash,retainer};
+function pendingPaymentRanges(payments,paymentCash){
+ const peers=new Map();
+ let offset=0;
+ for(const p of payments.filter(p=>cents(p.payment_amount)<0).sort((a,b)=>a.payment_id-b.payment_id)){
+  const amount=-cents(p.payment_amount);
+  peers.set(String(p.payment_id),{start:offset,end:offset+amount,amount,cash:paymentCash.get(p.payment_id) || 0,retainer:!!p.retainer_id});
+  offset+=amount;
  }
- // receipt-finalize inserts these applications in debt order.
- for(const a of applications.sort((a,b)=>a.application_id-b.application_id)){
-  applicationFunding.set(String(a.application_id),{...take(cents(a.amount)),kind:'pending source payments applied at issue'});
- }
- const amount=cents(lot.amount),shares=new Map();
- return {amount,...take(amount,shares),shares};
+ return peers;
 }
-// A withdrawal can change the funding of an application the ledger leaves standing.
-// Keep its posted funding for the original period and its current funding for a later reversal.
-function* fundSurplusUses(funding, uses, withdrawals, applicationFunding, adjustments) {
- const standing=new Map(),available={...funding};
- // Settle funding against the uses standing at the end of each effective day,
- // including any full reversal and partial reapplication posted with the NSF.
- const postings=[...uses.sort((a,b)=>a.application_id-b.application_id),
-  ...withdrawals.sort((a,b)=>a.event_id-b.event_id)];
+function sliceCash(peer,start,end){
+ const cashAt=i=>Math.round((i-peer.start)*peer.cash/peer.amount);
+ return cashAt(end)-cashAt(start);
+}
+// Initial credit funding for the issuance-day cash posting.
+function pendingSurplusFunding(payments,paymentCash,{applications,lot}){
+ const start=sum(applications,a=>cents(a.amount)),end=start+cents(lot.amount);
+ let cash=0;
+ for(const peer of pendingPaymentRanges(payments,paymentCash).values()){
+  const from=Math.max(start,peer.start),to=Math.min(end,peer.end);
+  if(to>from)cash+=sliceCash(peer,from,to);
+ }
+ return {cash};
+}
+// Intersect the requested range with the cents this payment still funds.
+function* remainingSlices(start,end,withdrawals){
+ const cuts=withdrawals.flatMap(w=>w.cuts).sort((a,b)=>a.start-b.start);
+ for(const cut of cuts){
+  if(cut.start>=end)break;
+  if(start<cut.start)yield {start,end:cut.start};
+  start=Math.max(start,cut.end);
+ }
+ if(start<end)yield {start,end};
+}
+// Each at-issue application keeps its own funding history through release into a
+// rebill lot. A withdrawal changes which stamped payments back those balances.
+function* fundPendingCredit(payments, paymentCash, surplus, obligations, rebillUses, applicationFunding, pendingPayments, adjustments, flag) {
+ const {lot,applications,releases,uses,withdrawals}=surplus;
+ const face=cents(lot.amount),posted=r=>instant(r.created_at ?? r.effective_date);
+ const debtDate=a=>day(obligations.get(String(a.obligation_id))?.obligation_date ?? '9999-12-31');
+ applications.sort((a,b)=>debtDate(a).localeCompare(debtDate(b)) || a.application_id-b.application_id);
+ const releaseByApp=map(releases,'reversal_of');
+ const pools=applications.map(app=>{
+  const release=releaseByApp.get(String(app.application_id));
+  return {amount:cents(app.amount),released:release?posted(release):Infinity,changes:[],
+   uses:[app,...(release?[release]:[]),...(rebillUses.get(String(app.application_id)) || [])]};
+ });
+ const credit={amount:face,changes:[],uses};
+ const peers=pendingPaymentRanges(payments,paymentCash);
+ for(const id of peers.keys())pendingPayments.add(Number(id));
+ const active=new Map();
+ function project(event){
+  // Keep exact ranges in the original payment stream, including the original
+  // cumulative rounding of a partially cash-backed retainer.
+  const slices=[];
+  let withdrawn=0,unresolved=0,lastReleaseCutoff=-Infinity;
+  const cutsByPayment=Map.groupBy([...active.values()],w=>w.paymentId);
+  for(const w of active.values()){
+   withdrawn+=w.amount;
+   unresolved+=w.unresolved;
+   if(w.amount>w.unresolved)lastReleaseCutoff=Math.max(lastReleaseCutoff,w.posted);
+  }
+  for(const [id,peer] of peers){
+   for(const slice of remainingSlices(peer.start,peer.end,cutsByPayment.get(id) || []))
+    slices.push({...slice,peer});
+  }
+  let next=0;
+  function assign(pool){
+   const amount=pool===credit?face-withdrawn:pool.amount;
+   let cash=0,retainer=0,left=amount+(pool===credit?unresolved:0);
+   while(left>0 && next<slices.length){
+    const slice=slices[next],{peer,start,end}=slice,part=Math.min(left,end-start);
+    cash+=sliceCash(peer,start,start+part);
+    if(peer.retainer)retainer+=part;
+    left-=part;
+    slice.start+=part;
+    if(slice.start===end)next++;
+   }
+   if(pool===credit && unresolved && amount+unresolved>0){
+    cash=Math.round(cash*amount/(amount+unresolved));
+    retainer=Math.round(retainer*amount/(amount+unresolved));
+   }
+   const balance={amount,cash,retainer};
+   if(!event)pool.initial=balance;
+   else if(amount!==pool.balance.amount || cash!==pool.balance.cash || retainer!==pool.balance.retainer)
+    pool.changes.push({effective_date:event.effective_date,balance});
+   pool.balance=balance;
+  }
+  // The ledger skips released debt. Its surplus takes the next payments and
+  // the released applications inherit the tail that moved out of that lot.
+  for(const pool of pools)if(pool.released>lastReleaseCutoff)assign(pool);
+  assign(credit);
+  for(const pool of pools)if(pool.released<=lastReleaseCutoff)assign(pool);
+ }
+ project();
+ for(const row of withdrawals.sort((a,b)=>day(a.effective_date).localeCompare(day(b.effective_date)) || a.event_id-b.event_id)){
+  yield;
+  const paymentId=/legacy pending payment #(\d+)/.exec(row.reason)?.[1],amount=cents(row.amount);
+  if(Number(row.direction)<0){
+   const peer=peers.get(paymentId),when=posted(row);
+   const debt=sum(pools,pool=>pool.released>when?pool.amount:0);
+   let left=amount;
+   const cuts=[];
+   if(peer){
+    const existing=[...active.values()].filter(w=>w.paymentId===paymentId);
+    for(const {start,end} of remainingSlices(Math.max(peer.start,debt),Math.min(peer.end,debt+face),existing)){
+     const part=Math.min(left,end-start);
+     cuts.push({start,end:start+part});
+     left-=part;
+     if(!left)break;
+    }
+   }
+   active.set(String(row.event_id),{paymentId,amount,posted:when,cuts,unresolved:left});
+   if(left)flag(row);
+  }else{
+   const original=row.reversal_of ?? [...active].find(([,w])=>w.paymentId===paymentId && w.amount===amount)?.[0];
+   active.delete(String(original));
+  }
+  project(row);
+ }
+ for(const pool of [...pools,credit]){
+  yield* fundSurplusUses(pool,applicationFunding,adjustments,pool===credit);
+ }
+}
+// Settle uses and reversals before repricing the applications standing at the
+// end of each effective day. Earlier periods retain their posted funding.
+function* fundSurplusUses(pool, applicationFunding, adjustments, surplus) {
+ const standing=new Map(),available={...pool.initial};
+ let balance=pool.initial;
+ const postings=[...pool.uses.sort((a,b)=>a.application_id-b.application_id),...pool.changes];
  postings.sort((a,b)=>day(a.effective_date).localeCompare(day(b.effective_date)));
  function draw(amount){
   const used=Math.min(amount,available.amount);
-  const part=balance=>used>0 ? Math.round(used*Math.max(0,Math.min(balance,available.amount))/available.amount) : 0;
-  const cash=part(available.cash),retainer=part(available.retainer);
+  function part(field){
+   if(used<=0)return 0;
+   const remaining=Math.max(0,Math.min(available[field],available.amount));
+   if(used===available.amount)return remaining;
+   if(surplus)return Math.round(used*remaining/available.amount);
+   // Rebill uses retain the cumulative rounding of the source application.
+   const offset=balance.amount-available.amount;
+   const through=n=>Math.round(n*balance[field]/balance.amount);
+   return Math.min(remaining,Math.max(through(offset+used)-through(offset),remaining-(available.amount-used)));
+  }
+  const cash=part('cash'),retainer=part('retainer');
   available.amount-=amount;available.cash-=cash;available.retainer-=retainer;
   return {cash,retainer};
  }
- const kind='applied surplus from pending source payments';
  for(const row of postings){
   yield;
-  const amount=cents(row.amount);
-  if(row.application_id){
-   const key=String(row.application_id);
-   if(row.reversal_of){
-    const original=standing.get(String(row.reversal_of));
-    if(!original)continue;
-    standing.delete(String(row.reversal_of));
-    available.amount+=amount;available.cash+=original.cash;available.retainer+=original.retainer;
-    applicationFunding.set(key,{cash:-original.cash,retainer:-original.retainer,kind});
-   }else{
-    const part=draw(amount);
-    standing.set(key,{app:row,...part});
-    applicationFunding.set(key,{...part,kind});
+  if(row.balance){
+   balance=row.balance;
+   Object.assign(available,balance);
+   for(const use of standing.values()){
+    yield;
+    const part=draw(cents(use.app.amount));
+    const cash=part.cash-use.cash,retainer=part.retainer-use.retainer;
+    if(cash || retainer)adjustments.push({app:use.app,date:day(row.effective_date),cash,retainer});
+    Object.assign(use,part);
    }
-   continue;
-  }
-  const paymentId=/legacy pending payment #(\d+)/.exec(row.reason)?.[1];
-  const share=funding.shares.get(paymentId);
-  if(!share)continue;
-  const delta=amount*Number(row.direction);
-  funding.amount+=delta;
-  funding.cash+=Math.round(amount*share.cash/share.amount)*Number(row.direction);
-  funding.retainer+=Math.round(amount*share.retainer/share.amount)*Number(row.direction);
-  Object.assign(available,funding);
-  for(const use of standing.values()){
-   yield;
-   const part=draw(cents(use.app.amount));
-   const cash=part.cash-use.cash,retainer=part.retainer-use.retainer;
-   if(cash || retainer)adjustments.push({app:use.app,date:day(row.effective_date),cash,retainer});
-   Object.assign(use,part);
+  }else if(row.reversal_of){
+   const original=standing.get(String(row.reversal_of));
+   if(!original)continue;
+   standing.delete(String(row.reversal_of));
+   available.amount+=cents(row.amount);available.cash+=original.cash;available.retainer+=original.retainer;
+   applicationFunding.set(String(row.application_id),{cash:-original.cash,retainer:-original.retainer,kind:original.kind});
+  }else{
+   const kind=surplus?'applied surplus from pending source payments':
+    row.credit_id?'reapplied original funding after rebill':'pending source payments applied at issue';
+   const part=draw(cents(row.amount)),key=String(row.application_id);
+   standing.set(key,{app:row,...part,kind});
+   applicationFunding.set(key,{...part,kind});
   }
  }
 }
@@ -612,14 +705,22 @@ function* prepareCollections(d,docs,rootFor) {
  const receiptOf=a=>a?.receipt_id ?? lots.get(String(a?.credit_id))?.origin_receipt_id;
  const pendingInvoices = new Set();
  const surplusByInvoice=new Map();
- const surplusByCredit=new Map();
+ const surplusByCredit=new Map(),usesByCredit=new Map(),rebillUses=new Map();
  for(const lot of d.creditLots){
   const invoice=/^issue-pending-credit\/(\d+)$/.exec(lot.source_key)?.[1];
   if(invoice){
    pendingInvoices.add(invoice);
-   const surplus={lot,applications:[],stamped:[],uses:[],withdrawals:[]};
+   const surplus={lot,applications:[],releases:[],stamped:[],uses:[],withdrawals:[]};
    surplusByInvoice.set(invoice,surplus);
    surplusByCredit.set(String(lot.credit_id),surplus);
+   usesByCredit.set(String(lot.credit_id),surplus.uses);
+  }else{
+   const source=/^rebill\/\d+\/application\/(\d+)$/.exec(lot.source_key)?.[1];
+   if(apps.get(source)?.source_kind==='legacy_pending_payment'){
+    const uses=[];
+    rebillUses.set(source,uses);
+    usesByCredit.set(String(lot.credit_id),uses);
+   }
   }
  }
  if(surplusByCredit.size)for(const event of d.creditEvents){
@@ -636,7 +737,11 @@ function* prepareCollections(d,docs,rootFor) {
    }
   }
   const original=apps.get(String(app.reversal_of));
-  surplusByCredit.get(String(app.credit_id ?? original?.credit_id))?.uses.push(app);
+  if(original?.source_kind==='legacy_pending_payment'){
+   const invoice=/^issue-pending\/(\d+)\//.exec(original.source_key)?.[1];
+   surplusByInvoice.get(invoice)?.releases.push(app);
+  }
+  usesByCredit.get(String(app.credit_id ?? original?.credit_id))?.push(app);
   if(app.compatibility_payment_id)linkedPayments.add(app.compatibility_payment_id);
   // Compatibility sync names the NSF row in the signed reversal's reason.
   // Edits and rebills also reverse allocations on the same original payment.
@@ -676,8 +781,12 @@ function* prepareCollections(d,docs,rootFor) {
    : (rows || []).filter(p=>!p.customer_invoice_id || !docs.has(String(rootFor(p.customer_invoice_id)?.customer_invoice_id)));
   if(rows && pendingInvoices.has(String(doc.id)))for(const p of eligible)pendingPayments.add(p.payment_id);
   if(surplus){
-   const funding=pendingSurplusFunding(eligible,paymentCash,surplus.applications,surplus.lot,applicationFunding,pendingPayments);
-   yield* fundSurplusUses(funding,surplus.uses,surplus.withdrawals,applicationFunding,adjustments);
+   const flag=row=>{
+    if(valid(surplus.lot))d.collectionEvents.push({date:day(row.effective_date),customer_id:surplus.lot.customer_id,
+     billing_entity_id:doc.billing_entity_id,invoice_id:doc.id,cash:0,retainer:0,noncash:0,amount:0,
+     kind:`Unresolved funding for pending credit withdrawal #${row.event_id} (pro-rated)`});
+   };
+   yield* fundPendingCredit(eligible,paymentCash,surplus,obligations,rebillUses,applicationFunding,pendingPayments,adjustments,flag);
   }else if(eligible.length)pendingBudgets.set(doc.id,{cash:sum(eligible,p=>paymentCash.get(p.payment_id)||0),retainer:-sum(eligible.filter(p=>p.retainer_id),p=>cents(p.payment_amount)),total:-sum(eligible,p=>cents(p.payment_amount))});
  }
  function fundingFor(a,seen=new Set()){
@@ -763,6 +872,7 @@ function* prepareCollections(d,docs,rootFor) {
    unresolved,unattributed:doc?0:cash,unattributedWriteoff:!doc && writeoff?amount:0});
  }
  for(const {app,date,cash,retainer} of adjustments){
+  if(!valid(app))continue;
   const obligation=obligations.get(String(app.obligation_id)),unresolved=obligation?.source_kind==='legacy_unresolved';
   const invoiceId=unresolved?null:obligation?.original_invoice_id,doc=docs.get(String(invoiceId));
   if(doc && date<=o.asOf)doc.collected+=cash;
@@ -855,6 +965,184 @@ function rowsFor(d,name,customerId){
  }
  return d[customerIndex][name].get(Number(customerId)) || [];
 }
+// Record the effective-date movements of the cash share of each root. Funding
+// order follows prepareCollections (posting instant, then id), including when
+// the payment or refund has a different effective date from its posting date.
+function retainerCashPostings(d, post, paymentCash) {
+ const retainers=map(d.retainers,'retainer_id'), payments=map(d.payments,'payment_id'), events=[], queues=new Map();
+ function rootFor(id){
+  const seen=new Set();
+  let root=retainers.get(String(id));
+  while(root?.parent_retainer_id && !seen.has(root.retainer_id)){
+   seen.add(root.retainer_id);
+   root=retainers.get(String(root.parent_retainer_id));
+  }
+  return root;
+ }
+ function event(row,id,date,root,kind,amount,destination){
+  events.push({row,id,time:instant(row.created_at),date,root,kind,amount,destination});
+ }
+ for(const r of d.retainers)if(!r.parent_retainer_id && String(r.form_of_payment).toLowerCase()!=='transfer')
+  event(r,r.retainer_id,depositDay(r.created_at),r,'deposit',Math.max(0,-cents(r.starting_amount)));
+ for(const r of d.retainerEvents)
+  event(r,Number(r.event_id),day(r.event_date),rootFor(r.root_retainer_id),r.kind==='refund'?'refund':Number(r.balance_delta)<0?'increase':'decrease',cents(r.amount));
+ for(const t of d.transfers)
+  event(t,Number(t.transfer_id),depositDay(t.created_at),rootFor(t.source_retainer_id),'transfer',cents(t.amount),rootFor(t.destination_retainer_id));
+ for(const p of d.payments)if(p.retainer_id)
+  event(p,p.payment_id,day(p.payment_date),rootFor(p.retainer_id),cents(p.payment_amount)<0?'draw':'restore',Math.abs(cents(p.payment_amount)));
+ function add(root,amount,cash){
+  if(!queues.has(root))queues.set(root,{lots:[],next:0});
+  queues.get(root).lots.push({amount,cash});
+ }
+ function take(root,amount){
+  const queue=queues.get(root);
+  let cash=0;
+  while(amount>0 && queue && queue.next<queue.lots.length){
+   const lot=queue.lots[queue.next], used=Math.min(amount,lot.amount);
+   const paid=lot.amount?Math.round(used*lot.cash/lot.amount):0;
+   cash+=paid;amount-=used;lot.amount-=used;lot.cash-=paid;
+   if(!lot.amount)queue.next++;
+  }
+  return cash;
+ }
+ for(const {row,root,kind,id,date,amount,destination} of events.sort((a,b)=>a.time-b.time || a.id-b.id)){
+  let change=0;
+  if(kind==='deposit' || kind==='increase' || kind==='restore'){
+   if(kind==='deposit')change=amount;
+   if(kind==='restore'){
+    const original=payments.get(/^\[reversal of payment #(\d+)\]/.exec(row.note || '')?.[1]);
+    const face=Math.abs(cents(original?.payment_amount));
+    if(face)change=Math.round(amount*Math.abs(paymentCash.get(original.payment_id) || 0)/face);
+   }
+   add(root,amount,change);
+  }else{
+   change=-take(root,amount);
+   if(kind==='transfer'){
+    add(destination,amount,-change);
+    post(destination,date,'unused_retainer_cash_movement',-change);
+    post(destination,date,'net_transfers_out',change);
+    post(root,date,'net_transfers_out',-change);
+   }else if(kind==='decrease')post(root,date,'retainer_cash_removed_by_adjustment',-change);
+   else if(kind==='refund')post(root,date,'retainer_noncash_refunds',amount+change);
+  }
+  post(root,date,'unused_retainer_cash_movement',change);
+  if(kind==='draw' || kind==='restore'){
+   paymentCash.set(id,-change);
+   post(row,date,'unapplied_cash',-change);
+  }
+ }
+}
+
+// Build source postings once for all businesses and periods of this snapshot.
+// The unapplied account accepts original payment funding and releases it only
+// for a traced application or credit issuance. Unmatched ledger entries can
+// therefore surface in difference.
+function cashPostings(d){
+ const postings=[], excluded=new Set(d.options.excludeIds);
+ function post(row,date,leg,amount){
+  if(row && amount && !excluded.has(Number(row.customer_id)))
+   postings.push({customer_id:row.customer_id,billing_entity_id:row.billing_entity_id,date,leg,amount});
+ }
+ const paymentCash=new Map();
+ retainerCashPostings(d,post,paymentCash);
+ const manual=new Map(d.receipts.filter(r=>r.source_kind==='manual').map(r=>[String(r.receipt_id),{receipt:r,byDay:new Map()}]));
+ function stageReceipt(id,date,amount){
+  const account=manual.get(String(id));
+  if(account)account.byDay.set(date,(account.byDay.get(date) || 0)+amount);
+ }
+ for(const {receipt:r} of manual.values())stageReceipt(r.receipt_id,day(r.receipt_date),cents(r.amount));
+ for(const e of d.receiptEvents)if(['reversed','cancelled'].includes(e.kind)){
+  const r=manual.get(String(e.receipt_id))?.receipt;
+  if(r)stageReceipt(r.receipt_id,day(e.effective_date),-cents(r.amount));
+ }
+ for(const r of d.cashEvents){
+  const payment=/^payment\/(\d+)$/.exec(r.source);
+  if(payment){
+   paymentCash.set(Number(payment[1]),r.amount);
+   post(r,r.date,'unapplied_cash',r.amount);
+  }
+ }
+ const apps=map(d.applications,'application_id'), lots=map(d.creditLots,'credit_id');
+ const original=a=>apps.get(String(a?.reversal_of)) || a;
+ const pendingInvoice=a=>/^issue-pending\/(\d+)\//.exec(a?.source_key)?.[1];
+ const fromPayment=a=>a && !a.credit_id && (paymentCash.has(a.compatibility_payment_id) || pendingInvoice(a));
+ const cashAtRelease=new Map(), pending=new Map(), stamped=new Map();
+ const group=(index,key,row)=>{
+  if(!index.has(key))index.set(key,[]);
+  index.get(key).push(row);
+ };
+ for(const a of d.applications)if(pendingInvoice(a))group(pending,pendingInvoice(a),a);
+ const linked=new Set(d.applications.map(a=>a.compatibility_payment_id));
+ for(const p of d.payments)if(!linked.has(p.payment_id))group(stamped,String(p.customer_invoice_id),p);
+ for(const r of d.collectionEvents){
+  const a=apps.get(String(r.application_id)), source=original(a);
+  const repriced=r.kind==='pending credit funding adjustment';
+  if(a?.reversal_of && !repriced)cashAtRelease.set(a.reversal_of,-r.cash);
+  // Repricing a standing use shifts backing between debt and statement
+  // credit. Only the actual payment postings pass through unapplied cash.
+  if(repriced && fromPayment(source))post(r,r.date,'statement_credit_noncash_movement',r.cash);
+  else if(paymentCash.has(r.payment_id) || fromPayment(source))post(r,r.date,'unapplied_cash',-r.cash);
+  if(source?.receipt_id && !source.credit_id)stageReceipt(source.receipt_id,r.date,-r.cash);
+  if(lots.get(String(source?.credit_id))?.kind==='statement_credit')
+   post(r,r.date,'statement_credit_noncash_movement',-r.noncash);
+ }
+ const docs=map(d.documents,'id');
+ const receiptFor=lot=>lot.origin_receipt_id ?? /^receipt\/(\d+)/.exec(lot.source_key)?.[1];
+ for(const lot of d.creditLots){
+  const date=day(lot.effective_date), amount=cents(lot.amount);
+  const released=apps.get(/^rebill\/\d+\/application\/(\d+)$/.exec(lot.source_key)?.[1]);
+  let cash=cashAtRelease.get(released?.application_id) || 0;
+  const invoice=/^issue-pending-credit\/(\d+)$/.exec(lot.source_key)?.[1];
+  if(invoice){
+   const rows=docs.get(invoice)?.payload.payments;
+   const frozen=rows?.allPaymentRecords || rows?.paymentRecords;
+   const peers=frozen?frozen.filter(p=>!p.customer_invoice_id):stamped.get(invoice) || [];
+   cash=pendingSurplusFunding(peers,paymentCash,{applications:pending.get(invoice) || [],lot}).cash;
+  }
+  if(invoice || fromPayment(released))post(lot,date,'unapplied_cash',-cash);
+  if(lot.kind==='held_receipt'){
+   post(lot,date,'held_receipt_credit_movement',amount);
+   if(lot.source_key?.startsWith('transfer/'))post(lot,date,'net_transfers_out',-amount);
+   else stageReceipt(receiptFor(lot),date,-amount);
+  }else if(lot.kind==='statement_credit'){
+   post(lot,date,'statement_credit_movement',amount);
+   post(lot,date,'statement_credit_noncash_movement',amount-cash);
+  }
+ }
+ const creditEvents=map(d.creditEvents,'event_id'), payments=map(d.payments,'payment_id');
+ for(const e of d.creditEvents){
+  const lot=lots.get(String(e.credit_id)), date=day(e.effective_date), delta=cents(e.amount)*Number(e.direction);
+  if(lot?.kind==='held_receipt'){
+   post(lot,date,'held_receipt_credit_movement',delta);
+   if(e.kind==='receipt_cancelled' && !lot.source_key?.startsWith('transfer/'))stageReceipt(receiptFor(lot),date,-delta);
+   if(e.kind==='transfer' || creditEvents.get(String(e.reversal_of))?.kind==='transfer' ||
+     (lot.source_key?.startsWith('transfer/') && e.kind==='receipt_cancelled'))
+    post(lot,date,'net_transfers_out',-delta);
+  }else if(lot?.kind==='statement_credit'){
+   post(lot,date,'statement_credit_movement',delta);
+   if(['memo_reversed','invoice_void'].includes(e.kind))post(lot,date,'statement_credit_noncash_movement',delta);
+   if(['legacy_pending_reversal','legacy_pending_reversal_cancel'].includes(e.kind)){
+    const p=payments.get(/legacy pending payment #(\d+)/.exec(e.reason)?.[1]), face=Math.abs(cents(p?.payment_amount));
+    const cash=face?Math.sign(delta)*Math.round(Math.abs(delta*(paymentCash.get(p.payment_id)||0))/face):0;
+    post(lot,date,'statement_credit_noncash_movement',delta-cash);
+    post(lot,date,'unapplied_cash',-cash);
+   }
+  }
+ }
+ // Manual posting normally allocates the full header on its receipt date.
+ // Count only positive unassigned balances of identifiable receipts. An
+ // over-allocation remains a discrepancy instead of becoming negative cash.
+ for(const {receipt,byDay} of manual.values()){
+  let balance=0;
+  for(const date of [...byDay.keys()].sort()){
+   const before=balance;
+   balance+=byDay.get(date);
+   post(receipt,date,'unapplied_cash',Math.max(0,balance)-Math.max(0,before));
+  }
+ }
+ return postings;
+}
+const cashPostingCache=new WeakMap();
 function summarize(d, override={}) {
  const o={...d.options,...override},match=r=>(o.customerId==null || Number(r.customer_id)===Number(o.customerId)) && (o.entityId==null || Number(r.billing_entity_id)===Number(o.entityId));
  const worked=r=>(o.customerId==null || Number(r.customer_id ?? r.suggested_customer_id)===Number(o.customerId)) && (o.entityId==null || Number(r.worked_for_entity_id)===Number(o.entityId));
@@ -873,13 +1161,30 @@ function summarize(d, override={}) {
  const collectible=cohortNet-badDebt;
  const unknown=sum(docs,r=>r.unknown_count);
  const estimated=sum(docs,r=>r.estimated_count);
+ const gross=sum(cash.filter(r=>r.amount>0),r=>r.amount), reversed=-sum(cash.filter(r=>r.amount<0),r=>r.amount);
+ const returned=sum(refund,r=>r.amount), applied=sum(collection,r=>r.cash);
+ if(!cashPostingCache.has(d.collectionEvents))cashPostingCache.set(d.collectionEvents,{postings:cashPostings(d)});
+ const legs={held_receipt_credit_movement:0,statement_credit_movement:0,statement_credit_noncash_movement:0,
+  unused_retainer_cash_movement:0,unapplied_cash:0,net_transfers_out:0,retainer_cash_removed_by_adjustment:0,retainer_noncash_refunds:0};
+ let unusedRetainer=0;
+ for(const r of rowsFor(cashPostingCache.get(d.collectionEvents),'postings',o.customerId)){
+  if(!match(r) || r.date>o.asOf)continue;
+  if(r.leg==='unused_retainer_cash_movement')unusedRetainer+=r.amount;
+  if(period(r))legs[r.leg]+=r.amount;
+ }
+ const difference=gross-reversed-returned-applied-legs.held_receipt_credit_movement-legs.statement_credit_movement
+  +legs.statement_credit_noncash_movement-legs.unused_retainer_cash_movement-legs.unapplied_cash
+  -legs.net_transfers_out-legs.retainer_cash_removed_by_adjustment+legs.retainer_noncash_refunds;
+ const reconciliation={gross_cash_received:gross,cash_reversed:reversed,cash_returned:returned,collected:applied,...legs,difference};
  return {
   work_entered_value:sum(work,w=>w.standard)/100,work_entered_hours:round(sum(work,w=>w.hours)),billable_work_value:sum(work.filter(w=>w.is_transaction_billable),w=>w.standard)/100,
   nonbillable_work_value:sum(work.filter(w=>!w.is_transaction_billable),w=>w.standard)/100,covered_hours:round(sum(work.filter(w=>!w.is_transaction_billable && !w.is_excess_to_subscription),w=>w.hours)),
   wip:sum(wip.filter(w=>w.eligible),w=>w.value)/100,held_work_value:(sum(held,w=>w.standard)+sum(wip.filter(w=>!w.eligible),w=>w.value))/100,held_work_hours:round(sum(held,w=>w.hours)),
   gross_billed:sum(events,r=>r.gross)/100,prebill_concessions:sum(events,r=>r.prebill)/100,credit_memos:sum(events,r=>r.memos)/100,voided_charges:sum(events,r=>r.voids)/100,net_billed:net/100,total_billed:net/100,
-  collected:sum(collection,r=>r.cash)/100,noncash_applications:sum(collection,r=>r.noncash)/100,
-  gross_cash_received:sum(cash.filter(r=>r.amount>0),r=>r.amount)/100,cash_reversed:-sum(cash.filter(r=>r.amount<0),r=>r.amount)/100,cash_returned:sum(refund,r=>r.amount)/100,
+  collected:applied/100,noncash_applications:sum(collection,r=>r.noncash)/100,
+  gross_cash_received:gross/100,cash_reversed:reversed/100,cash_returned:returned/100,
+  unused_retainer_cash:unusedRetainer/100,unapplied_cash:legs.unapplied_cash/100,
+  reconciliation:Object.fromEntries(Object.entries(reconciliation).map(([key,value])=>[key,value/100])),
   held_receipt_credit:sum(d.heldCredits.filter(r=>match(r) && r.kind==='held_receipt'),r=>r.available)/100,statement_credit:sum(d.heldCredits.filter(r=>match(r) && r.kind==='statement_credit'),r=>r.available)/100,
   writeoffs:sum(writeoffs.filter(r=>r.kind==='bad debt write-off'),r=>r.amount)/100,entered_prebill_concessions:sum(writeoffs.filter(r=>r.kind==='prebill concession'),r=>r.amount)/100,
   retainer_use:sum(collection,r=>r.retainer ?? (r.source==='retainer_draw'?r.amount:0))/100,

@@ -82,6 +82,30 @@ Billing Performance returns `applied_receipts`, `collectible_charges` and `unatt
 
 Retainer funding is consumed oldest funding event first; restored draws preserve their original cash/noncash mix; transfers preserve that mix and create no cash. These are source-derived reporting rules, not ledger rewrites.
 
+### Reconciling cash received to collections
+
+For example, $288,003 received less $150 reversed leaves $287,853. Of that, $287,803 was applied and $50 remained in an undrawn check-funded retainer. The cash reconciliation difference is $0.
+
+`totals.unused_retainer_cash` is the cash-funded retainer balance at **As of**, outside both credit balances. Each `byEntity` row includes the balance belonging to that business. The reconciliation uses the **change** during the selected period, ending on the earlier of **End** and **As of**. A prior-period deposit drawn this month therefore contributes a negative movement this month. Deposits and transfers use the billing calendar day, draws use the payment date, and adjustments and refunds use the event date.
+
+`unapplied_cash` is the signed period change in payment cash awaiting application or placement in credit, including cash-backed retainer draws. A standalone $30 check adds $30 on receipt. Applying $20 the following month subtracts $20 in that month. Manual receipt posting normally allocates the full receipt between applications and held credit. Any identifiable unallocated portion also enters this line.
+
+The `reconciliation` object in `totals` and each `byEntity` row uses this identity in integer cents, displayed in dollars. CSV and PDF list the same legs.
+
+```text
+gross_cash_received − cash_reversed − cash_returned
+  = collected
+    + held_receipt_credit_movement
+    + statement_credit_movement − statement_credit_noncash_movement
+    + unused_retainer_cash_movement + unapplied_cash
+    + net_transfers_out
+    + retainer_cash_removed_by_adjustment − retainer_noncash_refunds
+```
+
+`collected` already counts only cash-backed applications, including cash applied to unresolved debt. Statement credit movement uses the change in credit at face value. Its noncash leg removes noncash grants net of uses and cancellations, including the noncash share of mixed funding. A statement credit refund reduces face value by the full cash payout. `net_transfers_out` counts cash backing that moved to another business less cash backing received by transfer. The two sides cancel across businesses. A downward retainer adjustment can consume cash backing without paying it out, and a refund can pay out more cash than the retainer's cash-backed share. The final two legs account for those amounts.
+
+`difference` is the left side minus the right side. Zero means the reported cash reconciles. A nonzero value preserves a discrepancy in the source records for review.
+
 ## 5. Cost and business provenance
 
 Migration `045.work_cost_snapshots.sql` adds rate, source (`recorded|estimated|unknown`), capture timestamp, actual minutes/duration source, billing-rate and standard-value snapshots to transactions and tracker rows, and a unique source tracker link. New tracker capture resolves the named/matched employee; the uploader does not determine labor cost. Manual work uses logged-for staff. Migration046 completes review corrections: actual manual minutes are captured when provided; held-review, manual-move and AI-rerun corrections update audited source minutes before posting, and a known-employee change requires a reason and captures that selected staff rate. Ordinary approval copies source cost/minutes; changing staff rates cannot rewrite prior work. Quantity-only hours are explicitly estimated even when the cost rate was recorded.
