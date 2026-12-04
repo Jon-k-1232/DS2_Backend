@@ -21,9 +21,11 @@ const INVALID = { valid: false, failed_event_id: '33', checked_events: 9 };
 function fakeDb({ results = [], tables = {}, scope = 'outside', calls = [], onAwait = 'stop', available = true } = {}) {
    const query = table => {
       const name = typeof table === 'string' ? table : Object.keys(table)[0];
+      let inserted;
       const chain = new Proxy({}, { get(_, prop) {
          if (prop === 'first') return async () => { calls.push({ scope, table: name, op: 'first' }); return tables[name]; };
-         if (prop === 'returning') return async () => { calls.push({ scope, table: name, op: 'insert' }); return [{ record_id: 'saved', ...(tables[name] || {}) }]; };
+         if (prop === 'insert') return row => { inserted = row; return chain; };
+         if (prop === 'returning') return async () => { calls.push({ scope, table: name, op: 'insert' }); return [inserted]; };
          if (prop === 'then') return (resolve, reject) => onAwait === 'stop' ? reject(STOP) : resolve([]);
          return () => chain;
       } });
@@ -115,11 +117,11 @@ describe('Audit record verification modes', () => {
       const handle = (method, path) => router.stack.find(l => l.route && l.route.path === path && l.route.methods[method]).route.stack[0].handle;
       const response = () => ({ statusCode: 200, status(code) { this.statusCode = code; return this; }, send(body) { this.body = body; return this; } });
       // Outer statements and the snapshot transaction share one call log, labelled by scope.
-      function app({ outside = [], inside = [], tables = {} } = {}) {
+      function app({ outside = [], inside = [], tables = {}, onAwait = 'stop' } = {}) {
          const calls = [];
          const all = { customers: CUSTOMER, audit_policy: POLICY, accounts: { account_name: 'Firm' }, ...tables };
          const db = fakeDb({ results: outside, tables: all, calls });
-         db.transaction = async fn => fn(fakeDb({ results: inside, tables: all, scope: 'snapshot', calls }));
+         db.transaction = async fn => fn(fakeDb({ results: inside, tables: all, scope: 'snapshot', calls, onAwait }));
          const req = { params: { customerID: '7', accountID: '1', userID: '2' }, query: {}, body: {},
             user: { user_id: 2, account_id: 1, display_name: 'Ada Admin' }, app: { get: () => db } };
          return { db, calls, req };
@@ -230,17 +232,23 @@ describe('Audit record verification modes', () => {
          return puts;
       }
 
-      it('POST records verifies the full chain inside the snapshot, stores its anchor, then checkpoints', async () => {
-         const { calls, req } = app({ outside: [VALID] });
-         const puts = printStubs(), seen = [];
-         let finishEvidence;
+      it('POST records uses the set-based full verifier once in the snapshot and archives its result and anchor', async () => {
+         const { calls, req } = app({ inside: [VALID], outside: [VALID], onAwait: 'empty' });
+         const puts = printStubs();
+         service.history = (trx, a, c, options) => {
+            expect(options).to.include({ verification: 'full-snapshot', limit: null, offset: 0 });
+            return saved.history(trx, a, c, options);
+         };
+         let finishEvidence, archived;
          const pendingEvidence = new Promise(resolve => { finishEvidence = resolve; });
          const put = storage.putObject;
-         storage.putObject = async key => {
+         storage.putObject = async (key, body) => {
             await put(key);
-            if (key.endsWith('.json')) await pendingEvidence;
+            if (key.endsWith('.json')) {
+               archived = JSON.parse(body).data;
+               await pendingEvidence;
+            }
          };
-         service.history = async (trx, a, c, options) => { seen.push(options); return { verification: VALID, billing_entity_id: null, entries: [] }; };
          const res = response();
          const send = res.send;
          res.send = body => { calls.push({ op: 'send' }); return send.call(res, body); };
@@ -254,14 +262,17 @@ describe('Audit record verification modes', () => {
             await printing;
          }
          expect(res.statusCode, JSON.stringify(res.body)).to.equal(201);
-         expect(seen).to.have.length(1);
-         expect(seen[0]).to.include({ verification: 'full-snapshot', limit: null, offset: 0 });
+         expect(archived.verification).to.deep.equal({ ...VALID, mode: 'full' });
+         expect(res.body.record).to.include({ chain_event_id: VALID.event_id, chain_hash: VALID.hash });
          expect(calls.filter(c => c.op === 'insert').map(c => c.table)).to.deep.equal(['audit_records']);
-         // After the record is stored: one incremental checkpoint, outside any transaction.
-         expect(verifications(calls).map(c => [c.scope, c.sql])).to.deep.equal([['outside', 'SELECT ds2_verify_audit_incremental(?::integer) AS verification']]);
+         expect(calls.find(c => c.scope === 'snapshot').sql).to.equal('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+         const checks = verifications(calls);
+         expect(checks.map(c => [c.scope, c.sql, c.bindings])).to.deep.equal([
+            ['snapshot', 'SELECT public.ds2_verify_audit_setbased(?::integer) AS verification', [1]],
+            ['outside', 'SELECT ds2_verify_audit_incremental(?::integer) AS verification', [1]]]);
          const sent = calls.findIndex(c => c.op === 'send');
          expect(calls.findIndex(c => c.op === 'insert')).to.be.below(sent);
-         expect(sent).to.be.below(calls.indexOf(verifications(calls)[0]));
+         expect(sent).to.be.below(calls.indexOf(checks[1]));
       });
 
       it('POST records: the set-based full check refuses an invalid snapshot with 409 and nothing stored', async () => {

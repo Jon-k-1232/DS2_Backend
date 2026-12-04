@@ -22,7 +22,7 @@ const TABLES = {legacy_work_cost_estimates:'estimate_id',recurring_plan_cutovers
    customer_payments_processed:'payment_id',timesheet_entries:'timesheet_entry_id',
    ai_time_tracker_transaction_suggestions:'suggestion_id',ai_category_training_examples:'training_id'
 };
-const INDIRECT=new Set(['invoice_history','invoice_revisions','invoice_statement_members','invoice_exceptions','invoice_exception_payments','duplicate_history']);
+const INVOICE_CHILDREN = new Set(['invoice_history','invoice_revisions','invoice_statement_members','invoice_exceptions','invoice_exception_payments']);
 const money = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const utcTimestamp = value => typeof value==='string' && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value) ? value.replace(' ','T')+'Z' : value;
 const phoenixDay = value => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Phoenix', year:'numeric', month:'2-digit', day:'2-digit' }).format(new Date(value));
@@ -179,8 +179,13 @@ async function fullHistory(db, accountId, customerId, options={}) {
          // ds2_audit_customer derives training ownership from its posted transaction.
          query.whereIn('transaction_id', db('public.customer_transactions').select('transaction_id')
             .where({account_id:accountId, customer_id:customerId}));
-      } else if(INDIRECT.has(table))query.whereRaw('ds2_audit_customer(?,to_jsonb(??))=?',[table,table,customerId]);
-      else query.where({customer_id:customerId});
+      } else if (INVOICE_CHILDREN.has(table)) {
+         query.whereIn('invoice_id', db('public.invoice_issues').select('invoice_id')
+            .where({account_id:accountId, customer_id:customerId}));
+      } else if (table === 'duplicate_history') {
+         query.whereIn('duplicate_id', db('public.duplicate_flags').select('duplicate_id')
+            .where({account_id:accountId, customer_id:customerId}));
+      } else query.where({customer_id:customerId});
       const rows=await query;
       state[table]=new Map(rows.map(({row})=>[key.split(':').map(k=>String(row[k])).join(':'),exact(row)]));
    }
