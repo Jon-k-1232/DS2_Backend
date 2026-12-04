@@ -70,9 +70,9 @@ describe('H8 human-readable financial history',function(){
    ['/refunds',500,500,ledgerFailure],[`/refunds/${refund.refund_id}`,500,500,ledgerFailure],
    [`/invoices/${i.customer_invoice_id}/history/1/2`,500,500,'Invoice operation failed. No changes were committed; retry after checking the service.'],
    [`/retainers/${retainer.retainer_id}/events/1/2`,500,500,ledgerFailure],['/duplicates/1/2',500,500,ledgerFailure],
-   ['/jobCategories/getSingleJobCategory/1/1/2',500,undefined,'Server error'],['/jobTypes/getSingleJobType/1/1/2',500,undefined,'Server error'],
-   [`/jobs/getSingleJob/${j.customer_job_id}/1/2`,500,undefined,'Server error'],
-   [`/retainers/getSingleRetainer/${retainer.retainer_id}/1/2`,500,undefined,'Server error'],
+   ['/jobCategories/getSingleJobCategory/1/1/2',500,500,'An unexpected error occurred.'],['/jobTypes/getSingleJobType/1/1/2',500,500,'An unexpected error occurred.'],
+   [`/jobs/getSingleJob/${j.customer_job_id}/1/2`,500,500,'An unexpected error occurred.'],
+   [`/retainers/getSingleRetainer/${retainer.retainer_id}/1/2`,500,500,'An unexpected error occurred.'],
    ['/workDescriptions/getSingleWorkDescription/1/1/2',200,500,'Error getting workDescription.'],
    ['/quotes/getActiveQuotes/1/2',200,500,'An error occurred while retrieving quotes.']
   ];

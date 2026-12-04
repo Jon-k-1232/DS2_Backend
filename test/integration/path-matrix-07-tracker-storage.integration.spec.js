@@ -31,13 +31,13 @@ describe('Path matrix: tracker persistence and storage failures',function(){
  it('GET users | nonnumeric requester refuses 400',()=>s.refused(()=>s.get('/time-tracking/users/1/not-number'),400,undefined,/Invalid account or user/));
  it('GET history | missing account refuses 404',()=>s.stub(accountService,'getAccount',async()=>[],()=>s.refused(()=>s.get('/time-tracking/history/1/1'),404,undefined,/Unable to locate account/)));
  it('POST upload | account query failure refuses 500 without rows',()=>s.fail(accountService,'getAccount',()=>s.refused(()=>upload(workbook(),'?ownerUserID=3'),500,undefined,/unexpected error occurred while uploading/)));
- for(const [label,reply,http,msg] of [
+ for(const [label,reply,http,msg,status] of [
   ['missing object',async()=>{throw missing();},404,/could not be found/],
-  ['unavailable storage',async()=>{throw Error('path-matrix storage down');},500,'Server error'],
+  ['unavailable storage',async()=>{throw Error('path-matrix storage down');},500,'An unexpected error occurred.',500],
   ['corrupt gzip',async()=>getBody(Buffer.from('not gzip')),500,/may be corrupted/]
- ])it(`GET history/download | ${label} preserves all rows`,()=>s.stub(S3Client.prototype,'send',reply,()=>s.refused(()=>s.get('/time-tracking/history/download/1/1?key='+encodeURIComponent(KEY)),http,undefined,msg)));
+ ])it(`GET history/download | ${label} preserves all rows`,()=>s.stub(S3Client.prototype,'send',reply,()=>s.refused(()=>s.get('/time-tracking/history/download/1/1?key='+encodeURIComponent(KEY)),http,status,msg)));
  it('GET history/download | gzip success returns exactly the original bytes',async()=>{const body=Buffer.from('local tracker bytes'),before=await s.allState();const r=await s.stub(S3Client.prototype,'send',async()=>getBody(zlib.gzipSync(body)),()=>s.get('/time-tracking/history/download/1/1?key='+encodeURIComponent(KEY)));expect(r.status).eq(200);expect(r.body).deep.eq(body);expect(await s.allState()).deep.eq(before);});
- it('GET history | object-list failure refuses 500 after folder-discovery fallback',()=>s.fail(S3Client.prototype,'send',()=>s.refused(()=>s.get('/time-tracking/history/1/1'),500,undefined,'Server error')));
+ it('GET history | object-list failure refuses 500 after folder-discovery fallback',()=>s.fail(S3Client.prototype,'send',()=>s.refused(()=>s.get('/time-tracking/history/1/1'),500,500,'An unexpected error occurred.')));
  it('GET download/by-name | list and candidate failures end in 404 with no writes',()=>s.fail(S3Client.prototype,'send',()=>s.refused(()=>s.get('/time-tracking/download/by-name/1/1?ownerUserID=1&timesheetName=PM.xlsx'),404,undefined,/could not locate/)));
  it('GET download/by-name | listed candidate and durable legacy candidate failures end in 404',async()=>{
   const legacy=ROOT+'/processed/Clean_Room_CPA_1/Old_Name/PM.xlsx.gz';await owners.recordOwner(s.db,{s3Key:legacy,accountId:1,userId:1,source:'upload'});
@@ -45,7 +45,7 @@ describe('Path matrix: tracker persistence and storage failures',function(){
  });
  it('GET download/by-name | corrupt resolved gzip refuses 500',()=>s.stub(S3Client.prototype,'send',async command=>command.constructor.name==='ListObjectsV2Command'?{}:getBody(Buffer.from('bad gzip')),()=>s.refused(()=>s.get('/time-tracking/download/by-name/1/1?ownerUserID=1&timesheetName=PM.xlsx'),500,undefined,/may be corrupted/)));
  for(const [name,contents,msg] of [['empty',[],/No tracker templates/],['without base',[{Key:ROOT+'/tracker_versions/readme.txt'}],/Unable to find a base/]])it(`GET template/latest | ${name} list refuses 404`,()=>s.stub(S3Client.prototype,'send',async()=>({Contents:contents}),()=>s.refused(()=>s.get('/time-tracking/template/latest/1/1'),404,undefined,msg)));
- for(const route of ['template/latest','template/list'])it(`GET ${route} | storage failure refuses 500`,()=>s.fail(S3Client.prototype,'send',()=>s.refused(()=>s.get(`/time-tracking/${route}/1/1`),500,undefined,'Server error')));
+ for(const route of ['template/latest','template/list'])it(`GET ${route} | storage failure refuses 500`,()=>s.fail(S3Client.prototype,'send',()=>s.refused(()=>s.get(`/time-tracking/${route}/1/1`),500,500,'An unexpected error occurred.')));
  it('POST template/upload | malformed filename encoding refuses 400',()=>s.refused(()=>s.request.post('/time-tracking/template/upload/1/1').set('Authorization','Bearer '+s.token()).set('Content-Type','application/octet-stream').set('x-file-name','%ZZ.xlsx').send(Buffer.from('x')),400,undefined,/Invalid file name encoding/));
  for(const cleanupFails of [false,true])it(`POST upload | insert failure rolls back every row; object cleanup ${cleanupFails?'fails visibly in logs':'removes saved bytes'}`,async()=>{
   objects.clear();let cleanupCalls=0;

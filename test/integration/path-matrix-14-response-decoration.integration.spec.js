@@ -13,7 +13,7 @@ describe('Path matrix: sent-lock response decoration failures', function () {
    });
    after(() => s?.close());
    it('GET transactions | failed lock lookup refuses 500 without writing or exposing unannotated rows', () =>
-      s.queryFault(lockLookup, () => s.refused(() => s.get('/transactions/getTransactions/1/1'), 500, undefined, 'Server error')));
+      s.queryFault(lockLookup, () => s.refused(() => s.get('/transactions/getTransactions/1/1'), 500, 500, 'An unexpected error occurred.')));
    it('POST work | failed lock decoration reports one committed ten-dollar charge and a reload warning', async () => {
       const before = await s.db('customer_transactions').where({ customer_id: customer.id }).count('* as n').first();
       const r = await s.queryFault(lockLookup, () => s.post('/transactions/createTransaction/1/1', { transaction: s.transaction(customer, job, 10) }));
@@ -52,5 +52,5 @@ describe('Path matrix: sent-lock response decoration failures', function () {
       expect(rows).length(1); expect(Number(rows[0].total_amount_due)).eq(50);
    });
    it('GET transactions | failed root-invoice lookup refuses 500 without changing the sent ledger', () =>
-      s.queryFault(/select "invoice_number", "customer_invoice_id" from "customer_invoices"/i, () => s.refused(() => s.get('/transactions/getTransactions/1/1'), 500, undefined, 'Server error')));
+      s.queryFault(/select "invoice_number", "customer_invoice_id" from "customer_invoices"/i, () => s.refused(() => s.get('/transactions/getTransactions/1/1'), 500, 500, 'An unexpected error occurred.')));
 });

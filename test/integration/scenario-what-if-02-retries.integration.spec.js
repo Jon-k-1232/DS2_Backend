@@ -93,7 +93,7 @@ describe('what-if D: duplicate submissions and failures before/after commit', fu
       const url = `/retainers/getActiveRetainers/${f.c.id}/1/1`;
       try {
          service.getMostRecentRecordOfCustomerRetainers = async () => { throw new Error('scenario retainer read failure'); };
-         const response = await s.reject(() => s.get(url), { message: 'Server error' }, null, null, 500);
+         const response = await s.reject(() => s.get(url), { status: 500, message: 'An unexpected error occurred.' }, null, null, 500);
          expect(response.status).to.equal(500); expect(response.body.committed).not.to.equal(true);
       } finally { service.getMostRecentRecordOfCustomerRetainers = original; }
       const rows = ok(await s.get(url)).activeRetainerData.activeRetainers;

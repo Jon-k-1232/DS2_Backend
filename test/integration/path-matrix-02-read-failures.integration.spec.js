@@ -36,7 +36,7 @@ describe('Path matrix: database read failures preserve all rows',function(){
   before(async()=>{s=await new PathScenario().boot();});
   after(async()=>{if(s)await s.close();});
   for(const [url,area,method,http,status,pattern,file] of cases)it(`GET ${url} | ${method} failure: HTTP ${http}, envelope ${status??'global error'}, no writes`,async()=>{
-    await s.fail(endpoint(area,file),method,()=>s.refused(()=>s.get(url),http,status,pattern || (status === undefined ? 'Server error' : /path-matrix injected failure/)));
+    await s.fail(endpoint(area,file),method,()=>s.refused(()=>s.get(url),http,status ?? http,pattern || (status === undefined ? 'An unexpected error occurred.' : /path-matrix injected failure/)));
   });
   it('GET /account/AccountInformation | missing account response is 404 without writes',async()=>{
     await s.stub(endpoint('account'),'getAccount',async()=>[],()=>s.refused(()=>s.get('/account/AccountInformation/1/1'),404,404,/^Account not found\.$/));

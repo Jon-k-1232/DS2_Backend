@@ -56,7 +56,7 @@ describe('Path matrix: account, authentication and defensive save controls',func
   expect(Number((await s.db('user_login_log').count('* as n').first()).n)).eq(before+1);
  });
  it('POST /auth/google | login-log database failure refuses 500 without writes',async()=>{
-  await s.stub(auth,'verifyGoogleIdToken',async()=>({email:'sa@clean.test'}),()=>s.fail(auth,'insertLoginLog',()=>s.refused(()=>s.post('/auth/google',{credential:'local-stub'}),500,undefined,'Server error')));
+  await s.stub(auth,'verifyGoogleIdToken',async()=>({email:'sa@clean.test'}),()=>s.fail(auth,'insertLoginLog',()=>s.refused(()=>s.post('/auth/google',{credential:'local-stub'}),500,500,'An unexpected error occurred.')));
  });
  it('requireAuth | database lookup failure refuses 401 without writes',async()=>{
   await s.fail(auth,'getUserByEmail',()=>s.refused(()=>s.get('/initialData/initialBlob/1/1'),401,401,/^Unauthorized request$/));

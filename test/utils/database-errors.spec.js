@@ -12,7 +12,7 @@ describe('database error responses', () => {
       const res = { status(n) { status = n; return this; }, send(value) { body = value; } };
       errorHandler(err, req, res, assert.fail);
       assert.deepEqual(logged, [err]);
-      assert.equal(body.status ?? 500, status);
+      assert.equal(body.status, status);
       return body;
    }
 
@@ -50,7 +50,7 @@ describe('database error responses', () => {
       });
    }
    it('returns the global 500 envelope for uncoded application failures', () => {
-      assert.deepEqual(handle(new Error('internal diagnostic')), { message: 'Server error' });
+      assert.deepEqual(handle(new Error('internal diagnostic')), { status: 500, message: 'An unexpected error occurred.' });
    });
    it('keeps the legacy read envelope for a driver outage and maps actionable refusals', () => {
       for (const [code, http, body] of [

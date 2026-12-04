@@ -44,7 +44,7 @@ describe('H9 bounded loading contracts',function(){
   expect(detail.dependencies.transactionsCount).eq(1);expect(detail.dependencies.transactions[0].customer_job_id).eq(job.customer_job_id);expect(detail.dependencies.paymentsCount).eq(0);expect(await s.allState()).deep.equal(before);
  });
  it('selected job label hydration failure preserves every row',async()=>{
-  await s.queryFault(/select .*customer_job_types.*book_rate.*customer_jobs/i,()=>s.refused(()=>s.get(`/jobs/getSingleJob/${j.customer_job_id}/1/1`),500,undefined,'Server error'));
+  await s.queryFault(/select .*customer_job_types.*book_rate.*customer_jobs/i,()=>s.refused(()=>s.get(`/jobs/getSingleJob/${j.customer_job_id}/1/1`),500,500,'An unexpected error occurred.'));
  });
  it('every core create response carries changed records and only bounded affected pages',async()=>{
   const check=body=>{expect(body.committed).eq(true);expect(body).have.property('changed');expect(JSON.stringify(body)).not.match(/"(?:grid|treeGrid)":/);for(const [key,list] of Object.entries(body)){if(key.endsWith('List'))for(const block of Object.values(list)){expect(block.partial,key).eq(true);expect(block.pagination.limit,key).eq(20);for(const rows of Object.values(block))if(Array.isArray(rows))expect(rows.length,key).at.most(20);}}return body;};

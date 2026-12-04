@@ -178,7 +178,7 @@ function errorHandler(err, req, res, next) {
       const message = err.type === 'entity.parse.failed' ? 'Invalid JSON in request body.' : err.message;
       return res.status(status).send({ status, message: message || 'Invalid request.' });
    }
-   return res.status(500).send({ message: 'Server error' });
+   return res.status(serverFailure.status).send(serverFailure);
 }
 
 module.exports = { unableToCompleteRequest, databaseFailure, sendDatabaseError, sendLegacyReadError, errorHandler, invoiceLockMessage };
