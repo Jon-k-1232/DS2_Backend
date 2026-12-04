@@ -1,7 +1,7 @@
 const aiCategoryTrainingService = require('../aiIntegration/ai-category-training-service');
 const aiReviewerCorrectionsService = require('../aiIntegration/ai-reviewer-corrections-service');
 const { detectAndRedact } = require('../../utils/comprehend');
-const { ledgerNow, lockCustomerLedger } = require('../payments/ledger-helpers');
+const { ledgerNow, lockCustomerLedger, round2 } = require('../payments/ledger-helpers');
 
 const jobService = require('../job/job-service');
 const { updateRecentJobTotal, applyBillabilityPolicy } = require('../transactions/sharedTransactionFunctions');
@@ -82,13 +82,6 @@ const MESSAGES = Object.freeze({
 const ABSORBED_MARKER = /\[absorbed_by:/;
 
 const MAX_AMOUNT = 99999999.99; // NUMERIC(10,2)
-
-const round2 = n => {
-   const x = Number(n);
-   if (!Number.isFinite(x)) return 0;
-   const r = (Math.sign(x) * Math.round((Math.abs(x) + Number.EPSILON) * 100)) / 100;
-   return r === 0 ? 0 : r; // never -0
-};
 
 const _ensureNumeric = (val, fallback = 0) => {
    const n = Number(val);

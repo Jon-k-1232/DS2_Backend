@@ -25,6 +25,12 @@ describe('opening split after receipt activity',()=>{
          for(const name of ['billing_cutovers','billing_cutover_allocations','financial_requests'])assert.equal((await db(name)).length,0);
       });
    }
+   it('refuses a target business with a self-parent statement',async()=>{
+      const db=fixture('payment_receipts',[]);
+      await db('public.customer_invoices').insert({...base,billing_entity_id:4,customer_invoice_id:12,parent_invoice_id:12});
+      await assert.rejects(apply(db,args),e=>e.statusCode===409 && /new invoices/.test(e.message));
+      assert.equal((await db('financial_requests')).length,0);
+   });
    it('accepts unrelated activity and replays the committed split after a receipt',async()=>{
       const db=fixture('payment_receipts',[{...base,billing_entity_id:9},{...base,billing_entity_id:3,customer_id:9},{...base,billing_entity_id:4,account_id:9}]);
       const response=await apply(db,args);

@@ -40,6 +40,12 @@ describe('cascadeEdit pure helpers', () => {
          expect(_diffFields({ customer_job_id: 12 }, { customer_job_id: '12' })).to.deep.equal({});
       });
 
+      it('uses ledger rounding for positive and negative half cents', () => {
+         for (const sign of [1, -1]) {
+            expect(_diffFields({ total_transaction: sign * 10.075 }, { total_transaction: sign * 10.08 })).to.deep.equal({});
+         }
+      });
+
       it('compares amounts at cent precision', () => {
          expect(_diffFields({ total_transaction: '0.30' }, { total_transaction: 0.1 + 0.2 })).to.deep.equal({});
          expect(_diffFields({ total_transaction: '0.30' }, { total_transaction: 0.31 })).to.have.key('total_transaction');

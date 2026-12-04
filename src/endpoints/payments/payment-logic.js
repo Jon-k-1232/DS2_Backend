@@ -11,6 +11,7 @@ const { assertPaymentDateNotFuture, assertPaymentReference } = require('../../ut
 const { createGrid, generateTreeGridData } = require('../../utils/gridFunctions');
 const {
    round2,
+   statementRoots,
    withTransaction,
    ledgerNow,
    ruleError,
@@ -55,6 +56,7 @@ const getInvoiceRow = (db, accountId, invoiceId) => {
 const getLatestChainRow = (db, accountId, rootInvoiceId) =>
    db(INVOICES)
       .where({ account_id: Number(accountId), parent_invoice_id: rootInvoiceId })
+      .whereNot('customer_invoice_id', rootInvoiceId)
       .orderBy([
          { column: 'created_at', order: 'desc' },
          { column: 'customer_invoice_id', order: 'desc' }
@@ -68,15 +70,7 @@ const getLatestChainRow = (db, accountId, rootInvoiceId) =>
  * row's created_at TIMESTAMP is already on a bill and is immutable.
  */
 const getNewestParentInvoice = (db, accountId, customerId) =>
-   db(INVOICES)
-      .where({ account_id: Number(accountId), customer_id: Number(customerId) })
-      .andWhere(builder => builder.whereNull('parent_invoice_id').orWhereRaw('parent_invoice_id = customer_invoice_id'))
-      .orderBy([
-         { column: 'invoice_date', order: 'desc' },
-         { column: 'created_at', order: 'desc' },
-         { column: 'customer_invoice_id', order: 'desc' }
-      ])
-      .first();
+   statementRoots(db(INVOICES).where({ account_id: Number(accountId), customer_id: Number(customerId) })).first();
 
 const paidFlags = remaining => {
    const r = round2(remaining);
@@ -143,16 +137,8 @@ const selectLiveChainTargets = targets => {
  * as a prepayment instead of fixing the underlying chain.
  */
 const getCurrentChainTargets = async (db, account_id, customer_id) => {
-   const parents = await db
-      .select('*')
-      .from(INVOICES)
-      .where('account_id', account_id)
-      .andWhere('customer_id', customer_id)
-      .whereNull('parent_invoice_id')
-      .orderBy([
-         { column: 'invoice_date', order: 'desc' },
-         { column: 'customer_invoice_id', order: 'desc' }
-      ]);
+   const parents = await statementRoots(db.select('*').from(INVOICES)
+      .where({ account_id, customer_id }));
 
    if (!parents.length) return [];
 
@@ -554,7 +540,7 @@ const createPaymentCore = (db, { paymentFields, holdAsPrepayment = false, captur
       });
 
       const message = remapMessage ? `Successfully created payment. ${remapMessage}` : 'Successfully created payment.';
-      await require('./compatibility-subledger').sync(trx,'payment',payment);
+      await require('./compatibility-subledger').sync(trx,'payment',payment,{carrierId:target.parent.customer_invoice_id});
       return {
          message,
          paymentTableFields: { ...paymentTableFields, customer_invoice_id: snapshot.customer_invoice_id },
@@ -1019,7 +1005,8 @@ const updatePaymentCore = (db, { accountId, paymentFields }) =>
       await trx(PAYMENTS).where({ account_id: Number(accountId), payment_id: paymentId }).update(patch);
       // Metadata edits preserve later NSF restoration dates on the applications.
       if (amountDelta !== 0 || dateChanged) {
-         await require('./compatibility-subledger').sync(trx,'payment',{...paymentRecord,...Object.fromEntries(Object.entries(patch).filter(([,value])=>value!==undefined))});
+         await require('./compatibility-subledger').sync(trx,'payment',{...paymentRecord,...Object.fromEntries(Object.entries(patch).filter(([,value])=>value!==undefined))},
+            {carrierId:paymentInvoiceRecord?.parent_invoice_id || paymentInvoiceRecord?.customer_invoice_id});
       }
 
       return { message: 'Successfully updated payment.', paymentRecord };
@@ -1071,7 +1058,8 @@ const reversePayment = async (db, { accountId, userId, paymentId, reason, except
 
       const targets = await getCurrentChainTargets(trx, accountId, original.customer_id);
       if (!targets.length) throw ruleError('This client has no invoices; the reversal has nowhere to restore the balance.');
-      const target = targets.reduce((best, t) => (t.remaining > best.remaining ? t : best), targets[0]);
+      const target = targets.length === 1 ? targets[0] :
+         await require('./compatibility-subledger').reversalTarget(trx, original, targets);
 
       // Decided before any write: a drawn-on prepayment refuses the reversal.
       const prepaymentPlan = await planOverpaymentPrepaymentCancel(trx, accountId, original);

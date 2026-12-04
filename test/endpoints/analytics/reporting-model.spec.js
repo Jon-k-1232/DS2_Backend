@@ -23,6 +23,22 @@ describe('standardValueCents',()=>{
  });
 });
 describe('H5 reporting identities and attribution',()=>{
+ it('counts a bounced manual receipt once, including applications of held credit',()=>{
+  const d=empty(),base={customer_id:1,billing_entity_id:2},date='2025-03-10';
+  d.receipts=[{...base,receipt_id:3,receipt_date:date,source_kind:'manual',amount:100}];
+  d.receiptEvents=[{...base,receipt_id:3,event_id:1,effective_date:date,kind:'reversed'}];
+  d.creditLots=[{...base,credit_id:4,origin_receipt_id:3,kind:'held_receipt',amount:60}];
+  for(const [appId,funding,amount] of [[1,{receipt_id:3},40],[3,{credit_id:4},60]]){
+   d.applications.push({...base,...funding,application_id:appId,compatibility_payment_id:appId,direction:1,amount,effective_date:date},
+    {...base,...funding,application_id:appId+1,reversal_of:appId,compatibility_payment_id:appId+1,direction:-1,amount,effective_date:date});
+   d.payments.push({...base,payment_id:appId,payment_amount:-amount,payment_date:date,form_of_payment:'Check'},
+    {...base,payment_id:appId+1,payment_amount:amount,payment_date:date,form_of_payment:'Reversal'});
+  }
+  d.payments.push({...base,payment_id:5,payment_amount:-12,payment_date:date,form_of_payment:'Check'});
+  const report=model.report(model.prepare(d));
+  expect(report.totals.gross_cash_received).to.equal(112);
+  expect(report.totals.cash_reversed).to.equal(100);
+ });
  it('reports stored posted value and rounded held value for the same tracker duration',()=>{
   const d=empty(), date='2025-04-01';
   d.work=[{transaction_id:1,transaction_type:'Time',transaction_date:date,quantity:1,unit_cost:75}];

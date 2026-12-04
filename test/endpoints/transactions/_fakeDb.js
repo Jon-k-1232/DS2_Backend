@@ -99,7 +99,7 @@ const buildFakeDb = (initialTables = {}) => {
          return new RegExp(`^${pattern}$`, 's').test(String(actual));
       }
       if (clause.op === '!=') return actual != null && String(actual) !== String(value);
-      if (value && typeof value === 'object' && value[REF]) return false; // column-ref comparisons are unused by tested code paths
+      if (value && typeof value === 'object' && value[REF]) return actual != null && actual === row[unqualify(value.column)];
       if (Array.isArray(value) && clause.op === 'in') return value.some(v => String(v) === String(actual));
       if (value === null) return actual === null || actual === undefined;
       return String(actual) === String(value);
@@ -115,6 +115,7 @@ const buildFakeDb = (initialTables = {}) => {
          return sub;
       };
       sub.orWhere = sub.where;
+      sub.orWhereColumn = (field, column) => sub.where(field, { [REF]: true, column });
       sub.whereIn = (field, values) => sub.where(field, 'in', values);
       sub.whereNull = field => sub.where(field, null);
       sub.orWhereNull = sub.whereNull;
