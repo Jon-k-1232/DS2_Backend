@@ -5,7 +5,6 @@ const aging = require('../../../src/endpoints/accountsReceivable/obligation-agin
 const sequential = require('../../helpers/h10-original')('src/endpoints/accountsReceivable/obligation-aging.js');
 
 const cutoff = { asOf: '2025-06-30', recordedThrough: '2025-06-30T12:00:00.000001Z' };
-const snapshot = '000003A1-00000F27-1';
 const entities = [3, 1, 2].map(id => ({ billing_entity_id: id, name: 'Business ' + id }));
 const customers = ['Zulu', 'Alpha', 'Alpha Ltd'].map((name, i) => ({
    customer_id: 12 - i, display_name: name, customer_name: name, business_name: null, is_customer_active: true
@@ -32,7 +31,7 @@ function database(max) {
          trx.raw = async sql => {
             queries.push(sql);
             if (sql.includes('AS cutoff')) return { rows: [{ cutoff: new Date().toISOString() }] };
-            return { rows: [{ snapshot }] };
+            return { rows: [] };
          };
          try { return await fn(trx); } finally { active--; }
       }
@@ -49,7 +48,7 @@ describe('all-businesses obligation aging', () => {
          expect(context.current()).to.equal(entityId);
          expect(through).to.deep.equal(cutoff);
          peak = Math.max(peak, ++active);
-         // Finish businesses out of order, including rows with two null sort keys.
+         // Yield between reads so concurrent business scopes would overlap.
          await new Promise(resolve => setTimeout(resolve, entityId === 3 ? 10 : 1));
          active--;
          expect(context.current()).to.equal(entityId);
@@ -87,12 +86,9 @@ describe('all-businesses obligation aging', () => {
          const db = database(3);
          const actual = await aging.getAging(db, 9001, input, details);
          expect(JSON.stringify(actual)).to.equal(JSON.stringify(expected));
-         expect(peak).to.equal(3);
-         expect(db.transactions[0].queries).to.include('SELECT pg_export_snapshot() AS snapshot');
-         for (const helper of db.transactions.slice(1)) {
-            expect(helper.options).to.deep.equal({ isolationLevel: 'repeatable read', readOnly: true });
-            expect(helper.queries[0]).to.equal(`SET TRANSACTION SNAPSHOT '${snapshot}'`);
-         }
+         expect(peak).to.equal(1);
+         expect(db.transactions).to.have.length(1);
+         expect(db.transactions[0].queries[0]).to.equal('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       });
    }
    it('a3b-D4: sorts Date keys chronologically and keeps client-then-business order for rows without a date', async () => {
@@ -147,7 +143,7 @@ describe('all-businesses obligation aging', () => {
       for (const row of result.rows.filter(r => r.customer_id === 11)) expect(row).to.not.have.property('ledger_inconsistent');
    });
 
-   it('uses only the exporter when the pool is full or one business is selected', async () => {
+   it('uses a single snapshot for both full and selected business scopes', async () => {
       for (const [selected, max] of [[null, 1], [1, 3]]) {
          const db = database(max);
          const result = await context.run(selected, () => aging.getAging(db, 9001, cutoff, details));
@@ -157,7 +153,7 @@ describe('all-businesses obligation aging', () => {
       }
    });
 
-   it('settles the remaining readers before propagating a business read failure', async () => {
+   it('releases the snapshot when a business read fails', async () => {
       const db = database(3);
       const failure = new Error('statement read failed');
       let caught;

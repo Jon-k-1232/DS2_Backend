@@ -16,7 +16,6 @@ function buckets(obligations,asOf,creditCents=0){
  }
  return {...Object.fromEntries(Object.entries(out).map(([k,n])=>[k,n/100])),oldest_days:oldest,oldest_open_charge_days:oldest,oldest_open_charge_date:oldestDate};
 }
-const readOnly = { isolationLevel: 'repeatable read', readOnly: true };
 
 async function readEntityRows(trx, accountId, entity, customers, customerIds, cutoff, historical, readStatementDetails) {
  const entityId = entity.billing_entity_id;
@@ -54,38 +53,6 @@ async function readEntityRows(trx, accountId, entity, customers, customerIds, cu
  return rows.map(row => ({ ...byCustomer.get(row.customer_id), ...row }));
 }
 
-async function readBusinesses(db, main, entities, read) {
- const results = [];
- const pending = entities.entries();
- async function drain(trx) {
-  for (const [index, entity] of pending) {
-   results[index] = await context.run(entity.billing_entity_id, () => read(trx, entity));
-  }
- }
- const pool = db.client && db.client.pool;
- const spare = () => Math.max(0, pool.max - pool.numUsed() - pool.numPendingAcquires());
- if (entities.length < 2 || db.isTransaction || !pool || !spare()) {
-  await drain(main);
- } else {
-  const { rows: [{ snapshot }] } = await main.raw('SELECT pg_export_snapshot() AS snapshot');
-  if (!/^[0-9a-f]+-[0-9a-f]+-[0-9]+$/i.test(snapshot)) throw new Error('Invalid PostgreSQL snapshot ID');
-  const helpers = Math.min(3, entities.length - 1, spare());
-  const readers = [drain(main)];
-  for (let i = 0; i < helpers; i++) {
-   readers.push(db.transaction(async trx => {
-    await trx.raw(`SET TRANSACTION SNAPSHOT '${snapshot}'`);
-    await drain(trx);
-   }, readOnly));
-  }
-  // The exported snapshot must live until every importing transaction has settled.
-  const settled = await Promise.allSettled(readers);
-  const failure = settled.find(r => r.status === 'rejected');
-  if (failure) throw failure.reason;
- }
- // A stable sort preserves input order when both keys are null.
- return results.flat();
-}
-
 async function getAging(db, accountId, options = {}, readStatementDetails) {
  cutoffs(options);
  const selected = context.current();
@@ -97,8 +64,12 @@ async function getAging(db, accountId, options = {}, readStatementDetails) {
   const customers = (await trx('public.customers').where({ account_id: accountId })).filter(c => !excluded.has(c.customer_id));
   const customerIds = customers.map(c => c.customer_id);
   const historical = !!(options.asOf || options.recordedThrough);
-  const rows = await readBusinesses(db, trx, entities, (reader, entity) =>
-   readEntityRows(reader, accountId, entity, customers, customerIds, cutoff, historical, readStatementDetails));
+  const businessRows = [];
+  for (const entity of entities) {
+   businessRows.push(await context.run(entity.billing_entity_id, () =>
+    readEntityRows(trx, accountId, entity, customers, customerIds, cutoff, historical, readStatementDetails)));
+  }
+  const rows = businessRows.flat();
   const search=String(options.search || '').trim().toLowerCase(),filterKey={30:'bucket_0_30',60:'bucket_31_60',90:'bucket_61_90',over_90:'bucket_over_90',unknown:'bucket_unknown'}[options.filter];
   const filtered=rows.filter(r=>(!filterKey || r[filterKey]>0) && (!search || ['display_name','business_name','customer_name','customer_id'].some(k=>String(r[k] || '').toLowerCase().includes(search))));
   const key=options.sort || 'oldest_days',direction=options.direction==='asc'?1:-1;

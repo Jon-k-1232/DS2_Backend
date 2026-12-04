@@ -108,31 +108,6 @@ const PROJECTIONS={
  entities:'billing_entity_id,name,active,created_at'
 };
 const READ_ONLY = {isolationLevel:'repeatable read',readOnly:true};
-async function readTablesOnSnapshot(db, main, readTable) {
- const {rows:[{snapshot}]} = await main.raw('SELECT pg_export_snapshot() AS snapshot');
- // PostgreSQL SET TRANSACTION SNAPSHOT requires a string literal, not a bind.
- if (!/^[0-9a-f]+-[0-9a-f]+-[0-9]+$/i.test(snapshot)) throw new Error('Invalid PostgreSQL snapshot ID');
- const pool = db.client.pool;
- const helpers = Math.min(3, Math.max(0, pool.max - pool.numUsed() - pool.numPendingAcquires()));
- // Start the expensive reads first. Each connection takes the next table as
- // it finishes, including the exporter when the pool has no spare capacity.
- const tables = new Set(['work','trackers','estimates','legacyScopes','attributions','jobs',...Object.keys(TABLES)]).values();
- async function drain(trx) {
-  for (const name of tables) await readTable(trx, name);
- }
- const readers = [drain(main)];
- for (let i = 0; i < helpers; i++) {
-  readers.push(db.transaction(async trx => {
-   await trx.raw(`SET TRANSACTION SNAPSHOT '${snapshot}'`);
-   await drain(trx);
-  }, READ_ONLY));
- }
- // Knex closes each callback transaction. Even on failure, keep the exporter
- // open until every helper has imported, finished its queries and released.
- const results = await Promise.allSettled(readers);
- const failure = results.find(r => r.status === 'rejected');
- if (failure) throw failure.reason;
-}
 async function load(db, accountId, input = {}, {periodEvents = false, heldTrackersOnly = false} = {}) {
  const o = options(input);
  if(o.entityId)await context.requireEntity(db,accountId,o.entityId,{active:false});
@@ -181,11 +156,8 @@ async function load(db, accountId, input = {}, {periodEvents = false, heldTracke
    d[name]=rows.filter(r => !r.created_at || instant(r.created_at)<=knowledge);
   };
   const read = async trx => {
-   if (db.isTransaction) {
-    for (const name of Object.keys(TABLES)) await readTable(trx, name);
-   } else {
-    await readTablesOnSnapshot(db, trx, readTable);
-   }
+   // Keep every table in this snapshot on its owning connection.
+   for (const name of Object.keys(TABLES)) await readTable(trx, name);
    // Before-images contain historical tracker fields. Price only unsnapshotted
    // held estimates, using those fields with the trigger's current business rules.
    const legacyTrackerIds = new Set(d.estimates.filter(e => e.table_name === 'timesheet_entries').map(e => Number(e.record_id)));

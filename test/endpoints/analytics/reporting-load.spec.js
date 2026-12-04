@@ -6,33 +6,26 @@ const service = require('../../../src/endpoints/analytics/analytics-service');
 const {performanceCsv} = require('../../../src/endpoints/analytics/reporting-export');
 
 const cutoff = {year:2025, asOf:'2025-12-31', recordedThrough:'2025-12-31T23:59:59Z'};
-const snapshot = '000003A1-00000F27-1';
-const importSql = `SET TRANSACTION SNAPSHOT '${snapshot}'`;
 const beginSql = 'BEGIN TRANSACTION ISOLATION LEVEL repeatable read READ ONLY;';
 const tableRead = /FROM \(SELECT (.+) FROM "public"\."(\w+)" WHERE account_id=\$1(?: AND .+)?\) r$/;
 
 // Exercise Knex's actual transaction callbacks, pool and audit-context query
 // hooks. Only the PG connections are fakes. No server or sockets are involved.
 function mockDatabase(respond, max = 6) {
- const db = knex({client:'pg', connection:{}, pool:{min:0, max}});
+ const db = knex({client:'pg', connection:{}, pool:{min:0, max, acquireTimeoutMillis:500}});
  const calls = [];
  let connections = 0;
  db.client.acquireRawConnection = async () => {
   const connection = ++connections;
-  let busy = false;
   return {
    end: done => done(),
    query({text:sql, values}, done) {
-    if (busy) throw new Error('Overlapping queries on one connection');
-    busy = true;
     calls.push({connection, sql, values});
+    // Deliver callbacks in submission order, as pg does for one connection.
     setImmediate(() => {
-     busy = false;
      try {
-      let rows = [];
-      if (sql.includes('pg_export_snapshot()')) rows = [{snapshot}];
-      else if (respond) rows = respond(sql, values, connection) || [];
-      done(null, {rows});
+      const rows = respond?.(sql, values, connection) || [];
+      done(null, {command: 'SELECT', rows});
      } catch (error) { done(error); }
     });
    }
@@ -46,27 +39,17 @@ describe('analytics snapshot loader', () => {
  function setup(respond, max) { ({db, calls} = mockDatabase(respond, max)); }
  afterEach(async () => { if (db) await db.destroy(); });
 
- it('exports once, imports before any helper query and releases every connection', async () => {
+ it('reads every table on one repeatable-read connection even with spare pool slots', async () => {
   setup();
   await model.load(db, 17);
-  const exports = calls.filter(c => c.sql.includes('pg_export_snapshot()'));
-  expect(exports).to.have.length(1);
-  const main = exports[0].connection;
-  const connections = new Set(calls.map(c => c.connection));
-  expect(connections.size).to.equal(4);
-  for (const id of connections) {
-   const queries = calls.filter(c => c.connection === id).map(c => c.sql);
-   expect(queries[0]).to.equal(beginSql);
-   if (id !== main) expect(queries[1]).to.equal(importSql);
-   expect(queries.filter(sql => tableRead.test(sql))).not.to.be.empty;
-   expect(queries.at(-1)).to.equal('COMMIT;');
-  }
+  expect(new Set(calls.map(c => c.connection)).size).to.equal(1);
+  expect(calls[0].sql).to.equal(beginSql);
+  expect(calls.at(-1).sql).to.equal('COMMIT;');
   const reads = calls.filter(c => tableRead.test(c.sql));
   expect(reads).to.have.length(30);
   expect(new Set(reads.map(c => c.sql.match(tableRead)[2])).size).to.equal(30);
   for (const c of reads) expect(c.values[0]).to.equal(17);
   expect(reads.find(c => c.sql.match(tableRead)[2] === 'invoice_issues').sql).to.include('invoice_date <= $3');
-  expect(calls.at(-1).connection).to.equal(main);
   expect(db.client.pool.numUsed()).to.equal(0);
  });
 
@@ -98,35 +81,57 @@ describe('analytics snapshot loader', () => {
   expect(db.client.pool.numUsed()).to.equal(0);
  });
 
- it('finishes on the exporter alone when the pool has no spare connection', async () => {
-  setup(undefined, 1);
-  await model.load(db, 1);
-  expect(calls.filter(c => tableRead.test(c.sql))).to.have.length(30);
-  expect(new Set(calls.map(c => c.connection)).size).to.equal(1);
+ it('finishes concurrent reporting, aging, audit, invoice and work reads with two pool slots', async () => {
+  const ar = require('../../../src/endpoints/accountsReceivable/accounts-receivable-service');
+  const audit = require('../../../src/endpoints/auditRecord/audit-record-service');
+  const explain = require('../../../src/endpoints/accountAudit/explain/explain-service');
+  const {readBillingSnapshot} = require('../../../src/endpoints/invoice/createInvoice/billingSnapshot');
+  const scope = require('../../../src/endpoints/billingEntities/entity-context');
+  const work = require('../../../src/endpoints/transactions/transactions-service');
+  setup(sql => {
+   if (sql.includes('from "public"."billing_entities"')) return [{billing_entity_id:1}, {billing_entity_id:2}];
+   if (sql.includes('from "customers"')) return [{customer_id:4}];
+   if (sql.includes('from "audit_policy"')) return [{started_at:cutoff.recordedThrough}];
+   if (sql.includes('from "accounts"')) return [{account_id:17}];
+   if (sql.includes(' AS cutoff')) return [{cutoff:cutoff.recordedThrough}];
+   if (sql.includes(' AS ts')) return [{ts:cutoff.recordedThrough}];
+   if (sql.includes('AS verification')) return [{verification:{valid:true}}];
+  }, 2);
+  let acquisitions = 0;
+  db.client.pool.on('acquireRequest', () => { acquisitions++; });
+  const [report, aging, history, explanation, billing, page] = await Promise.all([
+   model.load(db, 17, cutoff),
+   ar.getAging(db, 17, cutoff),
+   db.transaction(trx => audit.history(trx, 17, 4), {isolationLevel:'repeatable read', readOnly:true}),
+   explain.explain(db, 17, 4, {entityId:1}),
+   scope.run(1, () => readBillingSnapshot(db, {accountID:17, invoicesToCreateMap:{4:{customer_id:4}}, billingDate:cutoff.asOf})),
+   work.getActiveTransactionsPaginated(db, 17, {limit:20, offset:0})
+  ]);
+  expect(report.accountId).to.equal(17);
+  expect(aging.entityTotals).to.deep.equal({1:0, 2:0});
+  expect(history.verification.valid).to.be.true;
+  expect(explanation.customerId).to.equal(4);
+  expect(billing.ledgerFingerprint).to.have.property('4');
+  expect(page.totalCount).to.equal(0);
+  expect(new Set(calls.map(c => c.connection)).size).to.equal(2);
+  // One checkout for each of the five snapshots, plus two independent work-page statements.
+  expect(acquisitions).to.equal(7);
+  expect(calls.filter(c => /^BEGIN/i.test(c.sql))).to.have.length(5);
+  expect(calls.some(c => /pg_export_snapshot|SET TRANSACTION SNAPSHOT/i.test(c.sql))).to.be.false;
   expect(db.client.pool.numUsed()).to.equal(0);
+  expect(db.client.pool.numPendingAcquires()).to.equal(0);
  });
 
- for (const failure of ['snapshot import','helper table','exporter table']) {
-  it(`settles all readers and releases the pool on a failed ${failure}`, async () => {
-   setup((sql, values, id) => {
-    if ((failure === 'snapshot import' && id === 2 && sql === importSql) ||
-        (failure === 'helper table' && id === 2 && tableRead.test(sql)) ||
-        (failure === 'exporter table' && id === 1 && tableRead.test(sql))) {
-     throw new Error(failure);
-    }
-   });
-   let error;
-   try { await model.load(db, 1); } catch (err) { error = err; }
-   expect(error).to.be.instanceOf(Error);
-   expect(error.message).to.include(failure);
-   expect(calls.at(-1)).to.include({connection:1, sql:'ROLLBACK'});
-   for (const id of new Set(calls.map(c => c.connection))) {
-    expect(calls.filter(c => c.connection === id).at(-1).sql).to.match(/^(COMMIT;|ROLLBACK)$/);
-   }
-   expect(db.client.pool.numUsed()).to.equal(0);
-   expect(db.client.pool.numPendingAcquires()).to.equal(0);
-  });
- }
+ it('rolls back the snapshot and releases the connection on a failed table read', async () => {
+  setup(sql => { if (tableRead.test(sql)) throw new Error('table read failed'); });
+  let error;
+  try { await model.load(db, 1); } catch (err) { error = err; }
+  expect(error).to.be.instanceOf(Error);
+  expect(error.message).to.include('table read failed');
+  expect(calls.at(-1).sql).to.equal('ROLLBACK');
+  expect(db.client.pool.numUsed()).to.equal(0);
+  expect(db.client.pool.numPendingAcquires()).to.equal(0);
+ });
 
  it('matches full-row reports, service results and CSV after projection and historical rewind', async () => {
   const base = {customer_id:4, billing_entity_id:2, created_at:'2025-01-01'};

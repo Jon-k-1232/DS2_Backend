@@ -38,6 +38,7 @@ const db = knex({
       password: DATABASE_PASSWORD,
       database: DATABASE_URL,
       application_name: 'ds2/application',
+      idle_in_transaction_session_timeout: 60000,
       ssl: resolveDbSsl()
    },
    pool: {
@@ -48,7 +49,7 @@ const db = knex({
       // connections free for normal request handling. Postgres
       // max_connections=181 has plenty more headroom if we need to push.
       max: Number(process.env.PG_POOL_MAX || 20),
-      acquireTimeoutMillis: 30000,
+      acquireTimeoutMillis: 30000, // Bound the wait for a pool slot independently of query runtime.
       idleTimeoutMillis: 30000,
       reapIntervalMillis: 1000
    }
