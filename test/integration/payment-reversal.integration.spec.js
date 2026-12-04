@@ -1451,7 +1451,8 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
          const reversal = await reversalOf(cust);
          expect((await invoiceRow(reversal.customer_invoice_id)).parent_invoice_id).to.equal(x.customer_invoice_id);
          expect(await childrenOf(sibling.customer_invoice_id)).to.be.empty;
-         await rejects(deletePaymentCore(db, { accountId: A, paymentId: payment.payment_id }), `Payment #${payment.payment_id} has been reversed (reversal entry #${reversal.payment_id}). Delete the reversal first, then delete this payment.`);
+         // The reversal is itself the newest snapshot on the chain, so the newer-entry guard answers first.
+         await rejects(deletePaymentCore(db, { accountId: A, paymentId: payment.payment_id }), 'A newer payment or write-off has been applied to this invoice');
          await rejects(editPayment(payment.payment_id, { unitCost: 50 }), 'Delete the reversal first, then edit this payment.');
          await editPayment(payment.payment_id, { unitCost: 60, note: 'memo only' });
          expect((await paymentRow(payment.payment_id)).note).to.match(/^memo only \[reversed \d{4}-\d{2}-\d{2}: NSF\]$/);
