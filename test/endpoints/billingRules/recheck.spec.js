@@ -18,7 +18,7 @@ describe('recheck unbilled work', () => {
          expect(sql).to.include('x.customer_invoice_id IS NULL AND x.is_transaction_billable');
          for (const owner of ['j','c']) expect(sql).to.include(owner + '.billing_entity_id IS DISTINCT FROM l.entity_id');
          expect(sql).to.include("WHEN j.is_billable=false THEN concat('Job: ',COALESCE(t.job_description,concat('#',j.customer_job_id)),' is not billable')");
-         expect(sql).to.include('WHERE l.entity_id=?');
+         expect(sql).to.include('AND COALESCE(x.billing_entity_id, xe_s.billing_entity_id, xe_a.billing_entity_id, xe_r.billing_entity_id)=?');
          // bindings: accountId, internal client ids, [transactionId], entityId
          expect(Array.isArray(bindings[1])).to.equal(true);
          expect(sql).to.include('NOT (x.customer_id = ANY(?::int[]))');

@@ -312,7 +312,7 @@ const resolveAutoRetainerPayment = async (db, transaction) => {
    const marked = (
       await db(PAYMENTS)
          .where({ account_id: Number(transaction.account_id), customer_id: Number(transaction.customer_id) })
-         .whereRaw("position(? in coalesce(note, '')) > 0", [marker])
+         .whereRaw("strpos(note, '[retainer_draw:') > 0 AND position(? in coalesce(note, '')) > 0", [marker])
    ).filter(payment => String(payment.note || '').includes(marker));
    if (marked.length > 1) {
       throw ruleError(`Multiple payments are linked to this entry's retainer draw #${Number(transaction.retainer_id)} — contact support.`);
@@ -561,18 +561,21 @@ const updateRecentJobTotal = async (db, customerJobID, accountID, transactionTot
 
    // Grabbing every transaction on any job id in this job's version family to add them all together.
    const familyIds = await jobService.getJobFamilyIds(db, customerJobID, accountID);
-   const matchingCustomerJobs = await transactionsService.getTransactionsByJobID(db, accountID, familyIds);
+   const matchingCustomerJobs = await transactionsService.getTransactionsByJobID(db, accountID, familyIds,
+      ['transaction_id', 'is_transaction_billable', 'total_transaction']);
    // A skipped recurring period adds $0. Skipping makes its charge nonbillable,
    // so only nonbillable rows need the occurrence lookup.
    const nonbillableIds = matchingCustomerJobs.filter(transaction => transaction.is_transaction_billable === false).map(transaction => transaction.transaction_id);
    const skippedRows = nonbillableIds.length ? await transactionsService.getSkippedRecurringTransactions(db, accountID, nonbillableIds) : [];
    const skippedIds = new Set(skippedRows.map(row => row.transaction_id));
-   const transactionTotals = matchingCustomerJobs.filter(transaction => !skippedIds.has(transaction.transaction_id)).map(transaction => Number(transaction.total_transaction));
-   const totalsWithNewTransactionAmount = transactionTotals.concat(Number(transactionTotalDifference));
-
+   let previousTotal = 0;
+   for (let i = 0; i < matchingCustomerJobs.length; i++) {
+      const row = matchingCustomerJobs[i];
+      if (!skippedIds.has(row.transaction_id)) previousTotal += Number(row.total_transaction);
+      if (i % 1024 === 1023) await new Promise(resolve => setImmediate(resolve));
+   }
+   const updatedJobAmount = previousTotal + Number(transactionTotalDifference);
    const { parent_job_id } = recentJob;
-
-   const updatedJobAmount = totalsWithNewTransactionAmount.reduce((acc, curr) => acc + curr, 0);
    const parentJobID = !parent_job_id ? customerJobID : parent_job_id;
 
    // Creates only: same total, same copied columns and same business stamp

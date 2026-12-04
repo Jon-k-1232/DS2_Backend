@@ -206,8 +206,8 @@ const transactionsService = {
    // jobID may be a single id or an array of ids (e.g. every row in a job's
    // version family — see job-service.getJobFamilyIds) so callers can check
    // "is anything linked to any row in this family" in one query.
-   getTransactionsByJobID(db, accountID, jobID) {
-      const query = db.select().from('customer_transactions').where('account_id', accountID);
+   getTransactionsByJobID(db, accountID, jobID, columns = []) {
+      const query = db.select(...columns).from('customer_transactions').where('account_id', accountID);
       return Array.isArray(jobID) ? query.whereIn('customer_job_id', jobID) : query.andWhere('customer_job_id', jobID);
    },
 

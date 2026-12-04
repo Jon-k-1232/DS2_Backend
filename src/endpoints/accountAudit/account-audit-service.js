@@ -19,7 +19,8 @@ const accountAuditService = {
       const rows=await db('correction_postings').where(scope);
       const rebills=await db('rebill_links').where(scope);
       const refunds=await db('client_refunds').where(scope);
-      const result=[...rows,...rebills.map(r=>({...r,billing_entity_id:r.replacement_entity_id,kind:'corrected_charges',amount:r.lines.reduce((n,l)=>n+Number(l.amount),0)})),...refunds.filter(r=>!rows.some(p=>p.kind==='credit_refund' && String(p.source_id)===String(r.refund_id))).map(r=>({...r,kind:'held_credit_refund',amount:0,returned_amount:r.amount}))];
+      const postedRefunds = new Set(rows.filter(p => p.kind === 'credit_refund').map(p => String(p.source_id)));
+      const result=[...rows,...rebills.map(r=>({...r,billing_entity_id:r.replacement_entity_id,kind:'corrected_charges',amount:r.lines.reduce((n,l)=>n+Number(l.amount),0)})),...refunds.filter(r=>!postedRefunds.has(String(r.refund_id))).map(r=>({...r,kind:'held_credit_refund',amount:0,returned_amount:r.amount}))];
       return result.filter(r=>!entityContext.current() || r.billing_entity_id===entityContext.current());
    },
    getCustomer(db, accountId, customerId) {
@@ -55,9 +56,9 @@ const accountAuditService = {
          .orderBy([{ column: 'writeoff_date', order: 'asc' }, { column: 'writeoff_id', order: 'asc' }]);
    },
 
-   getTransactions(db, accountId, customerId, { balanceCards = false } = {}) {
+   getTransactions(db, accountId, customerId, { balanceCards = false, explain = false } = {}) {
       const rows = db('customer_transactions')
-         .select(balanceCards ? ['transaction_id','customer_job_id','customer_invoice_id','billing_entity_id','retainer_id',
+         .select(balanceCards || explain ? ['transaction_id','customer_job_id','customer_invoice_id','billing_entity_id','retainer_id',
             'transaction_date','is_transaction_billable','total_transaction'] : ['customer_transactions.*'])
          .select(db.raw('(SELECT occurrence_id FROM public.recurring_charge_occurrences o WHERE o.transaction_id=customer_transactions.transaction_id) AS recurring_occurrence_id'))
          // Keep the full ledger history; only next-statement pricing needs job visibility.

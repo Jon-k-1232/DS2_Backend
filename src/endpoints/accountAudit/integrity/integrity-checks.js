@@ -5,7 +5,8 @@
 const { databaseFailure } = require('../../../serverResponses/errors');
 const scope = require('../../billingEntities/entity-context');
 const auditSvc = require('../account-audit-service');
-const { auditCustomerLedger } = require('../account-audit-logic');
+const { runBatches } = require('../../../utils/cooperative');
+const { auditSteps } = require('../account-audit-logic');
 const { asSystem } = require('../../../utils/auditContext');
 const logic = require('../explain/explain-logic');
 const queries = require('../explain/explain-queries');
@@ -133,15 +134,16 @@ async function evaluateClient(db, accountId, customerId, entityId) {
       return { ...await scope.run(entityId, async () => {
          const customer = await auditSvc.getCustomer(trx, accountId, customerId);
          if (!customer) return { failures: [], checked: [] };
-         const rows = await explainService.readScope(trx, accountId, customerId);
-         const audit = auditCustomerLedger({ customer, ...rows });
+         const rows = await explainService.readScope(trx, accountId, customerId, { explain: true });
+         const audit = await runBatches(auditSteps({ customer, ...rows, includeLedger: false }));
          // The two event-based invariants only judge work and statements created after their recorded
          // activation boundary (migration 054); the rest of the history stays visible in Explain only.
          // No activation table at all (054 not applied, loadActivation null) is not "no boundary": every row is history.
          const loaded = await queries.loadActivation(trx, accountId);
          const installed = loaded != null, activation = loaded || {};
          const [lines, statements] = await Promise.all([
-            queries.loadLines(trx, accountId, [customerId], { entityId, period: 'any', trackerSince: activation.tracker_source_lost || null, installed }),
+            queries.loadLines(trx, accountId, [customerId], { entityId, period: 'any', yearNotesOnly: true,
+               trackerEvidence: installed && 'active', trackerSince: activation.tracker_source_lost || null, installed }),
             queries.loadStatements(trx, accountId, [customerId], { entityId, since: activation.statement_lines_mismatch || null, installed })]);
          // Each read of the other two views is isolated in a savepoint; a failure leaves that view
          // null, which makes the three-view invariant "not checked" instead of "agreeing".

@@ -2,7 +2,8 @@
 // Account explainer: one read-only REPEATABLE READ snapshot per request, no writes.
 const scope = require('../../billingEntities/entity-context');
 const auditSvc = require('../account-audit-service');
-const { auditCustomerLedger } = require('../account-audit-logic');
+const { finish, runBatches, mapRows } = require('../../../utils/cooperative');
+const { auditSteps } = require('../account-audit-logic');
 const { ruleError } = require('../../payments/ledger-helpers');
 const logic = require('./explain-logic');
 const queries = require('./explain-queries');
@@ -30,7 +31,7 @@ async function computeEngine(db, accountId, customerId, period = null) {
    const { calculateInvoices } = require('../../invoice/createInvoice/invoiceCalculations/calculateInvoices');
    const { billingDate, workThroughDate } = period || defaultPeriod();
    const map = { [customerId]: { customer_id: customerId, showWriteOffs: false } };
-   const data = await fetchInitialQueryItems(db, map, accountId, { billingDate, workThroughDate });
+   const data = await fetchInitialQueryItems(db, map, accountId, { billingDate, workThroughDate, gridOnly: true });
    const [r] = calculateInvoices([map[customerId]], data) || [];
    if (!r) return null;
    return {
@@ -55,17 +56,26 @@ async function arOutstanding(db, accountId, customerId, entityId) {
 }
 
 // Read one client's raw ledger rows in the CURRENT business scope.
-async function readScope(db, accountId, customerId) {
+async function readScope(db, accountId, customerId, options) {
    const [invoices, payments, writeoffs, transactions, retainers, retainerEvents] = await Promise.all([
       auditSvc.getInvoices(db, accountId, customerId), auditSvc.getPayments(db, accountId, customerId),
-      auditSvc.getWriteoffs(db, accountId, customerId), auditSvc.getTransactions(db, accountId, customerId),
+      auditSvc.getWriteoffs(db, accountId, customerId), auditSvc.getTransactions(db, accountId, customerId, options),
       auditSvc.getRetainers(db, accountId, customerId), auditSvc.getRetainerEvents(db, accountId, customerId)]);
    const corrections = await auditSvc.getCorrections(db, accountId, customerId);
    return { invoices, payments, writeoffs, transactions, retainers, retainerEvents, corrections };
 }
 
-const newestThrough = statements => statements.slice().sort((a, b) => (logic.day(b.invoice_date) || '').localeCompare(logic.day(a.invoice_date) || '') ||
-   b.customer_invoice_id - a.customer_invoice_id)[0]?.end_date || null;
+function newestThrough(statements) {
+   let newest, newestDay = '';
+   for (const statement of statements) {
+      const date = logic.day(statement.invoice_date) || '';
+      if (!newest || date > newestDay || (date === newestDay && Number(statement.customer_invoice_id) > Number(newest.customer_invoice_id))) {
+         newest = statement;
+         newestDay = date;
+      }
+   }
+   return newest?.end_date || null;
+}
 
 /**
  * Every unbilled line is diagnosed (the domino guard checks them all, whatever their date), but only the lines
@@ -86,32 +96,39 @@ function splitByPeriod(issue) {
  * period the engine priced, so the independent audit balance covers the same work. `requester` ({ accountId,
  * userId } of the request) fills in the account and user ids of the API routes an issue advertises.
  */
-function explainScope({ customer, entity, rows, lines, statements, drafts, legacyGate, engine, ar = null, creditApplications = [], openFlags = [], period = null, requester = null }) {
+function* explainSteps({ customer, entity, rows, lines, statements, drafts, legacyGate, engine, ar = null, creditApplications = [], openFlags = [], period = null, requester = null, includeLedger = true }) {
    const entityId = entity ? entity.billing_entity_id : null;
    const where = { customerId: Number(customer.customer_id), entityId };
    const through = newestThrough(statements);
-   const scoped = lines.map(l => ({ ...l, entity_id: l.entity_id ?? entityId, last_through: through }));
-   const audit = auditCustomerLedger({ customer, ...rows, billingDate: period ? period.billingDate : undefined, workThroughDate: period ? period.workThroughDate : undefined });
-   const stm = statements.map(s => ({ ...s, entity_id: s.entity_id ?? entityId }));
-   const wo = rows.writeoffs.map(w => ({ ...w, customer_id: customer.customer_id, entity_id: w.billing_entity_id ?? entityId }));
-   const pay = rows.payments.map(p => ({ ...p, customer_id: customer.customer_id, entity_id: p.billing_entity_id ?? entityId }));
-   const inv = rows.invoices.map(i => ({ ...i, customer_id: customer.customer_id, entity_id: i.billing_entity_id ?? entityId }));
+   const scoped = yield* mapRows(lines, l => ({ ...l, entity_id: l.entity_id ?? entityId, last_through: through }));
+   const audit = yield* auditSteps({ customer, includeLedger, ...rows, billingDate: period ? period.billingDate : undefined, workThroughDate: period ? period.workThroughDate : undefined });
+   const stm = yield* mapRows(statements, s => ({ ...s, entity_id: s.entity_id ?? entityId }));
+   const wo = yield* mapRows(rows.writeoffs, w => ({ ...w, customer_id: customer.customer_id, entity_id: w.billing_entity_id ?? entityId }));
+   const pay = yield* mapRows(rows.payments, p => ({ ...p, customer_id: customer.customer_id, entity_id: p.billing_entity_id ?? entityId }));
+   const inv = yield* mapRows(rows.invoices, i => ({ ...i, customer_id: customer.customer_id, entity_id: i.billing_entity_id ?? entityId }));
    const gaps = { statements: stm, lines: scoped, writeoffs: wo };
-   const issues = [
-      ...logic.mapAuditDiscrepancies(audit.discrepancies, where, { payments: rows.payments, transactions: rows.transactions,
-         newestStatementIds: logic.newestStatementIds(rows.invoices) }),
-      ...logic.detectBilledNotBillableType(scoped), ...logic.detectUnbilledNotBillableType(scoped),
-      ...logic.detectWrongBusinessJob(scoped), ...logic.detectWrongYearJob(scoped), ...logic.detectLateWork(scoped),
-      ...logic.detectBilldayWriteoffDoubleCredit({ statements: stm, writeoffs: wo, lines: scoped, legacyGate }),
-      ...logic.detectMistaggedPayments({ invoices: inv, payments: pay }),
-      ...logic.detectTruncatedLegacyLines(gaps), ...logic.detectStatementLinesMismatch(gaps), ...logic.detectUnexplainedStatementGaps(gaps),
-      ...logic.detectOpenDrafts(drafts),
-      // Open domino-guard flags block billing for this client and business: show each with the rows that fail
-      // it in THIS snapshot (the rows it was opened for stay on the card as history) and the fix.
-      ...logic.mapOpenFlags((openFlags || []).filter(f => entityId == null || Number(f.billing_entity_id) === Number(entityId)), where,
-         logic.currentFlagEvidence(gaps), requester)
-   ].map(splitByPeriod);
-   const { entries, unbilled } = logic.buildTimeline({ audit, invoices: rows.invoices, payments: rows.payments, writeoffs: rows.writeoffs,
+   const failures = logic.statementGaps(gaps);
+   const issues = logic.mapAuditDiscrepancies(audit.discrepancies, where, { payments: rows.payments, transactions: rows.transactions,
+      newestStatementIds: logic.newestStatementIds(rows.invoices) });
+   for (const detect of logic.lineDetectors) {
+      yield;
+      for (const issue of yield* detect(scoped)) issues.push(splitByPeriod(issue));
+   }
+   yield;
+   for (const detect of [
+      () => logic.detectBilldayWriteoffDoubleCredit({ ...gaps, legacyGate }), () => logic.detectMistaggedPayments({ invoices: inv, payments: pay }),
+      () => logic.detectTruncatedLegacyLines(gaps, failures), () => logic.detectStatementLinesMismatch(gaps, failures),
+      () => logic.detectUnexplainedStatementGaps(gaps, failures), () => logic.detectOpenDrafts(drafts)
+   ]) {
+      for (const issue of detect()) issues.push(issue);
+      yield;
+   }
+   const flagsHere = (openFlags || []).filter(f => entityId == null || Number(f.billing_entity_id) === Number(entityId));
+   if (flagsHere.length) {
+      for (const issue of logic.mapOpenFlags(flagsHere, where, logic.currentFlagEvidence(gaps, failures), requester)) issues.push(issue);
+   }
+   yield;
+   const { entries, unbilled } = yield* logic.timelineSteps({ audit, invoices: rows.invoices, payments: rows.payments, writeoffs: rows.writeoffs,
       lines: scoped, corrections: rows.corrections, entity, statements: stm, creditApplications });
    return { audit, issues, entries, unbilled, auditBalance: audit.totals.audit_balance, engine, ar };
 }
@@ -125,7 +142,7 @@ function explainScope({ customer, entity, rows, lines, statements, drafts, legac
  */
 async function explain(db, accountId, customerId, { entityId = null, legacyGate = legacyGateSetting(), period = null, userId = null } = {}) {
    const pricePeriod = period || defaultPeriod();
-   return db.transaction(async trx => {
+   const { customer, inputs } = await db.transaction(async trx => {
       await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
       const customer = await auditSvc.getCustomer(trx, accountId, customerId);
       if (!customer) throw ruleError('Customer not found.', 404);
@@ -137,15 +154,17 @@ async function explain(db, accountId, customerId, { entityId = null, legacyGate 
       // null: migration 054 is not applied (every row is history); {} : this account has no boundary (every row counts).
       const loaded = await queries.loadActivation(trx, accountId);
       const installed = loaded != null, activation = loaded || {};
-      const parts = [];
+      const inputs = [];
       for (const entity of targets) {
-         parts.push(await scope.run(entity.billing_entity_id, async () => {
-            const rows = await readScope(trx, accountId, customerId);
+         inputs.push(await scope.run(entity.billing_entity_id, async () => {
+            const rows = await readScope(trx, accountId, customerId, { explain: true });
+            const flagsHere = openFlags.filter(f => Number(f.billing_entity_id) === Number(entity.billing_entity_id));
             const [lines, statements, creditApplications] = await Promise.all([
                // Every unbilled line, whatever its date: the guard checks them all. The ones the grid's
                // statement would price are marked in_period and are the only ones that move the balances.
                queries.loadLines(trx, accountId, [customerId], { entityId: entity.billing_entity_id, period: 'any',
-                  pricePeriod, trackerSince: activation.tracker_source_lost || null, installed }),
+                  pricePeriod, yearNotesOnly: true, trackerEvidence: installed && flagsHere.some(f => f.code === 'tracker_source_lost') ? 'active' : false,
+                  trackerSince: activation.tracker_source_lost || null, installed }),
                queries.loadStatements(trx, accountId, [customerId], { entityId: entity.billing_entity_id, since: activation.statement_lines_mismatch || null, installed }),
                queries.loadCreditApplications(trx, accountId, [customerId], { entityId: entity.billing_entity_id })]);
             let engine = null, ar = null;
@@ -153,14 +172,22 @@ async function explain(db, accountId, customerId, { entityId = null, legacyGate 
             catch (e) { console.warn(`[explain] engine balance failed for ${customerId}: ${(e.message || e).slice(0, 200)}`); }
             try { ar = await trx.transaction(sp => arOutstanding(sp, accountId, customerId, entity.billing_entity_id)); }
             catch (e) { console.warn(`[explain] AR balance failed for ${customerId}: ${(e.message || e).slice(0, 200)}`); }
-            return { entity, ...explainScope({ customer, entity, rows, lines, statements, legacyGate, engine, ar, creditApplications,
+            return { includeLedger: false, customer, entity, rows, lines, statements, legacyGate, engine, ar, creditApplications,
                period: pricePeriod, requester: { accountId, userId },
-               openFlags: openFlags.filter(f => Number(f.billing_entity_id) === Number(entity.billing_entity_id)),
-               drafts: drafts.filter(d => Number(d.billing_entity_id) === Number(entity.billing_entity_id)) }) };
+               openFlags: flagsHere,
+               drafts: drafts.filter(d => Number(d.billing_entity_id) === Number(entity.billing_entity_id)) };
          }));
       }
-      return assemble({ customer, customerId, entityId, parts });
+      return { customer, inputs };
    });
+   // All evidence is now from the same snapshot. Release the pool connection
+   // before running the detectors, and release each business's rows as we go.
+   const parts = [];
+   for (const [i, input] of inputs.entries()) {
+      parts.push({ entity: input.entity, ...await runBatches(explainSteps(input)) });
+      inputs[i] = null;
+   }
+   return assemble({ customer, customerId, entityId, parts });
 }
 
 /**
@@ -215,7 +242,7 @@ async function preBillChecks(db, accountId, rows, { legacyGate = legacyGateSetti
    } else {
       data = await timed('preBill.load', () => queries.loadPreBillRows(db, accountId, rows, { period }));
    }
-   return timed('preBill.logic', () => logic.preBillChecks({ rows, ...data, legacyGate }), { rows: rows.length });
+   return timed('preBill.logic', () => runBatches(logic.preBillSteps({ rows, ...data, legacyGate })), { rows: rows.length });
 }
 
 // loadPreBillRows reads only each row's customer_id and billing_entity_id, in order (its scope list).
@@ -237,4 +264,4 @@ function preloadPreBillRows(db, accountId, rows, { period = null } = {}) {
    return { result, matches };
 }
 
-module.exports = { explain, assemble, explainScope, preBillChecks, preloadPreBillRows, computeEngine, arOutstanding, readScope, newestThrough };
+module.exports = { explain, assemble, explainScope: input => finish(explainSteps(input)), preBillChecks, preloadPreBillRows, computeEngine, arOutstanding, readScope, newestThrough };

@@ -1,3 +1,4 @@
+const { finish, mapRows } = require('../../utils/cooperative');
 const { billingDateToday, toISODateString } = require('../invoice/billingDate');
 const { round2 } = require('../payments/ledger-helpers');
 // Audit recomputes balances from raw ledger rows so it can detect drift in invoice
@@ -162,7 +163,7 @@ const buildInvoiceChains = invoices => {
    return chains;
 };
 
-const computePerInvoice = ({ chain, payments, writeoffs, transactions, corrections=[], balanceCards = false }) => {
+const computePerInvoice = ({ chain, linkedPayments, linkedWriteoffs, linkedTransactions, corrections, balanceCards }) => {
    const parent = chain.parent;
    const latest = chain.snapshots[chain.snapshots.length - 1] || parent;
    const actualRemaining = round2(num(latest?.remaining_balance_on_invoice));
@@ -170,12 +171,6 @@ const computePerInvoice = ({ chain, payments, writeoffs, transactions, correctio
       root_id: chain.rootId, parent_invoice_id: parent?.customer_invoice_id ?? null,
       invoice_date: fmtDate(parent?.invoice_date), actual_remaining_used: actualRemaining
    };
-   const chainIds = new Set([chain.rootId, ...chain.snapshots.map(s => s.customer_invoice_id)]);
-
-   const linkedPayments = payments.filter(p => chainIds.has(p.customer_invoice_id));
-   const linkedWriteoffs = writeoffs.filter(w => chainIds.has(w.customer_invoice_id));
-   const linkedTransactions = transactions.filter(t => chainIds.has(t.customer_invoice_id));
-
    // ISSUE-TIME PAYMENTS are already inside total_amount_due. Finalize stamps
    // the uninvoiced payments received in the period onto the NEW PARENT row
    // (customer_invoice_id = parent id) and issues the parent with
@@ -212,7 +207,7 @@ const computePerInvoice = ({ chain, payments, writeoffs, transactions, correctio
    const transactionSum = round2(linkedTransactions.reduce((a, t) => a + num(t.total_transaction), 0));
 
    const parentTotal = round2(num(parent?.total_amount_due));
-   const correctionSum=round2(corrections.filter(c=>Number(c.invoice_id)===Number(chain.rootId)).reduce((n,c)=>n+num(c.amount),0));
+   const correctionSum=round2(corrections.reduce((n,c)=>n+num(c.amount),0));
    const expectedRemaining = round2(parentTotal - paidSum - writeoffSum + correctionSum);
 
    // Stamped by invoiceService.zeroOutAbsorbedInvoices when a newer invoice
@@ -636,6 +631,7 @@ const parseCancelledByReversal = note => {
 
 const summarizeRetainers = (retainers, retainerEvents = []) => {
    const chains = buildRetainerChains(retainers);
+   const eventsByRoot = Map.groupBy(retainerEvents, e => Number(e.root_retainer_id));
    const breakdown = [];
    let total_prepaid_lifetime = 0;
    let retainer_available = 0;
@@ -656,7 +652,7 @@ const summarizeRetainers = (retainers, retainerEvents = []) => {
       const isCancelled = cancelledByPayment != null;
       const startingAmt = round2(abs(root.starting_amount));
       const currentAmt = round2(abs(latest.current_amount));
-      const events = retainerEvents.filter(e => Number(e.root_retainer_id) === Number(root.retainer_id));
+      const events = eventsByRoot.get(Number(root.retainer_id)) || [];
       const eventDelta = round2(events.reduce((sum,e) => sum + Number(e.balance_delta),0));
       const refunded = round2(events.filter(e => e.kind === 'refund').reduce((sum,e) => sum + Number(e.amount),0));
       const adjusted = round2(events.filter(e => e.kind === 'adjustment').reduce((sum,e) => sum - Number(e.balance_delta),0));
@@ -711,12 +707,22 @@ const summarizeRetainers = (retainers, retainerEvents = []) => {
 
 // `workThroughDate` (default: the billing date) is the selected period's cutoff for unbilled work, as Create
 // invoices prices it (invoice/workPeriod): a recurring fee still bills through the billing date.
-const auditCustomerLedger = ({ balanceCards = false, customer, invoices, payments, writeoffs, transactions, retainers = [], retainerEvents = [], corrections = [], billingDate = billingDateToday(), workThroughDate = billingDate }) => {
+function* auditSteps({ balanceCards = false, includeLedger = true, customer, invoices, payments, writeoffs, transactions, retainers = [], retainerEvents = [], corrections = [], billingDate = billingDateToday(), workThroughDate = billingDate }) {
    const sources={invoices,payments,writeoffs,transactions,retainers,retainerEvents,corrections};
-   const entityIds=[...new Set(Object.values(sources).flat().map(r=>r.billing_entity_id).filter(v=>v!=null))];
-   if(entityIds.length>1 || transactions.some(t=>t.billing_entity_id===null)) {
-      const by_entity=entityIds.map(e=>({billing_entity_id:e,...auditCustomerLedger({customer,billingDate,workThroughDate,...Object.fromEntries(Object.entries(sources).map(([k,rows])=>[k,rows.filter(r=>r.billing_entity_id===e)]))})}));
-      const base=by_entity[0] || auditCustomerLedger({customer,billingDate,workThroughDate,invoices:[],payments:[],writeoffs:[],transactions:[],retainers:[],retainerEvents:[]});
+   const entityIds = new Set();
+   for (const rows of Object.values(sources)) {
+      for (const row of rows) if (row.billing_entity_id != null) entityIds.add(row.billing_entity_id);
+   }
+   if (entityIds.size > 1 || transactions.some(t => t.billing_entity_id === null)) {
+      const grouped = Object.entries(sources).map(([key, rows]) => [key, Map.groupBy(rows, r => r.billing_entity_id)]);
+      const by_entity = [];
+      for (const entityId of entityIds) {
+         const entityRows = Object.fromEntries(grouped.map(([key, groups]) => [key, groups.get(entityId) || []]));
+         const audit = yield* auditSteps({ includeLedger, customer, billingDate, workThroughDate, ...entityRows });
+         by_entity.push({ billing_entity_id: entityId, ...audit });
+         yield;
+      }
+      const base=by_entity[0] || auditCustomerLedger({includeLedger,customer,billingDate,workThroughDate,invoices:[],payments:[],writeoffs:[],transactions:[],retainers:[],retainerEvents:[]});
       const totals={...base.totals};
       for(const [k,v]of Object.entries(totals))if(typeof v==='number')totals[k]=round2(by_entity.reduce((n,r)=>n+r.totals[k],0));
       totals.counts=Object.fromEntries(Object.keys(totals.counts).map(k=>[k,by_entity.reduce((n,r)=>n+r.totals.counts[k],0)]));
@@ -728,10 +734,35 @@ const auditCustomerLedger = ({ balanceCards = false, customer, invoices, payment
       return {...base,...joined,totals,by_entity,held_unbilled,retainers:retainersSummary};
    }
    const chains = buildInvoiceChains(invoices);
-   const invoiceBreakdown = [];
-   chains.forEach(chain => {
-      invoiceBreakdown.push(computePerInvoice({ chain, payments, writeoffs, transactions, corrections, balanceCards }));
-   });
+   yield;
+   // Bucket each source in ledger order, including snapshots of a missing root.
+   const roots = new Map(invoices.map(i => [i.customer_invoice_id, i.parent_invoice_id || i.customer_invoice_id]));
+   function* byChain(rows) {
+      const groups = new Map();
+      function add(id, row) {
+         if (!groups.has(id)) groups.set(id, []);
+         groups.get(id).push(row);
+      }
+      if (balanceCards) return groups;
+      for (let i = 0; i < rows.length; i++) {
+         if (i % 128 === 127) yield;
+         const row = rows[i];
+         const id = row.customer_invoice_id, root = roots.get(id);
+         if (root !== undefined) add(root, row);
+         // A legacy snapshot can itself be named as a root by another snapshot.
+         if (id !== root && chains.has(id)) add(id, row);
+      }
+      return groups;
+   }
+   const pay = yield* byChain(payments);
+   const wo = yield* byChain(writeoffs);
+   const work = yield* byChain(transactions);
+   const postings = Map.groupBy(corrections, c => Number(c.invoice_id));
+   const invoiceBreakdown = yield* mapRows([...chains.values()], chain =>
+      computePerInvoice({ chain, balanceCards, linkedPayments: pay.get(chain.rootId) || [],
+         linkedWriteoffs: wo.get(chain.rootId) || [], linkedTransactions: work.get(chain.rootId) || [],
+         corrections: postings.get(Number(chain.rootId)) || [] }));
+   yield;
    invoiceBreakdown.sort((a, b) => {
       const aD = a.invoice_date || '';
       const bD = b.invoice_date || '';
@@ -854,6 +885,7 @@ const auditCustomerLedger = ({ balanceCards = false, customer, invoices, payment
          }
       }
    }
+   yield;
    const unbilled_billable = round2(
       transactions
          .filter(t => !t.customer_invoice_id && t.is_transaction_billable)
@@ -1019,6 +1051,7 @@ const auditCustomerLedger = ({ balanceCards = false, customer, invoices, payment
    // balance engine (calculateInvoices.invoiceTotal) doesn't either; retainers
    // are tracked as a separate "current retainer/prepayment" figure on the
    // customer profile, not netted into the displayed balance.
+   yield;
    const retainerSummary = summarizeRetainers(retainers, retainerEvents);
    // The profile only displays these three totals. Its reads can omit billed
    // work and linked payments because the latest invoice snapshot carries them.
@@ -1037,7 +1070,7 @@ const auditCustomerLedger = ({ balanceCards = false, customer, invoices, payment
       duplicateSameDayParents
    });
 
-   const ledger = buildChronologicalLedger({ invoices, payments, writeoffs, transactions, retainers, retainerEvents, corrections });
+   const ledger = includeLedger ? buildChronologicalLedger({ invoices, payments, writeoffs, transactions, retainers, retainerEvents, corrections }) : [];
 
    return {
       customer: {
@@ -1109,4 +1142,5 @@ const auditCustomerLedger = ({ balanceCards = false, customer, invoices, payment
    };
 };
 
-module.exports = { auditCustomerLedger };
+const auditCustomerLedger = input => finish(auditSteps(input));
+module.exports = { auditCustomerLedger, auditSteps };

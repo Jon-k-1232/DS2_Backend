@@ -1,8 +1,10 @@
 'use strict';
+const { mapRows, runBatches } = require('../../utils/cooperative');
 const { id, text } = require('../../utils/ledgerAction');
 const audit = require('../../utils/auditContext');
 const { ruleError, lockCustomerLedger } = require('../payments/ledger-helpers');
 const rules = require('./line-rules');
+const { effectiveJoins, effectiveEntity, trackerEntry, trackerCtes } = require('./line-attribution');
 const transactions = require('../transactions/sharedTransactionFunctions');
 const { loadInternalCustomerIds } = require('../timesheets/internal-customers');
 
@@ -39,20 +41,21 @@ async function candidates(db, accountId, entityId, transactionId, { includeEffec
    const internal = [...await loadInternalCustomerIds(db, accountId)].map(Number);
    const { rows } = await db.raw(`
       WITH lines AS (
-         SELECT x.*, public.ds2_effective_entity(x.account_id,'customer_transactions',
-            x.transaction_id,x.billing_entity_id) AS entity_id, src.tracker_entity
-         FROM public.customer_transactions x ${TRACKER_BUSINESS}
+         SELECT x.account_id, x.transaction_id, x.customer_id, x.transaction_date, x.total_transaction,
+            x.general_work_description_id, x.customer_job_id, ${effectiveEntity('x', 'xe_')} AS entity_id,
+            ${trackerEntry} AS tracker_entry_id
+         FROM public.customer_transactions x ${effectiveJoins('x', 'customer_transactions', 'transaction_id', 'xe_')}
          WHERE x.account_id=? AND x.customer_invoice_id IS NULL AND x.is_transaction_billable
            AND NOT (x.customer_id = ANY(?::int[]))
          ${transactionId == null ? '' : 'AND x.transaction_id=?'}
-      ), checked AS (
+         ${entityId == null ? '' : `AND ${effectiveEntity('x', 'xe_')}=?`}
+      ), ${trackerCtes}, checked AS (
          SELECT l.transaction_id AS "transactionId", l.customer_id AS "customerId",
             ${includeEffectiveEntity ? 'l.entity_id AS "effectiveEntityId",' : ''}
             l.transaction_date::date::text AS date, l.total_transaction AS amount,
             array_remove(array_cat(${rules.reasons}, ARRAY[${TRACKER_REASON}]), NULL) AS reasons,
             ${rules.wrongBusiness} AS wrong
-         FROM lines l ${rules.joins} ${TRACKER_RULES}
-         ${entityId == null ? '' : 'WHERE l.entity_id=?'}
+         FROM resolved l ${rules.joins} ${TRACKER_RULES}
       )
       SELECT * FROM checked WHERE wrong OR cardinality(reasons)>0 ORDER BY "transactionId"
    `, [accountId, internal, ...[transactionId, entityId].filter(v => v != null)]);
@@ -71,7 +74,7 @@ async function recheck(db, accountId, actorId, body) {
    const entityId = body.entityId == null ? null : id(body.entityId);
    if (entityId !== null) await require('./billingRules-service').pricingEntity(db, accountId, entityId);
    const rows = await candidates(db, accountId, entityId);
-   if (body.dryRun) return rows.map(present);
+   if (body.dryRun) return runBatches(mapRows(rows, present));
    const results = [];
    for (const row of rows) {
       const item = { ...present(row), applied: false };

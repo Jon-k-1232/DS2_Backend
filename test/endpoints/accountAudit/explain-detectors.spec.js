@@ -418,9 +418,11 @@ describe('explainer detectors', () => {
             expect(stm).to.include('WHEN f.issued_at IS NOT NULL THEN f.issued_at >= b.since');
             expect(stm).to.include('SELECT true AS has_issue, s.issued_at'); // only a non-legacy issue row (FROZEN) dates it
             expect(stm).to.include("v.entity='customer_invoices' AND v.entity_id=i.customer_invoice_id::text AND v.action='insert'");
-            expect(lns).to.include("v.entity='customer_transactions' AND v.entity_id=x.transaction_id::text AND v.action='insert'");
-            // bool_or over no rows is NULL: no evidence leaves the row undated instead of after the boundary.
-            for (const sql of [stm, lns]) expect(sql).to.include('ELSE (SELECT bool_or(v.occurred_at >= b.since)');
+            expect(lns).to.include('JOIN public.audit_events v ON v.account_id=l.account_id AND v.entity_id=l.transaction_id::text');
+            expect(lns).to.include("v.entity='customer_transactions' AND v.action='insert'");
+            expect(stm).to.include('ELSE (SELECT bool_or(v.occurred_at >= b.since)');
+            expect(lns).to.include('max(occurred_at) AS occurred_at');
+            expect(lns).to.include('ELSE ins.occurred_at >= b.since END');
             expect(calls[0].bindings[0]).to.equal('2026-11-01 00:00:00');
          });
       });
@@ -919,13 +921,13 @@ describe('explainer loaders: what a statement for the period would include', () 
       expect(calls[0].sql).to.include('NULL::boolean AS after_branch');
       // Full explainer load: billed lines are always loaded, unbilled ones only when eligible.
       expect(calls[1].sql).to.include('AND (x.customer_invoice_id IS NOT NULL OR (');
-      expect(calls[1].bindings).to.deep.equal([9001, [7], null, 9001, [7], '2026-11-28', '2026-10-31', 1]);
+      expect(calls[1].bindings).to.deep.equal([9001, [7], '2026-11-28', '2026-10-31', 1, [7], null]);
    });
 
    it('lets the domino guard load every unbilled line whatever its date ("any" period)', async () => {
       const calls = [];
       await queries.loadLines({ raw: async (sql, bindings) => { calls.push({ sql, bindings }); return { rows: [] }; } }, 9001, [7], { period: 'any' });
-      expect(calls[0].bindings).to.deep.equal([9001, [7], null, 9001, [7]]);
+      expect(calls[0].bindings).to.deep.equal([9001, [7], [7], null]);
       expect(calls[0].sql).to.not.include('in_period');
       expect(queries.eligibility('any').test({ transaction_date: '2099-01-01' })).to.equal(true);
    });
@@ -936,21 +938,41 @@ describe('explainer loaders: what a statement for the period would include', () 
          { period: 'any', pricePeriod: period, trackerSince: '2026-11-01 00:00:00' });
       expect(calls[0].sql).to.include('AS in_period').and.to.include('l.in_period');
       expect(calls[0].sql).to.include('OR true)'); // nothing is dropped from the diagnostic load
-      expect(calls[0].bindings).to.deep.equal([9001, [7], '2026-11-01 00:00:00', '2026-11-28', '2026-10-31', 9001, [7]]);
+      expect(calls[0].bindings).to.deep.equal(['2026-11-28', '2026-10-31', 9001, [7], [7], '2026-11-01 00:00:00']);
    });
 
    it('keeps work created before the activation out of the tracker-source invariant, and reads tracker provenance from the audited insert image', async () => {
       const calls = [];
       await queries.loadLines({ raw: async (sql, bindings) => { calls.push({ sql, bindings }); return { rows: [] }; } }, 9001, [7], { trackerSince: '2026-11-01 00:00:00' });
       const { sql, bindings } = calls[0];
-      expect(sql).to.include('WHEN b.since IS NULL THEN true WHEN x.created_at IS NOT NULL THEN x.created_at >= b.since');
-      expect(sql).to.include('FROM (SELECT ?::timestamp AS since) b) AS after_branch');
+      expect(sql).to.include('WHEN b.since IS NULL THEN true WHEN l.created_at IS NOT NULL THEN l.created_at >= b.since');
+      expect(sql).to.include('CROSS JOIN (SELECT ?::timestamp AS since) b');
       expect(sql).to.not.include('COALESCE(x.created_at >= ?::timestamp, true)'); // a NULL created_at is not "after the boundary"
       expect(sql).to.not.include('legacy_work_cost_estimates'); // migration 045 is not the boundary of this guard
       expect(bindings).to.include('2026-11-01 00:00:00');
       expect(sql).to.include("v.entity='customer_transactions' AND v.action='insert'");
       expect(sql).to.include("v.after_value->>'source_timesheet_entry_id' IS NOT NULL");
-      expect(sql).to.include('UNION SELECT au.entry_id FROM audited au');
+      expect(sql).to.include('UNION ALL SELECT transaction_id, entry_id FROM audited WHERE entry_id IS NOT NULL');
+      expect(sql).to.include('GROUP BY e.transaction_id');
+      expect(sql).to.include('LEFT JOIN links ON links.transaction_id=l.transaction_id');
+      expect(sql).to.include('ELSE ins.occurred_at >= b.since END');
+   });
+
+   it('skips unused tracker provenance and bounds active evidence while keeping legacy lines of unknown age', async () => {
+      const calls = [];
+      const db = { raw: async (sql, bindings) => { calls.push({ sql, bindings }); return { rows: [] }; } };
+      const options = { period: 'any', entityId: 1, trackerSince: '2026-11-01', yearNotesOnly: true };
+      await queries.loadLines(db, 9001, [7], { ...options, trackerEvidence: false });
+      await queries.loadLines(db, 9001, [7], { ...options, trackerEvidence: 'active' });
+      expect(calls[0].sql).not.to.include('audit_events');
+      expect(calls[0].bindings).to.deep.equal([9001, [7], 1]);
+      expect(calls[1].sql).to.include('WHERE created_at >= ?::timestamp OR created_at IS NULL');
+      expect(calls[1].bindings).to.deep.equal([9001, [7], 1, options.trackerSince, [7], options.trackerSince]);
+      for (const { sql, bindings } of calls) {
+         expect(sql).to.include('AND xe.entity_id=?');
+         expect(sql).to.include("CASE WHEN t.job_description ~ '^[0-9]{4}'");
+         expect(sql.match(/\?/g)).to.have.length(bindings.length);
+      }
    });
 
    it('reads the statements\' activation boundary as a bound parameter', async () => {
@@ -1023,7 +1045,7 @@ describe('explainer: priced like Create invoices, diagnosed like the guard', () 
       await queries.loadLines({ raw: async (sql, bindings) => { calls.push({ sql, bindings }); return { rows: [] }; } }, 9001, [7],
          { entityId: 1, period: 'any', pricePeriod: period });
       const { sql } = calls[0];
-      const marker = sql.slice(sql.indexOf('AS after_branch'), sql.indexOf('AS in_period'));
+      const marker = sql.slice(0, sql.indexOf('AS in_period'));
       expect(marker).to.include('FROM customer_jobs jj');     // the view invoice-service prices through
       expect(marker).to.not.include('public.customer_jobs');
       expect(sql).to.include('OR true)');                       // nothing is dropped from the diagnostic load

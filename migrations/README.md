@@ -550,3 +550,7 @@ There are 58 forward files through 060 (002–060, excluding 050). The billing i
 
 `068.performance_indexes.sql` adds six account-scoped indexes for tracker attempt dates, suggestion update dates, audit record history and transaction lookup, latest parent invoices, and unbilled customer transactions. It uses plain `CREATE INDEX IF NOT EXISTS` inside the migration runner's transaction. The builds take ordinary index-build write locks on the affected tables until commit.
 
+
+## 069 — analytics audit cutoff and transaction lookups
+
+`069.analytics_audit_cutoff.sql` adds indexes for historical report cutoffs, marked retainer payments, unbilled retainer draws, transaction paging, and suggested-customer lookups on tracker entries and AI suggestions.

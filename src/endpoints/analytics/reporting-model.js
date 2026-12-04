@@ -1,6 +1,7 @@
 'use strict';
 // Reporting uses issued documents and source events. It never changes the ledger
 // or reuses the AR total as revenue. All allocations are in integer cents.
+const { finish, runBatches, mapRows, filterRows } = require('../../utils/cooperative');
 const { billedHours } = require('../../utils/timeAmounts');
 const context = require('../billingEntities/entity-context');
 const { ruleError } = require('../payments/ledger-helpers');
@@ -187,7 +188,7 @@ async function load(db, accountId, input = {}, {periodEvents = false, heldTracke
     for(const e of changes){if(e.before_value)state.set(e.entity_id,e.before_value);else state.delete(e.entity_id);}
     rows=[...state.values()];
    }
-   d[name]=rows.filter(r => !r.created_at || instant(r.created_at)<=knowledge);
+   d[name] = await runBatches(filterRows(rows, r => !r.created_at || instant(r.created_at) <= knowledge));
   };
   const read = async trx => {
    // Keep every selected table in this snapshot on its owning connection.
@@ -210,7 +211,7 @@ async function load(db, accountId, input = {}, {periodEvents = false, heldTracke
   };
   if (db.isTransaction) await read(db);
   else await db.transaction(read, READ_ONLY);
-  return prepare(d, reportName);
+  return runBatches(prepareSteps(d, reportName));
  });
 }
 function allocate(amount, weights) {
@@ -219,7 +220,7 @@ function allocate(amount, weights) {
  if(!total)return weights.map((_,i)=>i===0?amount:0);
  let left=amount;return weights.map((w,i)=>{const n=i===weights.length-1?left:Math.trunc(amount*Math.max(0,w)/total);left-=n;return n;});
 }
-function prepare(d, reportName) {
+function* prepareSteps(d, reportName) {
  const o=d.options, legacy=new Map(d.legacyScopes.map(r=>[`${r.table_name}/${r.record_id}`,r]));
  const attrs=new Map(d.attributions.map(r=>[`${r.table_name}/${r.record_id}`,r.billing_entity_id]));
  const estimates=new Map(d.estimates.map(r=>[`${r.table_name}/${r.record_id}`,r]));
@@ -229,12 +230,13 @@ function prepare(d, reportName) {
  const effective=(table,key,r)=>id(r.billing_entity_id ?? legacy.get(`${table}/${r[key]}`)?.billing_entity_id ?? attrs.get(`${table}/${r[key]}`));
  const entityName=e=>entityNames.get(String(e))?.name || 'Unattributed legacy work';
  d.entityName=entityName;
- const visibleCustomer=c=>!o.excludeIds.includes(Number(c));
+ const excluded = new Set(o.excludeIds);
+ const visibleCustomer=c=>!excluded.has(Number(c));
  for(const [name,[table,key]] of Object.entries(TABLES)) {
   if(name==='jobs' && reportName && reportName!=='jobBudgets')continue;
-  if(!['entities','legacyScopes','attributions','estimates'].includes(name))d[name]=d[name].map(r=>({...r,billing_entity_id:effective(table,key,r)}));
+  if(!['entities','legacyScopes','attributions','estimates'].includes(name))d[name]=yield* mapRows(d[name], r=>({...r,billing_entity_id:effective(table,key,r)}));
  }
- d.trackers=d.trackers.map(t=>{
+ d.trackers=yield* mapRows(d.trackers, t=>{
   const scope=legacy.get(`timesheet_entries/${t.timesheet_entry_id}`);
   return {...t,worked_for_entity_id:scope?id(scope.reporting_entity_id):t.billing_entity_id,
    attribution_basis:scope?.reporting_basis || 'Recorded business'};
@@ -280,7 +282,7 @@ function prepare(d, reportName) {
    firstTimeBySource.set(source,Math.min(first ?? Infinity,Number(r.transaction_id)));
   }
  }
- d.work=d.work.filter(r=>visibleCustomer(r.customer_id) && !skippedWork.has(r.transaction_id)).map(current=>{
+ d.work=yield* mapRows(d.work.filter(r=>visibleCustomer(r.customer_id) && !skippedWork.has(r.transaction_id)), current=>{
   const r=postedRow(current);
   const est=estimates.get(`customer_transactions/${r.transaction_id}`),ls=legacy.get(`customer_transactions/${r.transaction_id}`);
   const isTime=isTimeRow(r);
@@ -310,7 +312,7 @@ function prepare(d, reportName) {
  // employee a legacy estimate priced. Today's names never resolve it, because a
  // rename and a reused name would move captured cost to another person. user_id
  // can be the uploader and is never used.
- d.unpostedEffort=d.trackers.filter(t=>!t.is_deleted && !postedSources.has(id(t.timesheet_entry_id)) && visibleCustomer(t.suggested_customer_id)).map(t=>{
+ d.unpostedEffort=yield* mapRows(d.trackers.filter(t=>!t.is_deleted && !postedSources.has(id(t.timesheet_entry_id)) && visibleCustomer(t.suggested_customer_id)), t=>{
   const est=estimates.get(`timesheet_entries/${t.timesheet_entry_id}`);
   // A cost captured on the row itself replaces the estimate, and its identity.
   const estimatedStaff=t.cost_snapshot_at?null:est?.staff_id;
@@ -347,6 +349,18 @@ function prepare(d, reportName) {
  // identity; they never create extra hours or a second cost for the same work.
  // A replacement without line references inherits its original's resolved
  // work, so originals resolve first regardless of database row order.
+ // Preserve source order for allocation (rounding ties depend on it). Only
+ // visit occurrences on this document and covered work in their service dates.
+ const occurrenceOrder = new Map(d.occurrences.map((p,i)=>[p,i]));
+ const periodsByWork = Map.groupBy(d.occurrences, p => p.transaction_id);
+ const workOrder = new Map(d.work.map((w,i)=>[w,i]));
+ const coveredByCustomer = Map.groupBy(d.work.filter(w => w.isTime && !w.is_transaction_billable && !w.is_excess_to_subscription), w => w.customer_id);
+ for (const [customer, work] of coveredByCustomer) {
+  const byEntity = Map.groupBy(work, w => w.billing_entity_id);
+  for (const rows of byEntity.values()) rows.sort((a,b) => a.date.localeCompare(b.date));
+  coveredByCustomer.set(customer, byEntity);
+  yield;
+ }
  const resolved=new Set();
  const rebillByReplacement=map(d.rebills,'replacement_invoice_id');
  const resolve=doc=>{
@@ -362,15 +376,37 @@ function prepare(d, reportName) {
   // Covered work can have no invoice link. Bind it to the unique generated
   // period (the occurrence's own client, business and inclusive service
   // dates), even when a rebill moved the fee to another business.
-  const periods=d.occurrences.filter(p=>doc.work.some(w=>w.transaction_id===p.transaction_id));
+  const members = new Set(doc.work.map(w => w.transaction_id));
+  const periods = [];
+  for (const member of members) for (const period of periodsByWork.get(member) || []) periods.push(period);
+  periods.sort((a,b) => occurrenceOrder.get(a) - occurrenceOrder.get(b));
   doc.covered=new Set();
   for(const p of periods){
    const fee=workMap.get(String(p.transaction_id)),customer=p.customer_id ?? fee?.customer_id ?? doc.customer_id,entity=p.billing_entity_id ?? fee?.billing_entity_id ?? doc.billing_entity_id;
-   for(const w of d.work)if(w.isTime && !w.is_transaction_billable && !w.is_excess_to_subscription && w.customer_id===customer && w.billing_entity_id===entity && w.date>=day(p.period_start) && w.date<=day(p.period_end)){doc.covered.add(w.transaction_id);if(!doc.work.some(x=>x.transaction_id===w.transaction_id))doc.work.push(w);}
+   const rows = coveredByCustomer.get(customer)?.get(entity) || [];
+   const start = day(p.period_start), end = day(p.period_end);
+   let lo = 0, hi = rows.length;
+   while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (rows[mid].date < start) lo = mid + 1;
+    else hi = mid;
+   }
+   const additions = [];
+   for (let i = lo; i < rows.length && rows[i].date <= end; i++) {
+    const w = rows[i];
+    doc.covered.add(w.transaction_id);
+    if (!members.has(w.transaction_id)) {
+     members.add(w.transaction_id);
+     additions.push(w);
+    }
+   }
+   additions.sort((a,b) => workOrder.get(a) - workOrder.get(b));
+   for (const w of additions) doc.work.push(w);
   }
   return doc.work;
  };
  for(const doc of d.documents) {
+  yield;
   resolve(doc);
   const payloadRows=doc.payload.transactions?.allTransactionRecords;
   const raw=payloadRows || doc.work;
@@ -413,6 +449,7 @@ function prepare(d, reportName) {
  // period covered it, even when a later statement also lists that work.
  for(const doc of live)for(const t of doc.covered)owner.set(t,doc.id);
  for(const doc of d.documents){
+  yield;
   doc.support=doc.work.filter(w=>owner.get(w.transaction_id)===doc.id);
   doc.covered_hours=sum(doc.support.filter(w=>w.isTime && !w.is_transaction_billable),w=>w.hours);
   // These are supporting-cohort measures. A voided document no longer owns
@@ -434,11 +471,12 @@ function prepare(d, reportName) {
   doc.attribution=doc.support.map((w,i)=>({work_id:w.transaction_id,worked_for_entity_id:w.worked_for_entity_id,worked_for:w.worked_for,billed_by_entity_id:doc.billing_entity_id,billed_by:entityName(doc.billing_entity_id),attribution_basis:w.attribution_basis,net_billed:shares[i]/100,hours:w.hours,labor_cost:w.cost_rate_snapshot==null && w.isTime?null:w.labor/100,cost_status:w.cost_status}));
   if(!doc.support.length && doc.net_after_corrections)doc.attribution.push({worked_for_entity_id:null,worked_for:'Unattributed legacy work',billed_by_entity_id:doc.billing_entity_id,billed_by:entityName(doc.billing_entity_id),attribution_basis:doc.legacy?'unattributed legacy work':'Charge only; no labor recorded',net_billed:doc.net_after_corrections/100,hours:0,labor_cost:null,cost_status:doc.legacy?'unknown':'not applicable'});
  }
- if(reportName!=='timeAllocation')prepareCollections(d,docs,rootFor);
+ if(reportName!=='timeAllocation')yield* prepareCollections(d,docs,rootFor);
  return d;
 }
-function prepareCollections(d,docs,rootFor) {
- const o=d.options,valid=r=>!o.excludeIds.includes(Number(r.customer_id));
+function* prepareCollections(d,docs,rootFor) {
+ const o=d.options, excluded = new Set(o.excludeIds);
+ const valid = r => !excluded.has(Number(r.customer_id));
  const payments=map(d.payments,'payment_id'),lots=map(d.creditLots,'credit_id'),apps=map(d.applications,'application_id'),obligations=map(d.obligations,'obligation_id');
  const retainerMap=map(d.retainers,'retainer_id');
  const retainerRoot=r=>{let x=retainerMap.get(String(r)),seen=new Set();while(x?.parent_retainer_id && !seen.has(x.retainer_id)){seen.add(x.retainer_id);x=retainerMap.get(String(x.parent_retainer_id));}return x;};
@@ -449,9 +487,26 @@ function prepareCollections(d,docs,rootFor) {
  for(const e of d.retainerEvents)funding.push({time:instant(e.created_at),kind:e.kind==='refund'?'refund':Number(e.balance_delta)<0?'adjustment_in':'adjustment_out',root:e.root_retainer_id,amount:cents(e.amount),id:Number(e.event_id)});
  for(const t of d.transfers)funding.push({time:instant(t.created_at),kind:'transfer',root:retainerRoot(t.source_retainer_id)?.retainer_id,destination:t.destination_retainer_id,amount:cents(t.amount),id:Number(t.transfer_id)});
  for(const p of d.payments.filter(p=>p.retainer_id))funding.push({time:instant(p.created_at),kind:cents(p.payment_amount)<0?'draw':'restore',root:retainerRoot(p.retainer_id)?.retainer_id,amount:Math.abs(cents(p.payment_amount)),id:p.payment_id,original:Number(/^\[reversal of payment #(\d+)\]/.exec(p.note || '')?.[1])});
- function take(root,amount){let left=amount,cash=0;const q=funds.get(root)||[];for(const lot of q){const used=Math.min(left,lot.amount);const paid=lot.amount?Math.min(lot.cash,Math.round(used*lot.cash/lot.amount)):0;lot.amount-=used;lot.cash-=paid;left-=used;cash+=paid;if(!left)break;}return cash;}
- function add(root,amount,cash){if(!funds.has(root))funds.set(root,[]);funds.get(root).push({amount,cash});}
+ function take(root, amount) {
+  const queue = funds.get(root);
+  let left = amount, cash = 0;
+  while (left && queue && queue.next < queue.lots.length) {
+   const lot = queue.lots[queue.next], used = Math.min(left, lot.amount);
+   const paid = lot.amount ? Math.min(lot.cash, Math.round(used * lot.cash / lot.amount)) : 0;
+   lot.amount -= used;
+   lot.cash -= paid;
+   left -= used;
+   cash += paid;
+   if (!lot.amount) queue.next++;
+  }
+  return cash;
+ }
+ function add(root, amount, cash) {
+  if (!funds.has(root)) funds.set(root, { next: 0, lots: [] });
+  funds.get(root).lots.push({ amount, cash });
+ }
  for(const e of funding.sort((a,b)=>a.time-b.time || a.id-b.id)){
+  yield;
   if(e.kind==='deposit')add(e.root,e.amount,e.cash);
   else if(e.kind==='adjustment_in')add(e.root,e.amount,0);
   else if(e.kind==='restore'){
@@ -466,7 +521,13 @@ function prepareCollections(d,docs,rootFor) {
  const manualReceipts=new Set(d.receipts.filter(r=>r.source_kind==='manual').map(r=>String(r.receipt_id)));
  const manualPayments=new Set();
  const receiptOf=a=>a?.receipt_id ?? lots.get(String(a?.credit_id))?.origin_receipt_id;
+ const pendingInvoices = new Set();
  for(const app of d.applications){
+  yield;
+  if (app.source_kind === 'legacy_pending_payment') {
+   const match = /^issue-pending\/([^/]+)\//.exec(app.source_key);
+   if (match) pendingInvoices.add(match[1]);
+  }
   const receipt=receiptOf(app) ?? receiptOf(apps.get(String(app.reversal_of)));
   if(app.compatibility_payment_id && manualReceipts.has(String(receipt)))manualPayments.add(String(app.compatibility_payment_id));
  }
@@ -523,6 +584,7 @@ function prepareCollections(d,docs,rootFor) {
   const result={cash,retainer,kind};applicationFunding.set(key,result);return result;
  }
  for(const a of d.applications.filter(valid).sort((a,b)=>Number(a.application_id)-Number(b.application_id))){
+  yield;
   const obligation=obligations.get(String(a.obligation_id)),amount=cents(a.amount)*Number(a.direction);
   const {cash,retainer,kind}=fundingFor(a);
   const invoiceId=obligation?.original_invoice_id;
@@ -532,9 +594,10 @@ function prepareCollections(d,docs,rootFor) {
  // Exact invoice-linked compatibility payments not represented in the new
  // subledger still count once; unlinked receipts stay out of collections.
  for(const p of d.payments.filter(valid)){
+  yield;
   if(manualPosting(p) || linkedPayments.has(p.payment_id) || !p.customer_invoice_id || ['Receipt application','Receipt credit'].includes(p.form_of_payment))continue;
   const doc=docs.get(String(rootFor(p.customer_invoice_id)?.customer_invoice_id));if(!doc)continue;
-  if(d.applications.some(a=>a.source_kind==='legacy_pending_payment' && String(a.source_key).startsWith(`issue-pending/${doc.id}/`)))continue;
+  if(pendingInvoices.has(String(doc.id)))continue;
   const cash=paymentCash.get(p.payment_id)||0;
   d.collectionEvents.push({date:day(p.payment_date)>doc.date?day(p.payment_date):doc.date,customer_id:p.customer_id,billing_entity_id:p.billing_entity_id,invoice_id:doc.id,cash,noncash:-cents(p.payment_amount)-cash,amount:-cents(p.payment_amount),kind:'legacy exact invoice link',source:p.retainer_id?'retainer_draw':'legacy_payment'});
  }
@@ -542,7 +605,13 @@ function prepareCollections(d,docs,rootFor) {
  d.writeoffEvents=d.writeoffs.filter(valid).map(w=>({date:day(w.writeoff_date),customer_id:w.customer_id,billing_entity_id:w.billing_entity_id,amount:-cents(w.writeoff_amount),invoice_id:rootFor(w.customer_invoice_id)?.customer_invoice_id,kind:w.customer_invoice_id?'bad debt write-off':'prebill concession'}));
  for(const w of d.writeoffEvents)if(w.date<=o.asOf && w.kind==='bad debt write-off'){const doc=docs.get(String(w.invoice_id));if(doc)doc.writeoffs+=w.amount;}
  d.refundEvents=[...d.refunds.map(r=>({date:day(r.effective_date),customer_id:r.customer_id,billing_entity_id:r.billing_entity_id,amount:cents(r.amount),kind:'client credit refund'})),...d.retainerEvents.filter(r=>r.kind==='refund').map(r=>({date:day(r.event_date),customer_id:r.customer_id,billing_entity_id:r.billing_entity_id,amount:cents(r.amount),kind:'retainer refund'}))].filter(valid);
- d.heldCredits=d.creditLots.filter(l=>valid(l) && day(l.effective_date)<=o.asOf).map(l=>({...l,available:cents(l.amount)+sum(d.creditEvents.filter(e=>e.credit_id===l.credit_id && day(e.effective_date)<=o.asOf),e=>cents(e.amount)*Number(e.direction))}));
+ const changesByCredit = new Map();
+ for (const event of d.creditEvents) {
+  if (day(event.effective_date) <= o.asOf) changesByCredit.set(event.credit_id,
+   (changesByCredit.get(event.credit_id) || 0) + cents(event.amount)*Number(event.direction));
+ }
+ d.heldCredits=d.creditLots.filter(l=>valid(l) && day(l.effective_date)<=o.asOf)
+  .map(l=>({...l,available:cents(l.amount)+(changesByCredit.get(l.credit_id) || 0)}));
 }
 // These indexes belong only to this already prepared snapshot. They cannot be
 // reused after a write or another request and do not alter accounting rules.
@@ -612,4 +681,5 @@ function report(d) {
   events:[...d.billingEvents.map(e=>({...e,amount:e.net/100})),...d.collectionEvents.map(e=>({...e,amount:e.cash/100}))].filter(e=>(o.entityId==null || e.billing_entity_id===o.entityId) && e.date>=o.start && e.date<=o.end && e.date<=o.asOf).map(({date,kind,amount,invoice_id,billing_entity_id})=>({date,kind,amount,invoice_id,billing_entity_id}))
  };
 }
+const prepare = (d, reportName) => finish(prepareSteps(d, reportName));
 module.exports={load,prepare,summarize,report,options,round,sum,allocate,standardValueCents,laborCents,DEFINITIONS};

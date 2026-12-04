@@ -41,9 +41,8 @@ describe('tracker source evidence (invariant 3)', () => {
    it('the loader asks for examples that name an existing tracker entry, matched to the transaction and account', async () => {
       let sql = '';
       await queries.loadLines({ raw: async text => { sql = text; return { rows: [] }; } }, 9001, [7]);
-      expect(sql).to.include('a.timesheet_entry_id IS NOT NULL');
+      expect(sql).to.include('JOIN public.ai_category_training_examples a ON a.account_id=l.account_id AND a.transaction_id=l.transaction_id');
       expect(sql).to.include('JOIN public.timesheet_entries te ON te.account_id=a.account_id AND te.timesheet_entry_id=a.timesheet_entry_id');
-      expect(sql).to.include('a.account_id=x.account_id AND a.transaction_id=x.transaction_id');
       expect(sql).to.include('AS tracker_link_entry_ids');
    });
 
@@ -57,9 +56,11 @@ describe('tracker source evidence (invariant 3)', () => {
       });
 
       it('the loader unions the training examples with the audited insert images of the listed clients, through the customer index', () => {
-         expect(sql).to.match(/audited AS \(\s*SELECT v\.entity_id::integer AS transaction_id, \(v\.after_value->>'source_timesheet_entry_id'\)::integer AS entry_id\s+FROM public\.audit_events v/);
-         expect(sql).to.include("WHERE v.account_id=? AND v.customer_id = ANY(?::int[]) AND v.entity='customer_transactions' AND v.action='insert'");
-         expect(sql).to.include('UNION SELECT au.entry_id FROM audited au WHERE au.transaction_id=x.transaction_id');
+         expect(sql).to.include('JOIN public.audit_events v ON v.account_id=l.account_id AND v.entity_id=l.transaction_id::text');
+         expect(sql).to.include("WHERE v.customer_id = ANY(?::int[]) AND v.entity='customer_transactions' AND v.action='insert'");
+         expect(sql).to.include('UNION ALL SELECT transaction_id, entry_id FROM audited WHERE entry_id IS NOT NULL');
+         expect(sql).to.include('array_agg(DISTINCT e.entry_id ORDER BY e.entry_id)');
+         expect(sql).to.include('GROUP BY e.transaction_id');
          expect(bindings.slice(0, 2)).to.deep.equal([9001, [7, 8]]); // one scan for the whole list, not one per transaction
       });
 

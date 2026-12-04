@@ -9,9 +9,11 @@
 // legacy statements keep a NULL stored id and a cutover splits an opening balance into
 // per-business slices; the projection is what Create invoices, Account audit and AR read.
 const rules = require('../../billingRules/line-rules');
-const { TRACKER_BUSINESS, TRACKER_RULES, TRACKER_REASON } = require('../../billingRules/recheck').fragments;
+const { effectiveJoins, effectiveEntity, trackerEntry, trackerCtes } = require('../../billingRules/line-attribution');
+const { TRACKER_RULES, TRACKER_REASON } = require('../../billingRules/recheck').fragments;
 const scope = require('../../billingEntities/entity-context');
 const { billingDateToday } = require('../../invoice/billingDate');
+const { runBatches, mapRows } = require('../../../utils/cooperative');
 const { timed } = require('../../../utils/phaseTiming');
 
 const ids = list => [...new Set((list || []).map(Number).filter(n => Number.isInteger(n) && n > 0))];
@@ -77,93 +79,78 @@ function eligibility(period, { jobs = 'public.customer_jobs', lineBusiness = fal
  * Unbilled lines are limited to what a statement for `period` would price.
  * `unbilledOnly` narrows to the billable lines the next statement would pick up.
  * `installed: false` (no activation table, loadActivation returned null) marks every line as history.
+ * trackerEvidence defaults to full provenance. 'active' needs links only on lines
+ * that can fail the guard. false omits provenance for an Explain with no such flag.
+ * yearNotesOnly sends note text only for job labels the wrong-year detector can match.
  *
  * after_branch is true, false, or NULL (unknown). No boundary: true. A line with a created_at compares it. A line
  * with NO created_at (the column is nullable) falls back to its audited insert event; with neither it is NULL,
  * undated history that never fails the tracker-source invariant on that basis alone.
  */
-async function loadLines(db, accountId, customerIds, { entityId = null, unbilledOnly = false, period = null, trackerSince = null, pricePeriod = null, installed = true, detectorsOnly = false } = {}) {
+async function loadLines(db, accountId, customerIds, { entityId = null, unbilledOnly = false, period = null, trackerSince = null, pricePeriod = null, installed = true, detectorsOnly = false, trackerEvidence = true, yearNotesOnly = false } = {}) {
    const list = ids(customerIds);
    if (!list.length) return [];
-   // The grid (unbilledOnly) has its own set-based query: same rows, same columns, same order (gridLines).
-   // Explain and the domino guard keep the query below unchanged.
-   // `detectorsOnly` (with unbilledOnly): the same rows, but only the columns the four pre-bill line tests read and in
-   // no particular order (see gridLines). The pre-bill load is its only caller.
    if (unbilledOnly) return gridLines(db, accountId, list, { entityId, period, pricePeriod, installed, detectorsOnly });
-   // The grid load spans every business, so it applies the pricing view's job visibility per line: a line on a
-   // job its business cannot see is not priced and raises no chip (Explain and the guard still load it).
-   const eligible = eligibility(period, { lineBusiness: unbilledOnly });
-   // The explainer loads EVERY unbilled line (period 'any') so a line the guard would refuse on is visible
-   // with its fix, and marks the ones today's statement would price (in_period) for the balances and the chip.
+   const eligible = eligibility(period);
    const priced = period === 'any' && pricePeriod ? eligibility(pricePeriod, { jobs: 'customer_jobs' }) : null;
-   // Provenance of a tracker posting that survives the training example (its insert is allowed to fail,
-   // see transactions/sharedTransactionFunctions): the transaction's own AUDITED insert image names the
-   // source it was created with. Read once per call, for the listed clients, through the customer index.
-   // The grid (unbilledOnly) uses neither the provenance nor the tracker-source activation (after_branch): it reads no audit event.
-   const withAudit = !unbilledOnly;
+   const activeOnly = trackerEvidence === 'active' && trackerSince != null;
+   // The timeline needs the whole billed history. Apply the actual period to unbilled
+   // candidates before looking up tracker evidence, and the business to both sets.
    const { rows } = await db.raw(`
-      WITH ${withAudit ? `audited AS (
-         SELECT v.entity_id::integer AS transaction_id, (v.after_value->>'source_timesheet_entry_id')::integer AS entry_id
-         FROM public.audit_events v
-         WHERE v.account_id=? AND v.customer_id = ANY(?::int[]) AND v.entity='customer_transactions' AND v.action='insert'
-           AND v.after_value->>'source_timesheet_entry_id' IS NOT NULL
-      ), ` : ''}lines AS (
-         SELECT x.*, public.ds2_effective_entity(x.account_id,'customer_transactions',
-            x.transaction_id,x.billing_entity_id) AS entity_id, src.tracker_entity,
-            ${withAudit ? `(SELECT array_agg(DISTINCT e.entry_id ORDER BY e.entry_id) FROM (
-               SELECT a.timesheet_entry_id AS entry_id FROM public.ai_category_training_examples a
-                  JOIN public.timesheet_entries te ON te.account_id=a.account_id AND te.timesheet_entry_id=a.timesheet_entry_id
-                  WHERE a.account_id=x.account_id AND a.transaction_id=x.transaction_id AND a.timesheet_entry_id IS NOT NULL
-               UNION SELECT au.entry_id FROM audited au WHERE au.transaction_id=x.transaction_id) e) AS tracker_link_entry_ids`
-               : 'NULL::integer[] AS tracker_link_entry_ids'},
-            ${withAudit ? `(SELECT CASE WHEN b.since IS NULL THEN true WHEN x.created_at IS NOT NULL THEN x.created_at >= b.since
-               ELSE (SELECT bool_or(v.occurred_at >= b.since) FROM public.audit_events v WHERE v.account_id=x.account_id AND v.customer_id=x.customer_id
-                  AND v.entity='customer_transactions' AND v.entity_id=x.transaction_id::text AND v.action='insert') END
-               FROM (SELECT ?::timestamp AS since) b)` : 'NULL::boolean'} AS after_branch${priced ? `,
-            ${priced.sql} AS in_period` : ''}
-         FROM public.customer_transactions x ${TRACKER_BUSINESS}
+      WITH lines AS (
+         SELECT x.account_id, x.transaction_id, x.customer_id, x.customer_invoice_id, x.created_at,
+            x.is_transaction_billable, x.total_transaction, x.quantity, x.transaction_type, x.transaction_date,
+            x.customer_job_id, x.general_work_description_id, x.detailed_work_description, x.note,
+            x.source_timesheet_entry_id, xe.entity_id, ${trackerEntry} AS tracker_entry_id
+            ${priced ? `, ${priced.sql} AS in_period` : ''}
+         FROM public.customer_transactions x ${effectiveJoins('x', 'customer_transactions', 'transaction_id', 'xe_')}
+         CROSS JOIN LATERAL (SELECT ${effectiveEntity('x', 'xe_')} AS entity_id) xe
          WHERE x.account_id=? AND x.customer_id = ANY(?::int[])
-         ${unbilledOnly ? 'AND x.customer_invoice_id IS NULL AND x.is_transaction_billable AND ' + eligible.sql
-            : 'AND (x.customer_invoice_id IS NOT NULL OR ' + eligible.sql + ')'}
-      )
+           AND (x.customer_invoice_id IS NOT NULL OR ${eligible.sql})
+           ${entityId == null ? '' : 'AND xe.entity_id=?'}
+      ), ${trackerCtes}
+      ${trackerEvidence ? `, evidence_lines AS (
+         SELECT account_id, transaction_id, customer_id, created_at FROM lines
+         ${activeOnly ? 'WHERE created_at >= ?::timestamp OR created_at IS NULL' : ''}
+      ), audited AS (
+         SELECT l.transaction_id, v.customer_id, v.occurred_at,
+            (v.after_value->>'source_timesheet_entry_id')::integer AS entry_id
+         FROM evidence_lines l JOIN public.audit_events v ON v.account_id=l.account_id AND v.entity_id=l.transaction_id::text
+         WHERE v.customer_id = ANY(?::int[]) AND v.entity='customer_transactions' AND v.action='insert'
+           AND (v.after_value->>'source_timesheet_entry_id' IS NOT NULL OR (l.created_at IS NULL AND v.customer_id=l.customer_id))
+      ), links AS (
+         SELECT e.transaction_id, array_agg(DISTINCT e.entry_id ORDER BY e.entry_id) AS tracker_link_entry_ids
+         FROM (
+            SELECT l.transaction_id, a.timesheet_entry_id AS entry_id FROM evidence_lines l
+            JOIN public.ai_category_training_examples a ON a.account_id=l.account_id AND a.transaction_id=l.transaction_id
+            JOIN public.timesheet_entries te ON te.account_id=a.account_id AND te.timesheet_entry_id=a.timesheet_entry_id
+            UNION ALL SELECT transaction_id, entry_id FROM audited WHERE entry_id IS NOT NULL
+         ) e GROUP BY e.transaction_id
+      ), inserted AS (
+         SELECT transaction_id, customer_id, max(occurred_at) AS occurred_at FROM audited GROUP BY transaction_id, customer_id
+      )` : ''}
       SELECT l.transaction_id, l.customer_id, l.entity_id, l.customer_invoice_id, l.is_transaction_billable,
          l.total_transaction, l.quantity, l.transaction_type, l.transaction_date::date::text AS transaction_date,
-         concat_ws(' ', l.detailed_work_description, l.note) AS notes, l.customer_job_id,
+         ${yearNotesOnly ? "CASE WHEN t.job_description ~ '^[0-9]{4}' THEN concat_ws(' ', l.detailed_work_description, l.note) END"
+            : "concat_ws(' ', l.detailed_work_description, l.note)"} AS notes, l.customer_job_id,
          j.billing_entity_id AS job_entity_id, c.billing_entity_id AS category_entity_id, t.job_description AS job_label,
          ${rules.reasons} AS rule_reasons, array_remove(ARRAY[${TRACKER_REASON}], NULL) AS tracker_reasons,
-         l.source_timesheet_entry_id, l.tracker_link_entry_ids, l.after_branch${priced ? ', l.in_period' : ''}
-      FROM lines l ${rules.joins} ${TRACKER_RULES}
-      WHERE true ${entityId == null ? '' : 'AND l.entity_id=?'}
+         l.source_timesheet_entry_id, ${trackerEvidence ? `links.tracker_link_entry_ids,
+         CASE WHEN b.since IS NULL THEN true WHEN l.created_at IS NOT NULL THEN l.created_at >= b.since
+            ELSE ins.occurred_at >= b.since END` : 'NULL::integer[] AS tracker_link_entry_ids, NULL::boolean'} AS after_branch${priced ? ', l.in_period' : ''}
+      FROM resolved l ${rules.joins} ${TRACKER_RULES}
+      ${trackerEvidence ? `LEFT JOIN links ON links.transaction_id=l.transaction_id
+         LEFT JOIN inserted ins ON ins.transaction_id=l.transaction_id AND ins.customer_id=l.customer_id
+         CROSS JOIN (SELECT ?::timestamp AS since) b` : ''}
       ORDER BY l.customer_id, l.transaction_date, l.transaction_id`,
-   [...(withAudit ? [Number(accountId), list, trackerSince] : []), ...(priced ? priced.bindings : []), Number(accountId), list, ...eligible.bindings, ...(entityId == null ? [] : [Number(entityId)])]);
+   [...(priced ? priced.bindings : []), Number(accountId), list, ...eligible.bindings, ...(entityId == null ? [] : [Number(entityId)]),
+      ...(activeOnly ? [trackerSince] : []), ...(trackerEvidence ? [list, trackerSince] : [])]);
    return installed ? rows : asHistory(rows, 'after_branch');
 }
 
-// public.ds2_effective_entity (migration 037, the current definition) as set-based joins:
-//    COALESCE(eid, legacy_billing_scopes, legacy_financial_entity_attributions, billing_entity_reviews ⋈ billing_entity_resolutions)
-// Each lookup is unique on (account_id, table_name, record_id) and a review has at most one resolution
-// (review_id UNIQUE), so these LEFT JOINs never add a row, and the COALESCE below picks what the function returns.
-// The function is not inlinable (SET search_path), so calling it per row costs three index probes and a function
-// call each time. If its definition changes, change this too (scripts/perf/compare-prebill.js proves equality).
-const effectiveJoins = (alias, table, key, p) => `
-   LEFT JOIN public.legacy_billing_scopes ${p}s ON ${p}s.account_id=${alias}.account_id AND ${p}s.table_name='${table}' AND ${p}s.record_id=${alias}.${key}
-   LEFT JOIN public.legacy_financial_entity_attributions ${p}a ON ${p}a.account_id=${alias}.account_id AND ${p}a.table_name='${table}' AND ${p}a.record_id=${alias}.${key}
-   LEFT JOIN (public.billing_entity_reviews ${p}v JOIN public.billing_entity_resolutions ${p}r ON ${p}r.review_id=${p}v.review_id AND ${p}r.account_id=${p}v.account_id)
-      ON ${p}v.account_id=${alias}.account_id AND ${p}v.table_name='${table}' AND ${p}v.record_id=${alias}.${key}`;
-const effectiveEntity = (alias, p) => `COALESCE(${alias}.billing_entity_id, ${p}s.billing_entity_id, ${p}a.billing_entity_id, ${p}r.billing_entity_id)`;
-
 /**
- * The pre-bill grid's lines (loadLines with unbilledOnly): the rows, columns and order of the general query, but
- * set-based. Per row the general query calls ds2_effective_entity three times (the line, and twice in the job
- * visibility rule) plus ds2_effective_entity and ds2_entity_match for the tracker business (recheck TRACKER_BUSINESS).
- * Here:
- *   - the line's and the tracker entry's effective business are joins to the same sidecars (effectiveJoins);
- *   - the job visibility rule compares the job's stored business with the line's (eligibility lineEntity);
- *   - the tracker entry is the same one TRACKER_BUSINESS picks (source_timesheet_entry_id, else the first training
- *     example by training_id), and ds2_entity_match runs once per distinct tracker business name, not per line
- *     (the names CTE is MATERIALIZED, so the planner cannot inline it back onto individual lines);
- *   - only the columns the output and the rule joins read are carried through.
- * The rule joins (line-rules), the tracker rules and the output expressions are the shared fragments, unchanged.
+ * The pre-bill grid prices unbilled lines across businesses. It uses the same
+ * set-based business resolution as Explain and applies job visibility per line.
  *
  * `detectorsOnly` (the pre-bill load): the same set of lines, narrowed to what explain-logic.preBillChecks reads, which
  * is a set of codes per client + business and so depends on neither the order of the lines nor on columns that only
@@ -182,31 +169,13 @@ async function gridLines(db, accountId, list, { entityId = null, period = null, 
          SELECT x.transaction_id, x.account_id, x.customer_id, x.customer_invoice_id, x.is_transaction_billable,
             ${detectorsOnly ? '' : 'x.total_transaction, x.quantity, x.transaction_type,'} x.transaction_date, x.detailed_work_description, x.note,
             x.customer_job_id, x.general_work_description_id, ${detectorsOnly ? '' : 'x.source_timesheet_entry_id,'} xe.entity_id,
-            COALESCE(x.source_timesheet_entry_id, (SELECT a.timesheet_entry_id FROM public.ai_category_training_examples a
-               WHERE a.account_id = x.account_id AND a.transaction_id = x.transaction_id
-               ORDER BY a.training_id LIMIT 1)) AS tracker_entry_id${priced ? `,
+            ${trackerEntry} AS tracker_entry_id${priced ? `,
             ${priced.sql} AS in_period` : ''}
          FROM public.customer_transactions x ${effectiveJoins('x', 'customer_transactions', 'transaction_id', 'xe_')}
          CROSS JOIN LATERAL (SELECT ${effectiveEntity('x', 'xe_')} AS entity_id) xe
          WHERE x.account_id=? AND x.customer_id = ANY(?::int[])
          AND x.customer_invoice_id IS NULL AND x.is_transaction_billable AND ${eligible.sql}
-      ), tracked AS (
-         SELECT l.*, te.timesheet_entry_id AS te_id, te.account_id AS te_account_id, COALESCE(te.entity,'') AS te_name,
-            ${effectiveEntity('te', 'te_')} AS te_entity
-         FROM lines l
-         LEFT JOIN public.timesheet_entries te ON te.account_id = l.account_id AND te.timesheet_entry_id = l.tracker_entry_id
-         ${effectiveJoins('te', 'timesheet_entries', 'timesheet_entry_id', 'te_')}
-      ), names AS MATERIALIZED (
-         -- MATERIALIZED: an evaluation boundary. A single-use CTE is otherwise inlined, and a parameterized nested
-         -- loop could then rescan it, calling ds2_entity_match per line again. Here it runs once per distinct name.
-         SELECT n.te_account_id, n.te_name, public.ds2_entity_match(n.te_account_id, n.te_name) AS ids
-         FROM (SELECT DISTINCT te_account_id, te_name FROM tracked WHERE te_id IS NOT NULL) n
-      ), resolved AS (
-         SELECT k.*, CASE WHEN k.te_id IS NULL THEN NULL
-               ELSE COALESCE(CASE WHEN cardinality(m.ids) = 1 THEN m.ids[1] END, k.te_entity) END AS tracker_entity
-         FROM tracked k
-         LEFT JOIN names m ON k.te_id IS NOT NULL AND m.te_account_id = k.te_account_id AND m.te_name = k.te_name
-      )
+      ), ${trackerCtes}
       SELECT ${detectorsOnly ? '' : 'l.transaction_id,'} l.customer_id, l.entity_id, l.customer_invoice_id, l.is_transaction_billable,
          ${detectorsOnly ? '' : 'l.total_transaction, l.quantity, l.transaction_type,'} l.transaction_date::date::text AS transaction_date,
          ${detectorsOnly ? `CASE WHEN t.job_description ~ '^[0-9]{4}' THEN ${notes} END` : notes} AS notes, l.customer_job_id,
@@ -240,7 +209,7 @@ async function loadActivation(db, accountId) {
 
 // Rows read while the activation table does not exist were all written before the guard: none is held to the
 // tracker-source or statement-balance invariant (after_branch / after_activation false), whatever the SQL said.
-const asHistory = (rows, column) => rows.map(r => ({ ...r, [column]: false }));
+const asHistory = (rows, column) => runBatches(mapRows(rows, r => ({ ...r, [column]: false })));
 
 // Frozen issue evidence: only an issue row written by the current finalize/rebill code (it
 // carries the priced statement). captureIssue also records historical statements after the
@@ -249,18 +218,7 @@ const FROZEN = `
    LEFT JOIN LATERAL (
       SELECT true AS has_issue, s.issued_at,
          (jsonb_typeof(s.payload->'correctionLines')='array') AS is_replacement,
-         COALESCE((SELECT sum((t->>'total_transaction')::numeric)
-            FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload->'transactions'->'allTransactionRecords')='array'
-               THEN s.payload->'transactions'->'allTransactionRecords' ELSE '[]'::jsonb END) t
-            WHERE t->>'is_transaction_billable'='true'),0) AS frozen_lines_total,
-         (SELECT count(*) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload->'transactions'->'allTransactionRecords')='array'
-               THEN s.payload->'transactions'->'allTransactionRecords' ELSE '[]'::jsonb END) t
-            WHERE t->>'is_transaction_billable'='true') AS frozen_line_count,
-         COALESCE((SELECT sum((t->>'quantity')::numeric)
-            FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload->'transactions'->'allTransactionRecords')='array'
-               THEN s.payload->'transactions'->'allTransactionRecords' ELSE '[]'::jsonb END) t
-            WHERE t->>'is_transaction_billable'='true' AND lower(COALESCE(t->>'transaction_type',''))='time'
-              AND t->>'quantity' ~ '^[0-9]+([.][0-9]+){0,1}$'),0) AS frozen_hours,
+         totals.frozen_lines_total, totals.frozen_line_count, totals.frozen_hours,
          CASE WHEN jsonb_typeof(s.payload->'heldCreditApplied')='number' THEN (s.payload->>'heldCreditApplied')::numeric ELSE 0 END AS frozen_credit_applied,
          COALESCE((SELECT sum((g->>'jobWriteOffTotal')::numeric)
             FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload->'transactions'->'transactionRecords')='array'
@@ -273,6 +231,14 @@ const FROZEN = `
                THEN s.payload->'writeOffs'->'writeOffRecords' ELSE '[]'::jsonb END) w
             WHERE COALESCE(jsonb_typeof(w->'customer_invoice_id'),'null')='null'),'[]'::jsonb) AS frozen_job_writeoffs
       FROM public.invoice_issues s
+      CROSS JOIN LATERAL (
+         SELECT COALESCE(sum((t->>'total_transaction')::numeric),0) AS frozen_lines_total, count(*) AS frozen_line_count,
+            COALESCE(sum((t->>'quantity')::numeric) FILTER (WHERE lower(t->>'transaction_type')='time'
+               AND t->>'quantity' ~ '^[0-9]+([.][0-9]+){0,1}$'),0) AS frozen_hours
+         FROM jsonb_array_elements(CASE WHEN jsonb_typeof(s.payload->'transactions'->'allTransactionRecords')='array'
+            THEN s.payload->'transactions'->'allTransactionRecords' ELSE '[]'::jsonb END) t
+         WHERE t->>'is_transaction_billable'='true'
+      ) totals
       WHERE s.account_id=i.account_id AND s.invoice_id=i.customer_invoice_id
         AND COALESCE(s.payload->>'legacy','false') <> 'true' AND jsonb_typeof(s.payload->'transactions')='object'
         AND NOT EXISTS (SELECT 1 FROM public.billing_cutover_allocations a WHERE a.account_id=i.account_id AND a.source_root_id=i.customer_invoice_id)
@@ -292,13 +258,7 @@ const STATEMENT_COLUMNS = `
          AND v.entity='customer_invoices' AND v.entity_id=i.customer_invoice_id::text AND v.action='insert') END
       FROM (SELECT ?::timestamp AS since) b) AS after_activation,
    EXISTS (SELECT 1 FROM public.billing_cutover_allocations a WHERE a.account_id=i.account_id AND a.source_root_id=i.customer_invoice_id) AS cutover_source,
-   (SELECT COALESCE(sum(t.total_transaction),0) FROM public.customer_transactions t WHERE t.account_id=i.account_id
-      AND t.customer_invoice_id=i.customer_invoice_id AND t.is_transaction_billable) AS stamped_lines_total,
-   (SELECT count(*) FROM public.customer_transactions t WHERE t.account_id=i.account_id
-      AND t.customer_invoice_id=i.customer_invoice_id AND t.is_transaction_billable) AS stamped_line_count,
-   (SELECT count(*) FROM public.customer_transactions t WHERE t.account_id=i.account_id
-      AND t.customer_invoice_id=i.customer_invoice_id AND t.is_transaction_billable
-      AND t.total_transaction <> trunc(t.total_transaction)) AS stamped_fractional_count`;
+   stamp.stamped_lines_total, stamp.stamped_line_count, stamp.stamped_fractional_count`;
 
 /**
  * Statement (parent) rows from the billing-scoped projection, with exact created_at, the stamped
@@ -318,6 +278,12 @@ async function loadStatements(db, accountId, customerIds, { entityId = null, sin
    const { rows } = await db.raw(`
       SELECT ${STATEMENT_COLUMNS}
       FROM customer_invoices i ${FROZEN}
+      CROSS JOIN LATERAL (
+         SELECT COALESCE(sum(t.total_transaction),0) AS stamped_lines_total, count(*) AS stamped_line_count,
+            count(*) FILTER (WHERE t.total_transaction <> trunc(t.total_transaction)) AS stamped_fractional_count
+         FROM public.customer_transactions t WHERE t.account_id=i.account_id AND t.customer_invoice_id=i.customer_invoice_id
+            AND t.is_transaction_billable
+      ) stamp
       WHERE i.account_id=? AND i.customer_id = ANY(?::int[]) AND (i.parent_invoice_id IS NULL OR i.parent_invoice_id=i.customer_invoice_id)
       ${entityId == null ? '' : 'AND i.billing_entity_id=?'}
       ORDER BY i.customer_id, i.invoice_date, i.customer_invoice_id`,

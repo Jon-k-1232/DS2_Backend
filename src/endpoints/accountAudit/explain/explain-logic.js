@@ -5,6 +5,7 @@
 // for ONE client or for MANY clients at once: detectors group by client + business
 // scope key, so the Create invoices grid can check every listed client from the
 // same two queries (no per-client loop). No I/O and no AI in this file.
+const { finish, mapRows, filterRows } = require('../../../utils/cooperative');
 const { allowedJob } = require('../../job/tracker-job-patterns');
 
 const round2 = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
@@ -63,26 +64,18 @@ function positiveId(v) { return Number.isInteger(Number(v)) && Number(v) > 0; }
 
 // `lines` (optional) is the FULL group of line rows behind a line issue. It is kept off the JSON (not
 // enumerable) so the service can split the group by billing period from every line, not from the capped refs.
-const build = ({ code, severity, scope, title, explanation, amount = 0, refs = [], fix, stage, affectsNextStatement = false, lines = null }) => {
-   const issue = { code, severity, title, explanation, amount: round2(amount), refs: refs.slice(0, MAX_REFS), refCount: refs.length,
+const build = ({ code, severity, scope, title, explanation, amount = 0, refs = [], refCount = refs.length, fix, stage, affectsNextStatement = false, lines = null }) => {
+   const issue = { code, severity, title, explanation, amount: round2(amount), refs: refs.slice(0, MAX_REFS), refCount,
       suggestedFix: fix, customerId: scope.customerId, entityId: scope.entityId, ...(stage ? { stage } : {}), affectsNextStatement };
    if (lines) Object.defineProperty(issue, 'groupLines', { value: lines, enumerable: false });
    return issue;
 };
 
-const groupBy = (rows, keyFn) => {
-   const map = new Map();
-   for (const r of rows) {
-      const k = keyFn(r);
-      if (!map.has(k)) map.set(k, []);
-      map.get(k).push(r);
-   }
-   return map;
-};
+const groupBy = Map.groupBy;
 const isBilled = l => l.customer_invoice_id != null;
 const isBillable = l => l.is_transaction_billable === true || l.is_transaction_billable === 't' || l.is_transaction_billable === 'true';
 const list = v => (Array.isArray(v) ? v : []);
-const lineRefs = lines => lines.map(l => ({ kind: 'transaction', id: l.transaction_id }));
+const lineRefs = lines => lines.slice(0, MAX_REFS).map(l => ({ kind: 'transaction', id: l.transaction_id }));
 const sum = (rows, f) => round2(rows.reduce((n, r) => n + f(r), 0));
 
 /**
@@ -110,36 +103,36 @@ const wrongBusinessLine = l => isBillable(l) && l.customer_job_id != null &&
    !allowedJob({ billing_entity_id: l.job_entity_id, category_entity_id: l.category_entity_id }, l.entity_id);
 
 /** billed_not_billable_type: an issued line the current rules (or its tracker's business) say is not billable. */
-function detectBilledNotBillableType(lines) {
+function* billedNotBillableTypeSteps(lines) {
    // A job can become non-billable after the statement was issued.
    const issuedReasons = l => [...list(l.rule_reasons).filter(reason => !reason.startsWith('Job: ')), ...list(l.tracker_reasons)];
-   const bad = lines.filter(l => isBilled(l) && isBillable(l) && issuedReasons(l).length);
+   const bad = yield* filterRows(lines, l => isBilled(l) && isBillable(l) && issuedReasons(l).length);
    return [...groupBy(bad, scopeOf).values()].map(rows => {
       const scope = scopeParts(rows[0]);
       const reasons = [...new Set(rows.flatMap(issuedReasons))].slice(0, 3).join('; ');
       return build({ code: 'billed_not_billable_type', severity: 'money', scope, amount: sum(rows, r => num(r.total_transaction)),
          title: `${rows.length} billed line(s) are not billable under the current rules`,
          explanation: `These lines are already on an issued statement, but the business rules now say they should not be billed (${reasons}). The client may have been charged ${money(sum(rows, r => num(r.total_transaction)))} too much.`,
-         refs: lineRefs(rows), fix: FIX.creditMemo(scope), stage: 'issued' });
+         refs: lineRefs(rows), refCount: rows.length, fix: FIX.creditMemo(scope), stage: 'issued' });
    });
 }
 
 /** unbilled_not_billable_type: an unbilled billable line the rules say is not billable. */
-function detectUnbilledNotBillableType(lines) {
-   const bad = lines.filter(l => unbilledNotBillableLine(l));
+function* unbilledNotBillableTypeSteps(lines) {
+   const bad = yield* filterRows(lines, l => unbilledNotBillableLine(l));
    return [...groupBy(bad, scopeOf).values()].map(rows => {
       const scope = scopeParts(rows[0]);
       const reasons = [...new Set(rows.flatMap(r => [...list(r.rule_reasons), ...list(r.tracker_reasons)]))].slice(0, 3).join('; ');
       return build({ code: 'unbilled_not_billable_type', severity: 'money', scope, amount: sum(rows, r => num(r.total_transaction)),
          title: `${rows.length} unbilled line(s) are marked billable but the rules say they are not`,
          explanation: `These lines ${nextWording(rows)}, although the business rules say they are not billable (${reasons}).`,
-         refs: lineRefs(rows), fix: FIX.recheck(scope), stage: 'unbilled', affectsNextStatement: true, lines: rows });
+         refs: lineRefs(rows), refCount: rows.length, fix: FIX.recheck(scope), stage: 'unbilled', affectsNextStatement: true, lines: rows });
    });
 }
 
 /** wrong_business_job: a billable line on a job (or job category) not allowed for the line's business. */
-function detectWrongBusinessJob(lines) {
-   const bad = lines.filter(l => wrongBusinessLine(l));
+function* wrongBusinessJobSteps(lines) {
+   const bad = yield* filterRows(lines, l => wrongBusinessLine(l));
    const out = [];
    for (const rows of groupBy(bad, scopeOf).values()) {
       const scope = scopeParts(rows[0]);
@@ -147,11 +140,11 @@ function detectWrongBusinessJob(lines) {
       if (unbilled.length) out.push(build({ code: 'wrong_business_job', severity: 'money', scope, amount: sum(unbilled, r => num(r.total_transaction)),
          title: `${unbilled.length} unbilled line(s) sit on a job that belongs to another business`,
          explanation: `The job (or its category) is owned by a different business than the line, so a statement would show the work under the wrong business. These lines ${nextWording(unbilled)}. Move them to a job this business may bill.`,
-         refs: lineRefs(unbilled), fix: FIX.moveJob(scope, unbilled.map(r => r.transaction_id).slice(0, MAX_REFS)), stage: 'unbilled', affectsNextStatement: true, lines: unbilled }));
+         refs: lineRefs(unbilled), refCount: unbilled.length, fix: FIX.moveJob(scope, unbilled.slice(0, MAX_REFS).map(r => r.transaction_id)), stage: 'unbilled', affectsNextStatement: true, lines: unbilled }));
       if (issued.length) out.push(build({ code: 'wrong_business_job', severity: 'money', scope, amount: sum(issued, r => num(r.total_transaction)),
          title: `${issued.length} billed line(s) were issued on a job that belongs to another business`,
          explanation: 'These lines are already on an issued statement under a job owned by a different business. They cannot be moved; void the line and rebill it on an allowed job.',
-         refs: lineRefs(issued), fix: FIX.voidRebill(scope, issued.map(r => r.transaction_id).slice(0, MAX_REFS)), stage: 'issued' }));
+         refs: lineRefs(issued), refCount: issued.length, fix: FIX.voidRebill(scope, issued.slice(0, MAX_REFS).map(r => r.transaction_id)), stage: 'issued' }));
    }
    return out;
 }
@@ -169,8 +162,8 @@ const wrongYearLine = l => {
    const named = [...new Set(String(l.notes || '').match(YEAR_IN_TEXT) || [])];
    return named.length === 1 && named[0] !== year;
 };
-function detectWrongYearJob(lines) {
-   const bad = lines.filter(l => wrongYearLine(l));
+function* wrongYearJobSteps(lines) {
+   const bad = yield* filterRows(lines, l => wrongYearLine(l));
    const out = [];
    for (const rows of groupBy(bad, scopeOf).values()) {
       const scope = scopeParts(rows[0]);
@@ -179,7 +172,7 @@ function detectWrongYearJob(lines) {
          out.push(build({ code: 'wrong_year_job', severity: stage === 'issued' ? 'record' : 'money', scope, amount: sum(subset, r => num(r.total_transaction)),
             title: `${subset.length} ${stage === 'issued' ? 'billed' : 'unbilled'} line(s) name a different tax year than their job`,
             explanation: 'The notes mention one tax year while the job is for another, so the work may be filed under the wrong year\'s return. Move it to the right year\'s job, or create that job first.',
-            refs: lineRefs(subset), fix: FIX.yearJob(scope, subset.map(r => r.transaction_id).slice(0, MAX_REFS)), stage, affectsNextStatement: stage === 'unbilled',
+            refs: lineRefs(subset), refCount: subset.length, fix: FIX.yearJob(scope, subset.slice(0, MAX_REFS).map(r => r.transaction_id)), stage, affectsNextStatement: stage === 'unbilled',
             lines: stage === 'unbilled' ? subset : null }));
       }
    }
@@ -189,15 +182,18 @@ function detectWrongYearJob(lines) {
 /** late_work: unbilled billable lines dated on or before the last statement's work-through date. */
 // `through`: the last statement's work-through date for the line's scope (the line's own last_through).
 const lateAgainst = (l, through) => !isBilled(l) && isBillable(l) && through && day(l.transaction_date) && day(l.transaction_date) <= day(through);
-function detectLateWork(lines) {
-   const late = lines.filter(l => lateAgainst(l, l.last_through));
+function* lateWorkSteps(lines) {
+   const late = yield* filterRows(lines, l => lateAgainst(l, l.last_through));
    return [...groupBy(late, scopeOf).values()].map(rows => {
       const scope = scopeParts(rows[0]);
-      const oldest = rows.map(r => day(r.transaction_date)).sort()[0];
+      const oldest = rows.reduce((first, r) => {
+         const date = day(r.transaction_date);
+         return date < first ? date : first;
+      }, day(rows[0].transaction_date));
       return build({ code: 'late_work', severity: 'money', scope, amount: sum(rows, r => num(r.total_transaction)),
          title: `${rows.length} entr${rows.length === 1 ? 'y' : 'ies'} dated before the last statement's work-through date`,
          explanation: `Work entered after the last statement (through ${day(rows[0].last_through)}; oldest ${oldest}) worth ${money(sum(rows, r => num(r.total_transaction)))} was never billed. Include it on the next statement or write it off.`,
-         refs: lineRefs(rows), fix: FIX.lateWork(scope), stage: 'unbilled', affectsNextStatement: true, lines: rows });
+         refs: lineRefs(rows), refCount: rows.length, fix: FIX.lateWork(scope), stage: 'unbilled', affectsNextStatement: true, lines: rows });
    });
 }
 
@@ -224,12 +220,26 @@ const createdKey = r => {
    const t = new Date(raw).getTime();
    return Number.isNaN(t) ? null : new Date(t).toISOString().replace('T', ' ').replace('Z', '000').slice(0, 26);
 };
-const before = (a, b) => { const ka = createdKey(a), kb = createdKey(b); return ka !== null && kb !== null && ka < kb; };
+// First index whose creation key is >= key (or > key for an inclusive upper bound).
+function boundary(rows, key, inclusive = false) {
+   let lo = 0, hi = rows.length;
+   while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2), value = rows[mid].key;
+      if (value < key || (inclusive && value === key)) lo = mid + 1;
+      else hi = mid;
+   }
+   return lo;
+}
+
+function byCreation(rows) {
+   return rows.map((row, index) => ({ row, index, key: createdKey(row) })).filter(r => r.key !== null)
+      .sort((a, b) => a.key.localeCompare(b.key));
+}
 const isStatement = i => !i.parent_invoice_id || Number(i.parent_invoice_id) === Number(i.customer_invoice_id);
 
 // What a statement's own lines add up to, from its stamped lines (set-based loader) or the given lines.
-const stampedTotal = (s, lines) => (s.stamped_lines_total != null ? num(s.stamped_lines_total)
-   : sum(lines.filter(l => isBilled(l) && Number(l.customer_invoice_id) === Number(s.customer_invoice_id) && isBillable(l)), l => num(l.total_transaction)));
+const billableByInvoice = lines => groupBy(lines.filter(l => isBilled(l) && isBillable(l)), l => Number(l.customer_invoice_id));
+const stampedTotal = (s, own) => s.stamped_lines_total != null ? num(s.stamped_lines_total) : sum(own, l => num(l.total_transaction));
 
 /**
  * billday_writeoff_double_credit (legacy data). The old engine counted a write-off for the
@@ -249,34 +259,47 @@ function detectBilldayWriteoffDoubleCredit({ statements = [], writeoffs = [], li
    const out = [];
    const wByScope = groupBy(writeoffs, scopeOf);
    // Credit a statement carries: write-offs shown (or linked) on it plus job credits folded into its charges.
-   const credited = s => abs(s.total_write_offs) + Math.max(0, stampedTotal(s, lines) - num(s.total_charges));
+   const byInvoice = statements.some(s => s.stamped_lines_total == null) ? billableByInvoice(lines) : new Map();
+   const credited = s => abs(s.total_write_offs) + Math.max(0, stampedTotal(s, byInvoice.get(Number(s.customer_invoice_id)) || []) - num(s.total_charges));
    for (const rows of groupBy(statements.filter(isStatement), scopeOf).values()) {
       const scope = scopeParts(rows[0]);
       const ordered = rows.slice().sort((a, b) => (day(a.invoice_date) || '').localeCompare(day(b.invoice_date) || '') ||
          (createdKey(a) || '').localeCompare(createdKey(b) || '') || a.customer_invoice_id - b.customer_invoice_id);
-      const ws = wByScope.get(scopeOf(rows[0])) || [];
+      const ws = byCreation(wByScope.get(scopeOf(rows[0])) || []);
+      const creditedThrough = [0];
+      for (const w of ws) creditedThrough.push(creditedThrough.at(-1) + Math.abs(cents(w.row.writeoff_amount)));
+      const creditedIn = (start, end) => start < end ? dollars(creditedThrough[end] - creditedThrough[start]) : 0;
       ordered.forEach((s, i) => {
          const gate = `${day(s.invoice_date)} 00:00:00.000000`;
-         const billDay = ws.filter(w => { const k = createdKey(w); return k !== null && k >= gate && before(w, s); });
-         const billDayTotal = sum(billDay, w => abs(w.writeoff_amount));
+         const issued = createdKey(s);
+         if (!issued) return;
+         const start = boundary(ws, gate), stop = boundary(ws, issued);
+         const billDayTotal = creditedIn(start, stop);
          if (!billDayTotal || credited(s) + 0.005 < billDayTotal) return; // the first statement did not credit it
          const next = ordered[i + 1];
          if (next) {
-            const enteredBetween = sum(ws.filter(w => !billDay.includes(w) && before(s, w) && !before(next, w)), w => abs(w.writeoff_amount));
+            const end = createdKey(next);
+            const enteredBetween = creditedIn(boundary(ws, issued, true), end ? boundary(ws, end, true) : ws.length);
             if (round2(credited(next) - enteredBetween) + 0.005 < billDayTotal) return; // credited once only
+         }
+         // Only materialize refs for an actual issue. The displayed order is the
+         // source ledger order, which can differ from creation order for backdated rows.
+         const refs = ws.slice(start, stop).sort((a, b) => a.index - b.index).slice(0, MAX_REFS)
+            .map(w => ({ kind: 'writeoff', id: w.row.writeoff_id }));
+         if (next) {
             out.push(build({ code: 'billday_writeoff_double_credit', severity: 'money', scope, amount: billDayTotal, stage: 'issued',
                title: `A bill-day write-off of ${money(billDayTotal)} was credited on two statements`,
-               explanation: `${billDay.length} write-off(s) entered on ${day(s.invoice_date)} before ${s.invoice_number || 'that statement'} was created were netted into it and credited again on ${next.invoice_number || 'the next statement'} (old billing engine). The client's balance is understated by about ${money(billDayTotal)}.`,
-               refs: [...billDay.map(w => ({ kind: 'writeoff', id: w.writeoff_id })), { kind: 'invoice', id: next.customer_invoice_id }],
+               explanation: `${stop - start} write-off(s) entered on ${day(s.invoice_date)} before ${s.invoice_number || 'that statement'} was created were netted into it and credited again on ${next.invoice_number || 'the next statement'} (old billing engine). The client's balance is understated by about ${money(billDayTotal)}.`,
+               refs: [...refs, { kind: 'invoice', id: next.customer_invoice_id }], refCount: stop - start + 1,
                fix: FIX.accountant(scope, 'Review with the accountant; suggest a credit memo reversal') }));
          } else {
             out.push(build({ code: 'billday_writeoff_double_credit', severity: legacyGate ? 'money' : 'info', scope, amount: billDayTotal, stage: 'pending',
                affectsNextStatement: legacyGate === true,
                title: `A bill-day write-off of ${money(billDayTotal)} is already inside the latest statement`,
-               explanation: `${billDay.length} write-off(s) entered on ${day(s.invoice_date)} before ${s.invoice_number || 'the latest statement'} was created are netted into it. ` + (legacyGate
+               explanation: `${stop - start} write-off(s) entered on ${day(s.invoice_date)} before ${s.invoice_number || 'the latest statement'} was created are netted into it. ` + (legacyGate
                   ? `This deployment still uses the old write-off gate, so the next statement will credit ${money(billDayTotal)} again unless it is corrected.`
                   : 'The current engine will not credit them again; a pre-fix engine would.'),
-               refs: billDay.map(w => ({ kind: 'writeoff', id: w.writeoff_id })), fix: FIX.accountant(scope, 'Check the next draft before sending') }));
+               refs, refCount: stop - start, fix: FIX.accountant(scope, 'Check the next draft before sending') }));
          }
       });
    }
@@ -299,14 +322,25 @@ function detectMistaggedPayments({ invoices = [], payments = [] }) {
    const out = [];
    const byId = new Map(invoices.map(i => [Number(i.customer_invoice_id), i]));
    const parentsByScope = groupBy(invoices.filter(i => !i.parent_invoice_id), scopeOf);
+   const history = new Map();
+   for (const [key, parents] of parentsByScope) {
+      let newest = '';
+      const ordered = byCreation(parents);
+      for (const item of ordered) {
+         const date = day(item.row.invoice_date);
+         if (date && date > newest) newest = date;
+         item.newest = newest;
+      }
+      history.set(key, ordered);
+   }
    const bad = payments.filter(p => {
       if (num(p.payment_amount) === 0 || p.customer_invoice_id == null || RECONCILED.test(p.note || '')) return false;
       const row = byId.get(Number(p.customer_invoice_id));
       const root = row && (row.parent_invoice_id ? byId.get(Number(row.parent_invoice_id)) : row);
       const paidAt = createdKey(p);
       if (!root || paidAt === null) return false;
-      const atEntry = (parentsByScope.get(scopeOf(root)) || []).filter(i => createdKey(i) !== null && createdKey(i) <= paidAt)
-         .map(i => day(i.invoice_date)).filter(Boolean).sort().pop();
+      const ordered = history.get(scopeOf(root)) || [];
+      const atEntry = ordered[boundary(ordered, paidAt, true) - 1]?.newest;
       return !!atEntry && !!day(root.invoice_date) && day(root.invoice_date) < atEntry;
    });
    for (const rows of groupBy(bad, scopeOf).values()) {
@@ -367,16 +401,20 @@ function detectMistaggedPayments({ invoices = [], payments = [] }) {
  * with `charges`, `frozenTotal` and `stampedTotal` so the explanation can name the figures.
  */
 function statementGaps({ statements = [], lines = [], writeoffs = [] }) {
+   const needsLines = statements.some(s => s.stamped_lines_total == null || s.stamped_line_count == null || s.stamped_fractional_count == null);
+   const byInvoice = needsLines ? billableByInvoice(lines) : new Map();
    const wByScope = groupBy(writeoffs, scopeOf);
    const out = [];
    for (const rows of groupBy(statements.filter(isStatement), scopeOf).values()) {
       const ordered = rows.slice().sort((a, b) => (day(a.invoice_date) || '').localeCompare(day(b.invoice_date) || '') ||
          (createdKey(a) || '').localeCompare(createdKey(b) || '') || a.customer_invoice_id - b.customer_invoice_id);
-      const ws = wByScope.get(scopeOf(rows[0])) || [];
+      const ws = byCreation((wByScope.get(scopeOf(rows[0])) || []).filter(w => w.customer_invoice_id == null));
+      const creditThrough = [0];
+      for (const w of ws) creditThrough.push(creditThrough.at(-1) + Math.abs(cents(w.row.writeoff_amount)));
       ordered.forEach((s, i) => {
-         const own = lines.filter(l => isBilled(l) && Number(l.customer_invoice_id) === Number(s.customer_invoice_id) && isBillable(l));
+         const own = byInvoice.get(Number(s.customer_invoice_id)) || [];
          const lineCount = s.stamped_line_count != null ? Number(s.stamped_line_count) : own.length;
-         const stamped = stampedTotal(s, lines);
+         const stamped = stampedTotal(s, own);
          // Every comparison below is in integer cents: a one-cent difference is a difference.
          const charges = cents(s.total_charges);
          const undated = s.after_activation === null;
@@ -408,10 +446,8 @@ function statementGaps({ statements = [], lines = [], writeoffs = [] }) {
          // the old writer could have folded into these charges. Every timestamp involved must be known; an undated
          // write-off (or statement) is no evidence.
          const sKey = createdKey(s), fromKey = from ? createdKey(from) : null;
-         const credits = ws.filter(w => {
-            const k = createdKey(w);
-            return w.customer_invoice_id == null && k !== null && sKey !== null && k <= sKey && (!from || (fromKey !== null && k > fromKey));
-         }).reduce((n, w) => n + Math.abs(cents(w.writeoff_amount)), 0);
+         const credits = sKey && (!from || fromKey)
+            ? creditThrough[boundary(ws, sKey, true)] - creditThrough[from ? boundary(ws, fromKey, true) : 0] : 0;
          // Saved lines that are not whole dollars cannot have been floored. Counted by the loader
          // (stamped_fractional_count) or from the given lines when they are all here; unknown is not evidence.
          const fractional = s.stamped_fractional_count != null ? Number(s.stamped_fractional_count)
@@ -427,8 +463,8 @@ function statementGaps({ statements = [], lines = [], writeoffs = [] }) {
    return out;
 }
 
-function detectTruncatedLegacyLines(input) {
-   return statementGaps(input).filter(g => g.kind === 'truncation').map(g => {
+function detectTruncatedLegacyLines(input, gaps = statementGaps(input)) {
+   return gaps.filter(g => g.kind === 'truncation').map(g => {
       const scope = scopeParts(g.statement);
       return build({ code: 'truncated_legacy_lines', severity: 'record', scope, amount: Math.abs(g.gap), stage: 'issued',
          title: `${g.statement.invoice_number || 'A statement'}: its lines do not add up to its charges`,
@@ -461,8 +497,8 @@ function gapTitle(g) {
    return `${number}: charges and saved lines differ by ${money(Math.abs(g.gap))}`;
 }
 
-function detectStatementLinesMismatch(input) {
-   return statementGaps(input).filter(g => g.kind === 'mismatch').map(g => {
+function detectStatementLinesMismatch(input, gaps = statementGaps(input)) {
+   return gaps.filter(g => g.kind === 'mismatch').map(g => {
       const scope = scopeParts(g.statement);
       if (g.reason === 'missing_issue') return build({ code: 'statement_lines_mismatch', severity: 'money', scope, amount: Math.abs(g.gap), stage: 'issued',
          title: `${g.statement.invoice_number || 'A statement'}: issued without a record of what was billed`,
@@ -477,8 +513,8 @@ function detectStatementLinesMismatch(input) {
 }
 
 /** A historical gap the old rounding and credit folding cannot explain: left for review, not guessed at. */
-function detectUnexplainedStatementGaps(input) {
-   return statementGaps(input).filter(g => g.kind === 'unexplained').map(g => {
+function detectUnexplainedStatementGaps(input, gaps = statementGaps(input)) {
+   return gaps.filter(g => g.kind === 'unexplained').map(g => {
       const scope = scopeParts(g.statement);
       const when = g.undated ? ' Its creation time is not recorded, so it is reviewed as history and does not block billing.' : '';
       return build({ code: 'statement_gap_unexplained', severity: 'record', scope, amount: Math.abs(g.gap), stage: 'issued',
@@ -539,6 +575,7 @@ function newestStatementIds(invoices) {
 
 /** Map the audit engine's discrepancies (one client, one business) to explainer issues. */
 function mapAuditDiscrepancies(discrepancies, scope, rows = {}) {
+   const newest = rows.newestStatementIds ? new Set(list(rows.newestStatementIds).map(Number)) : null;
    return list(discrepancies).map(d => {
       const meta = AUDIT_KINDS[d.kind];
       const refs = [...(d.parent_invoice_id ? [{ kind: 'invoice', id: d.parent_invoice_id }] : []),
@@ -549,7 +586,6 @@ function mapAuditDiscrepancies(discrepancies, scope, rows = {}) {
       let severity = !meta ? 'info' : meta.severity === 'money' && d.severity === 'info' ? 'info' : meta.severity;
       // Rolling-balance model: the client's debt is the NEWEST statement chain. A balance
       // mismatch on an older statement that a newer one carried forward is history, not money.
-      const newest = rows.newestStatementIds ? new Set(list(rows.newestStatementIds).map(Number)) : null;
       const olderStatement = newest && d.parent_invoice_id != null && !newest.has(Number(d.parent_invoice_id))
          && ROLLED_FORWARD_KINDS.has(d.kind);
       if (olderStatement && severity === 'money') severity = 'record';
@@ -584,11 +620,11 @@ function trackerSourceLost(lines) {
  * user at these current rows and keeps the stored detail as history. three_view_drift needs the engine and AR
  * views and is not recomputed here: its stored detail stands.
  */
-function currentFlagEvidence({ lines = [], statements = [], writeoffs = [] }) {
-   const wrong = detectWrongBusinessJob(list(lines).filter(l => !isBilled(l))).filter(i => i.stage === 'unbilled');
-   const wrongLines = wrong.flatMap(i => i.groupLines || []);
+function currentFlagEvidence({ lines = [], statements = [], writeoffs = [] }, gaps = statementGaps({ statements, lines, writeoffs })) {
+   const wrong = list(lines).filter(l => !isBilled(l) && wrongBusinessLine(l));
+   const wrongLines = [...groupBy(wrong, scopeOf).values()].flat();
    const lost = trackerSourceLost(lines);
-   const bad = statementGaps({ statements, lines, writeoffs }).filter(g => g.kind === 'mismatch');
+   const bad = gaps.filter(g => g.kind === 'mismatch');
    return {
       unbilled_wrong_business_job: { transactionIds: wrongLines.map(l => l.transaction_id), count: wrongLines.length, amount: sum(wrongLines, l => num(l.total_transaction)) },
       tracker_source_lost: { transactionIds: lost.map(l => l.transaction_id), count: lost.length },
@@ -682,7 +718,7 @@ function mapOpenFlags(openFlags, scope, current = null, requester = null) {
  *   corrections   every correction posting carried by the statement, both signs (a credit-memo
  *                 reversal adds back what the memo took off).
  */
-function buildTimeline({ audit, invoices, payments, writeoffs, lines, corrections = [], entity = null, statements = [], creditApplications = [] }) {
+function* timelineSteps({ audit, invoices, payments, writeoffs, lines, corrections = [], entity = null, statements = [], creditApplications = [] }) {
    const parents = invoices.filter(isStatement).slice().sort((a, b) => (day(a.invoice_date) || '').localeCompare(day(b.invoice_date) || '') ||
       a.customer_invoice_id - b.customer_invoice_id);
    const breakdown = new Map(audit.invoice_breakdown.map(r => [Number(r.root_id), r]));
@@ -690,13 +726,15 @@ function buildTimeline({ audit, invoices, payments, writeoffs, lines, correction
    // current code issued: its priced lines, the job write-offs folded into its charges, the held credit
    // applied. A statement without a frozen issue (historical) falls back to its stamped lines.
    const frozenBy = new Map(statements.filter(s => s.has_issue).map(s => [Number(s.customer_invoice_id), s]));
-   const chainIds = new Map(parents.map(p => [Number(p.customer_invoice_id), new Set([Number(p.customer_invoice_id),
-      ...invoices.filter(i => Number(i.parent_invoice_id) === Number(p.customer_invoice_id) && Number(i.customer_invoice_id) !== Number(p.customer_invoice_id)).map(i => Number(i.customer_invoice_id))])]));
+   const rootByInvoice = new Map(invoices.map(i => [Number(i.customer_invoice_id), Number(i.parent_invoice_id || i.customer_invoice_id)]));
+   const chainOf = x => rootByInvoice.get(Number(x.customer_invoice_id));
+   const paymentsBy = groupBy(payments, chainOf), writeoffsBy = groupBy(writeoffs, chainOf);
+   const correctionsBy = groupBy(corrections.filter(c => num(c.amount) !== 0), c => Number(c.invoice_id));
    const linesBy = groupBy(lines.filter(l => isBilled(l)), l => Number(l.customer_invoice_id));
    const creditPayments = new Map(list(creditApplications).filter(a => a.credit_id != null && a.compatibility_payment_id != null)
       .map(a => [Number(a.compatibility_payment_id), a]));
-   const entries = parents.map((p, i) => {
-      const ids = chainIds.get(Number(p.customer_invoice_id));
+   const entries = yield* mapRows(parents, (p, i) => {
+      const root = Number(p.customer_invoice_id);
       const own = (linesBy.get(Number(p.customer_invoice_id)) || []).filter(isBillable);
       const prevEnd = i > 0 ? day(parents[i - 1].end_date) : null;
       const frozen = frozenBy.get(Number(p.customer_invoice_id)) || null;
@@ -710,7 +748,7 @@ function buildTimeline({ audit, invoices, payments, writeoffs, lines, correction
             amount: round2(num(frozen.frozen_lines_total) + Math.max(0, folded)), late: { lines: late.length, amount: sum(late, l => num(l.total_transaction)) } }
          : { lines: own.length, hours: sum(own.filter(l => String(l.transaction_type || '').toLowerCase() === 'time'), l => num(l.quantity)),
             amount: sum(own, l => num(l.total_transaction)), late: { lines: late.length, amount: sum(late, l => num(l.total_transaction)) } };
-      const shownWriteOffs = writeoffs.filter(x => ids.has(Number(x.customer_invoice_id))).map(x => ({ id: x.writeoff_id, date: day(x.writeoff_date), amount: round2(abs(x.writeoff_amount)) }));
+      const shownWriteOffs = (writeoffsBy.get(root) || []).map(x => ({ id: x.writeoff_id, date: day(x.writeoff_date), amount: round2(abs(x.writeoff_amount)) }));
       // What the frozen issue counted in total_write_offs: job write-offs shown separately carry no
       // customer_invoice_id, so no chain names them; the remainder (credits from absorbed chains) is one line.
       const issuedWriteOffs = [];
@@ -726,12 +764,12 @@ function buildTimeline({ audit, invoices, payments, writeoffs, lines, correction
       // A job write-off folded into the charges is a credit of that statement even though no write-off row names it.
       const writeOffs = [...shownWriteOffs, ...issuedWriteOffs,
          ...(folded < 0 ? [{ id: null, kind: 'folded_into_charges', date: day(p.invoice_date), amount: round2(-folded) }] : [])];
-      const chainPayments = payments.filter(x => ids.has(Number(x.customer_invoice_id)));
+      const chainPayments = paymentsBy.get(root) || [];
       const linkedCredit = chainPayments.filter(x => creditPayments.has(Number(x.payment_id)));
       // The part of the frozen held credit that finalize posted as linked payments on the statement row itself.
       const postedAtIssue = sum(linkedCredit.filter(x => Number(x.customer_invoice_id) === Number(p.customer_invoice_id) && num(x.payment_amount) < 0), x => -num(x.payment_amount));
       const unposted = round2(issuedCredit - postedAtIssue);
-      const credits = [...corrections.filter(c => Number(c.invoice_id) === Number(p.customer_invoice_id) && num(c.amount) !== 0)
+      const credits = [...(correctionsBy.get(root) || [])
          .map(c => ({ id: c.posting_id ?? c.link_id ?? c.refund_id, ...(c.kind ? { kind: c.kind } : {}), amount: round2(-num(c.amount)) })),
          ...linkedCredit.map(x => ({ id: creditPayments.get(Number(x.payment_id)).application_id ?? null, kind: 'held_credit_applied', paymentId: x.payment_id,
             amount: round2(-num(x.payment_amount)) })),
@@ -785,7 +823,7 @@ const LINE_CODES = 4; // unbilled_not_billable_type, wrong_business_job, wrong_y
  * `rows` are the AccountsWithBalance rows; `lines`/`statements`/`writeoffs` are the two
  * set-based loads for all listed clients (explain-queries.loadPreBillRows).
  */
-function preBillChecks({ rows, lines, statements = [], writeoffs = [], legacyGate = false }) {
+function* preBillSteps({ rows, lines, statements = [], writeoffs = [], legacyGate = false }) {
    const throughByScope = new Map(rows.map(r => [`${r.customer_id}:${r.billing_entity_id ?? ''}`, r.lastWorkThrough]));
    const drafts = rows.filter(r => r.openDraftId != null).map(r => ({ draft_id: r.openDraftId, customer_id: r.customer_id, billing_entity_id: r.billing_entity_id }));
    // Codes found per scope, keyed like an issue (`${customerId}:${entityId}`, customerId a number: scopeParts).
@@ -797,7 +835,9 @@ function preBillChecks({ rows, lines, statements = [], writeoffs = [], legacyGat
    // passes the detector's own test (and is unbilled); the issues' wording and refs are not needed for the chip.
    // detectUnbilledNotBillableType, detectWrongBusinessJob (unbilled stage), detectWrongYearJob (unbilled stage),
    // detectLateWork (with the grid row's work-through date). A scope stops testing a code once it has it.
-   for (const l of lines) {
+   for (let i = 0; i < lines.length; i++) {
+      if (i % 128 === 127) yield;
+      const l = lines[i];
       const key = `${Number(l.customer_id)}:${l.entity_id ?? l.billing_entity_id ?? ''}`;
       // Only these four codes are marked inside this loop, so a scope holding four has every one: no test below could
       // mark anything more for it (each is guarded by !has), and the line is skipped without running any of them.
@@ -818,10 +858,18 @@ function preBillChecks({ rows, lines, statements = [], writeoffs = [], legacyGat
    }));
 }
 
+const lineDetectors = [billedNotBillableTypeSteps, unbilledNotBillableTypeSteps, wrongBusinessJobSteps, wrongYearJobSteps, lateWorkSteps];
+
 module.exports = {
    PRE_BILL_CODES, FIX, round2, scopeOf, day, createdKey, nextStatementOf, newestStatementIds,
-   detectBilledNotBillableType, detectUnbilledNotBillableType, detectWrongBusinessJob, detectWrongYearJob, detectLateWork,
+   lineDetectors,
+   detectBilledNotBillableType: lines => finish(billedNotBillableTypeSteps(lines)),
+   detectUnbilledNotBillableType: lines => finish(unbilledNotBillableTypeSteps(lines)),
+   detectWrongBusinessJob: lines => finish(wrongBusinessJobSteps(lines)),
+   detectWrongYearJob: lines => finish(wrongYearJobSteps(lines)),
+   detectLateWork: lines => finish(lateWorkSteps(lines)),
    detectOpenDrafts, detectBilldayWriteoffDoubleCredit, detectMistaggedPayments, detectTruncatedLegacyLines,
    detectStatementLinesMismatch, detectUnexplainedStatementGaps, statementGaps, mapAuditDiscrepancies, trackerSourceLost, currentFlagEvidence, mapOpenFlags,
-   buildTimeline, buildNowEntry, preBillChecks
+   timelineSteps, buildTimeline: input => finish(timelineSteps(input)), buildNowEntry,
+   preBillSteps, preBillChecks: input => finish(preBillSteps(input))
 };
