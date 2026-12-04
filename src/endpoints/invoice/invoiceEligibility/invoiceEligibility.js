@@ -31,12 +31,12 @@ const findCustomersNeedingInvoices = async (db, accountID, today = billingDateTo
    }
    // The business name lookup is independent of the ledger reads, so it shares their round trip.
    const eid=scope.current();
-   const [[customers, invoices, transactions, retainers, writeOffs, payments, events], entity] = await Promise.all([
+   const [[customers, invoices, transactions, retainers, writeOffs, payments], entity] = await Promise.all([
       fetchData(db, accountID, period),
       eid ? scope.requireEntity(db,accountID,eid,{active:false}) : null
    ]);
-   const [invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer, eventsByCustomer] = groupDataByCustomerId([invoices, transactions, retainers, writeOffs, payments, events]);
-   const rows=invoiceEligibilityPerCustomer(customers, invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer, today, eventsByCustomer);
+   const [invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer] = groupDataByCustomerId([invoices, transactions, retainers, writeOffs, payments]);
+   const rows=invoiceEligibilityPerCustomer(customers, invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer, today);
    if(!eid)return rows;
    return rows.map(r=>({...r,billing_entity_id:eid,billing_entity_name:entity.name,entity_key:`${r.customer_id}:${eid}`}));
 };
@@ -48,28 +48,48 @@ const fetchData = async (db, accountID, period) => {
    const { linkedCharges, inPeriodPayments, deferredCharges } = invoiceService.paymentWorkPeriod(db, accountID, [], period);
    // created_at_exact: the timestamp as text, with Postgres' microseconds (compareCreatedAt).
    const exact = table => db.raw('??::text AS created_at_exact', [`${table}.created_at`]);
+   const activeRetainers = retainerService.getActiveRetainers(db, accountID).clearSelect().clearOrder()
+      .select('customer_retainers_and_prepayments.customer_id').count('* as retainer_count')
+      .where('customer_retainers_and_prepayments.current_amount', '<', 0)
+      .whereRaw('customer_retainers_and_prepayments.is_retainer_active IS NOT FALSE')
+      .groupBy('customer_retainers_and_prepayments.customer_id');
+   const pendingEvents = db('retainer_events as e').select('e.customer_id').count('* as event_count')
+      .where('e.account_id', accountID).whereNotExists(db('customer_invoices as p').select(db.raw('1'))
+         .whereRaw('p.account_id=e.account_id AND p.customer_id=e.customer_id AND (p.parent_invoice_id IS NULL OR p.parent_invoice_id=p.customer_invoice_id) AND p.created_at >= e.created_at'))
+      .groupBy('e.customer_id');
    return Promise.all([
       // Inactive and address-less clients too: they are listed (flagged) while they carry a balance.
       customerService.getBillingCandidates(db, accountID),
-      invoiceService.getInvoices(db, accountID).select(exact('customer_invoices')),
+      // notes: the absorbed-chain markers (carriedByAbsorber).
+      invoiceService.getInvoices(db, accountID).clearSelect().clearOrder().select(
+         'customer_invoices.customer_id', 'customer_invoices.customer_invoice_id', 'customer_invoices.parent_invoice_id',
+         'customer_invoices.invoice_number', 'customer_invoices.invoice_date', 'customer_invoices.created_at',
+         'customer_invoices.remaining_balance_on_invoice', 'customer_invoices.notes', exact('customer_invoices')),
       // Eligibility only counts unbilled work and its stored amounts. Retain
       // the existing owned-label joins, but avoid serializing the entire work
       // history and resolving unused business/lock/catalog display columns.
       transactionsService.getActiveTransactions(db, accountID)
-         .clearSelect().select('customer_transactions.customer_id','customer_transactions.customer_invoice_id','customer_transactions.transaction_date','customer_transactions.is_transaction_billable','customer_transactions.total_transaction')
+         .clearSelect().clearOrder().select('customer_transactions.customer_id')
+         .count('* as transaction_count')
+         // Match the old ordered JS Number reduction, including its rounding before round2.
+         .select(db.raw(`COALESCE(SUM(customer_transactions.total_transaction::double precision
+            ORDER BY customer_transactions.created_at DESC) FILTER (WHERE customer_transactions.is_transaction_billable), 0) AS billable_total`))
+         .groupBy('customer_transactions.customer_id')
          .whereNull('customer_transactions.customer_invoice_id')
          // A skipped recurring period is never stamped, so it must not keep a client listed.
          .modify(transactionsService.excludeSkippedRecurring, db)
          .modify(require('../workPeriod').restrictWork, db, 'customer_transactions', period),
-      retainerService.getActiveRetainers(db, accountID),
-      writeOffsService.getActiveWriteOffs(db, accountID).select(exact('customer_writeoffs')),
-      paymentsService.getActivePayments(db, accountID)
-         .select(exact('customer_payments'))
+      db.from(activeRetainers.as('r')).fullOuterJoin(pendingEvents.as('e'), 'r.customer_id', 'e.customer_id')
+         .select(db.raw('COALESCE(r.customer_id, e.customer_id) AS customer_id'), 'retainer_count', 'event_count'),
+      writeOffsService.getActiveWriteOffs(db, accountID).clearSelect()
+         .select('customer_writeoffs.customer_id', 'customer_writeoffs.created_at', 'customer_writeoffs.writeoff_amount', exact('customer_writeoffs'))
+         .where('customer_writeoffs.writeoff_amount', '<', 0),
+      paymentsService.getActivePayments(db, accountID).clearSelect().clearOrder()
+         .select('customer_payments.customer_id', 'customer_payments.customer_invoice_id', 'customer_payments.created_at', exact('customer_payments'))
          .with('linked_charges', linkedCharges)
          .leftJoin(inPeriodPayments.distinct().as('funded'), 'funded.payment_id', 'customer_payments.payment_id')
          .select(db.raw('funded.payment_id IS NOT NULL AS funded_work_in_period'))
-         .whereNotExists(deferredCharges),
-      db('retainer_events as e').where('e.account_id',accountID).whereNotExists(db('customer_invoices as p').select(db.raw('1')).whereRaw('p.account_id=e.account_id AND p.customer_id=e.customer_id AND (p.parent_invoice_id IS NULL OR p.parent_invoice_id=p.customer_invoice_id) AND p.created_at >= e.created_at'))
+         .whereNotExists(deferredCharges)
    ]);
 };
 
@@ -122,11 +142,19 @@ const currentChainsSummary = customerInvoices => {
    // stale balance. A marked chain whose absorber is missing keeps its balance.
    const statementNumbers = new Set(parents.map(parent => parent.invoice_number).filter(Boolean));
 
+   // Latest snapshot per chain, to the microsecond; it carries the authoritative remaining.
+   const latestByParent = new Map();
+   for (const row of customerInvoices) {
+      if (isParent(row)) continue;
+      const id = Number(row.parent_invoice_id);
+      const latest = latestByParent.get(id);
+      if (!latest || (compareCreatedAt(row, latest) ||
+         Number(row.customer_invoice_id) - Number(latest.customer_invoice_id)) > 0) latestByParent.set(id, row);
+   }
    const outstandingRecords = currentParents
       .map(parent => {
-         const chainRows = customerInvoices.filter(row => !isParent(row) && Number(row.parent_invoice_id) === Number(parent.customer_invoice_id));
-         // Latest snapshot carries the authoritative remaining (falls back to the parent row).
-         const latest = chainRows.sort((a, b) => compareCreatedAt(b, a) || Number(b.customer_invoice_id) - Number(a.customer_invoice_id))[0] || parent;
+         // Falls back to the parent row when the chain has no snapshot.
+         const latest = latestByParent.get(Number(parent.customer_invoice_id)) || parent;
          return carriedByAbsorber([parent, latest], statementNumbers) ? null : latest;
       })
       .filter(record => record && Number(record.remaining_balance_on_invoice) !== 0);
@@ -135,7 +163,7 @@ const currentChainsSummary = customerInvoices => {
    return { newestParent, currentParents, outstandingTotal, outstandingRecords };
 };
 
-const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer, today = billingDateToday(), eventsByCustomer = {}) => {
+const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer, today = billingDateToday()) => {
    return customers
       .map(customer => {
          const { customer_id } = customer;
@@ -145,10 +173,10 @@ const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactio
          const createdSinceStatement = row => !newestParent || compareCreatedAt(row, newestParent) === 1;
 
          // fetchData applies restrictWork, including the billing-day exception for recurring fees.
-         const unbilledTransactions = transactionsByCustomer[customer_id] || [];
+         const [work] = transactionsByCustomer[customer_id] || [];
 
-         const customerRetainers = retainersByCustomer[customer_id] || [];
-         const customerActiveRetainers = customerRetainers.filter(retainer => Number(retainer.current_amount) < 0 && retainer.is_retainer_active !== false);
+         const [retainer] = retainersByCustomer[customer_id] || [];
+         const eventCount = Number(retainer?.event_count || 0);
 
          // Write-offs entered since the newest statement act as credits on the next
          // one; older write-offs are already reflected in a prior statement.
@@ -156,19 +184,13 @@ const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactio
          const pendingWriteOffs = customerWriteOffs.filter(writeOff => Number(writeOff.writeoff_amount) < 0 && createdSinceStatement(writeOff));
 
          const customerPayments = paymentsByCustomer[customer_id] || [];
-         const pendingPayments = customerPayments.filter(payment => (!payment.customer_invoice_id && payment.funded_work_in_period) ||
+         const hasPendingPayment = customerPayments.some(payment => (!payment.customer_invoice_id && payment.funded_work_in_period) ||
             createdSinceStatement(payment));
 
          const hasOpenBalance = Math.abs(outstandingTotal) >= 0.005;
-         if (!hasOpenBalance && !unbilledTransactions.length && !pendingWriteOffs.length && !pendingPayments.length && !(eventsByCustomer[customer_id] || []).length) {
+         if (!hasOpenBalance && !work && !pendingWriteOffs.length && !hasPendingPayment && !eventCount) {
             return null;
          }
-
-         // Dollar totals — used by the frontend filter to hide zero-balance rows without
-         // running the full invoice calculation for every customer.
-         const billableTransactionsTotal = unbilledTransactions
-            .filter(t => t.is_transaction_billable)
-            .reduce((acc, t) => acc + Number(t.total_transaction || 0), 0);
 
          const billedToday = Boolean(newestParent) && toISODateString(newestParent.invoice_date) === today;
 
@@ -179,13 +201,13 @@ const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactio
 
          return {
             ...customer,
-            retainer_count: customerActiveRetainers.length,
-            retainer_event_count: (eventsByCustomer[customer_id] || []).length,
-            transaction_count: unbilledTransactions.length,
+            retainer_count: Number(retainer?.retainer_count || 0),
+            retainer_event_count: eventCount,
+            transaction_count: Number(work?.transaction_count || 0),
             invoice_count: outstandingRecords.length,
             write_off_count: pendingWriteOffs.length,
             outstanding_invoice_total: round2(outstandingTotal),
-            billable_transactions_total: round2(billableTransactionsTotal),
+            billable_transactions_total: round2(Number(work?.billable_total || 0)),
             last_invoice_number: newestParent ? newestParent.invoice_number : null,
             last_invoice_date: newestParent ? toISODateString(newestParent.invoice_date) : null,
             // A statement was already finalized for this customer today. The Create

@@ -223,11 +223,25 @@ describe('Billing period / approval', () => {
       await require(root + 'invoice-service').getLedgerFingerprint(db, 1, [7], {
          ...workPeriod(june.transaction_date, today), allowList: { transactionIds: [1], occurrenceIds: [12] }
       });
-      const work = queries.find(q => q.sql.includes('from "customer_transactions" as "ledger"'));
-      expect(work.sql).to.include('"ledger"."customer_invoice_id" is null').and.include('to_jsonb(o)')
+      expect(queries).to.have.length(1);
+      const [query] = queries;
+      const parts = query.sql.split(/ union all /i);
+      expect(parts).to.have.length(12);
+      for (const part of parts) expect(part).to.include('md5(string_agg(to_jsonb(ledger)::text').and.include('ORDER BY "ledger"');
+      const work = parts.find(part => part.includes('from "customer_transactions" as "ledger"'));
+      expect(work).to.include('"ledger"."customer_invoice_id" is null').and.include('to_jsonb(o)')
          .and.include('"ledger"."transaction_id" in (?)').and.include('"o"."occurrence_id" not in (?)');
-      expect(work.bindings).to.deep.equal([1, 7, today, june.transaction_date, 1, 12]);
-      expect(queries.filter(q => q !== work).every(q => !q.sql.includes('transaction_date'))).to.equal(true);
+      expect(query.bindings).to.deep.equal([1, 7, today, june.transaction_date, 1, 12]);
+      expect(parts.filter(part => part !== work).every(part => !part.includes('transaction_date'))).to.equal(true);
+   });
+   it('keeps the persisted fingerprint positions for unordered and missing customer/table pairs', async () => {
+      const db = require('knex')({ client: 'pg' });
+      db.client.runner = () => ({ run: async () => [
+         { customer_id: 7, position: 11, fp: '1:last' }, { customer_id: 7, position: 0, fp: '2:first' }
+      ] });
+      const result = await require(root + 'invoice-service').getLedgerFingerprint(db, 1, [7, 8, '7']);
+      expect(result[7].split('/')).to.deep.equal(['2:first', ...Array(10).fill('0'), '1:last']);
+      expect(result[8].split('/')).to.deep.equal(Array(12).fill('0'));
    });
    it('preserves the frozen H10 pricing keys and parent marker projection by default', async () => {
       const db = require('knex')({ client: 'pg' });

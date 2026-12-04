@@ -109,7 +109,7 @@ describe('scripts/migrate.js — pure logic (no DB)', () => {
       it('accepts every shipped numbered migration file (002 onward; 54 files through 056, no 050)', () => {
          const dir = path.join(__dirname, '..', '..', 'migrations');
          const migrations = listMigrations(dir);
-         const numbered = fs.readdirSync(dir).filter(f => /^\d{3}\..+\.sql$/.test(f));
+         const numbered = fs.readdirSync(dir).filter(f => /^\d{3}[._].+\.sql$/.test(f));
          expect(migrations.length).to.be.at.least(54);
          expect(migrations.map(m => m.version)).to.include(56);
          expect(migrations.length).to.equal(numbered.length);

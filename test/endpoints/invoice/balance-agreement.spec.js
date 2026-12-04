@@ -161,22 +161,22 @@ describe('getOutstandingInvoices child snapshots', () => {
 describe('getLedgerFingerprint', () => {
    const subledger = ['payment_receipts', 'ar_obligations', 'ar_applications', 'client_credit_lots', 'client_credit_events', 'receipt_events'];
    const scoped = ['customer_payments', 'customer_writeoffs', 'customer_invoices', 'customer_transactions', 'customer_retainers_and_prepayments', 'retainer_events'];
-   const read = (queries, table) => queries.find(q => q.sql.includes(`from "${table}" as "ledger"`));
+   // One statement: each table is a UNION ALL branch of it.
+   const read = (queries, table) => ({ sql: queries[0].sql.split(/ union all /i).find(part => part.includes(`from "${table}" as "ledger"`)) });
    const fingerprint = async entityId => {
-      const run = compiled(() => [{ customer_id: 7, fp: '1:x' }]);
+      const run = compiled(() => [{ customer_id: 7, position: 0, fp: '1:x' }]);
       const result = entityId === undefined
          ? await invoiceService.getLedgerFingerprint(run.db, 1, [7])
          : await scope.run(entityId, () => invoiceService.getLedgerFingerprint(run.db, 1, [7]));
+      expect(run.queries).to.have.lengthOf(1);
       return { ...run, result };
    };
 
    it('filters the receipt and credit subledger to the selected business', async () => {
       const { queries, result } = await fingerprint(3);
-      for (const table of subledger) {
-         const q = read(queries, table);
-         expect(q.sql, table).to.include('"ledger"."billing_entity_id" = ?');
-         expect(q.bindings, table).to.deep.equal([1, 7, 3]);
-      }
+      for (const table of subledger) expect(read(queries, table).sql, table).to.include('"ledger"."billing_entity_id" = ?');
+      // The scope is bound once, then one business id per subledger branch.
+      expect(queries[0].bindings).to.deep.equal([1, 7, ...subledger.map(() => 3)]);
       // The entity views already scope these; no extra filter.
       for (const table of scoped) expect(read(queries, table).sql, table).to.not.include('"ledger"."billing_entity_id" = ?');
       expect(result[7].split('/')).to.have.lengthOf(12);

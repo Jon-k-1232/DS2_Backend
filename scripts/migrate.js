@@ -26,7 +26,7 @@
    instead) — the postgres server itself refuses any write attempted under it, this isn't just a
    local skip flag. A fresh database dry-run leaves no schemaversion table at all.
 
-   FILE CONTRACT: numbered migrations/NNN.*.sql files are plain SQL. No BEGIN;/COMMIT;/
+   FILE CONTRACT: numbered migrations/NNN.name.sql or NNN_name.sql files are plain SQL. No BEGIN;/COMMIT;/
    START TRANSACTION;/END; line and no psql meta-command (a line starting with \) OUTSIDE a
    dollar-quoted block — see assertPlainSql. Files are sent to Postgres byte-for-byte: this
    runner used to strip lines matching those keywords from the whole file, which corrupted any
@@ -43,7 +43,7 @@ const path = require('path');
 const { makeDb } = require('./_db');
 
 const MIGRATIONS_DIR = path.join(__dirname, '..', 'migrations');
-const FILE_RE = /^(\d{3})\.(?!do\.|undo\.)(.+)\.sql$/;
+const FILE_RE = /^(\d{3})[._](?!do\.|undo\.)(.+)\.sql$/;
 // Arbitrary constant shared by every runner of this repo. Guards schemaversion
 // bootstrap/baseline AND every per-file apply — see header comment.
 const MIGRATE_LOCK_KEY = 20260922;

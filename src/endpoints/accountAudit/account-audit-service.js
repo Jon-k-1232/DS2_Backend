@@ -10,6 +10,9 @@ const entityContext=require('../billingEntities/entity-context');
 // does not depend on the session time zone.
 const withExactCreatedAt = db => ['*', db.raw('created_at::text AS created_at_exact')];
 
+// The audit uses !customer_invoice_id for unlinked work/payments, including legacy zero IDs.
+const unlinkedRows = query => query.where(q => q.whereNull('customer_invoice_id').orWhere('customer_invoice_id', 0));
+
 const accountAuditService = {
    async getCorrections(db,accountId,customerId){
       const scope={account_id:accountId,customer_id:customerId};
@@ -25,19 +28,24 @@ const accountAuditService = {
          .first();
    },
 
-   getInvoices(db, accountId, customerId) {
-      return db('customer_invoices')
-         .select(withExactCreatedAt(db))
-         .select(db.raw("ds2_locked_invoice('customer_invoices', customer_invoice_id, account_id) IS NOT NULL AS sent_locked"))
+   getInvoices(db, accountId, customerId, { balanceCards = false } = {}) {
+      const rows = db('customer_invoices')
          .where({ account_id: accountId, customer_id: customerId })
          .orderBy([{ column: 'invoice_date', order: 'asc' }, { column: 'customer_invoice_id', order: 'asc' }]);
+      if (balanceCards) return rows.select('customer_invoice_id', 'parent_invoice_id', 'invoice_number',
+         'billing_entity_id', 'invoice_date', 'created_at', 'notes', 'remaining_balance_on_invoice',
+         db.raw('created_at::text AS created_at_exact'));
+      return rows.select(withExactCreatedAt(db))
+         .select(db.raw("ds2_locked_invoice('customer_invoices', customer_invoice_id, account_id) IS NOT NULL AS sent_locked"));
    },
 
-   getPayments(db, accountId, customerId) {
-      return db('customer_payments')
-         .select(withExactCreatedAt(db))
+   getPayments(db, accountId, customerId, { balanceCards = false } = {}) {
+      const rows = db('customer_payments')
          .where({ account_id: accountId, customer_id: customerId })
          .orderBy([{ column: 'payment_date', order: 'asc' }, { column: 'payment_id', order: 'asc' }]);
+      if (balanceCards) return unlinkedRows(rows).select('billing_entity_id', 'customer_invoice_id',
+         'payment_amount', 'note', 'created_at', db.raw('created_at::text AS created_at_exact'));
+      return rows.select(withExactCreatedAt(db));
    },
 
    getWriteoffs(db, accountId, customerId) {
@@ -47,9 +55,11 @@ const accountAuditService = {
          .orderBy([{ column: 'writeoff_date', order: 'asc' }, { column: 'writeoff_id', order: 'asc' }]);
    },
 
-   getTransactions(db, accountId, customerId) {
-      return db('customer_transactions')
-         .select('customer_transactions.*', db.raw('(SELECT occurrence_id FROM public.recurring_charge_occurrences o WHERE o.transaction_id=customer_transactions.transaction_id) AS recurring_occurrence_id'))
+   getTransactions(db, accountId, customerId, { balanceCards = false } = {}) {
+      const rows = db('customer_transactions')
+         .select(balanceCards ? ['transaction_id','customer_job_id','customer_invoice_id','billing_entity_id','retainer_id',
+            'transaction_date','is_transaction_billable','total_transaction'] : ['customer_transactions.*'])
+         .select(db.raw('(SELECT occurrence_id FROM public.recurring_charge_occurrences o WHERE o.transaction_id=customer_transactions.transaction_id) AS recurring_occurrence_id'))
          // Keep the full ledger history; only next-statement pricing needs job visibility.
          // Jobs with no assigned business are shared, including legacy attributed jobs.
          .select(db.raw(`COALESCE(
@@ -66,6 +76,7 @@ const accountAuditService = {
          .select(db.raw('customer_transactions.transaction_date::text AS transaction_day'))
          .where({ account_id: accountId, customer_id: customerId })
          .orderBy([{ column: 'transaction_date', order: 'asc' }, { column: 'transaction_id', order: 'asc' }]);
+      return balanceCards ? unlinkedRows(rows) : rows;
    },
 
    getRetainerEvents(db, accountId, customerId) { return db('retainer_events').where({account_id:accountId,customer_id:customerId}).orderBy('event_id'); },

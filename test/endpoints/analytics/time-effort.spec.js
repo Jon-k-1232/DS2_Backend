@@ -143,6 +143,7 @@ const runLoaded = async (data, entityId, rules = []) => {
       if (!sql.startsWith('SELECT row_to_json')) return { rows: [] };
       const rows = tables[bindings[0].replace('public.', '')] || [];
       // Return only the projected columns, as PostgreSQL would.
+      if (bindings[0] === 'public.invoice_issues') return { rows: rows.map(row => ({ row })) };
       const columns = /FROM \(SELECT (.+?) FROM/.exec(sql)[1];
       const project = row => (columns === '*' ? row : Object.fromEntries(columns.split(',').map(c => [c, row[c]])));
       return { rows: rows.map(row => ({ row: project(row) })) };

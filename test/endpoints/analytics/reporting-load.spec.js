@@ -7,7 +7,7 @@ const {performanceCsv} = require('../../../src/endpoints/analytics/reporting-exp
 
 const cutoff = {year:2025, asOf:'2025-12-31', recordedThrough:'2025-12-31T23:59:59Z'};
 const beginSql = 'BEGIN TRANSACTION ISOLATION LEVEL repeatable read READ ONLY;';
-const tableRead = /FROM \(SELECT (.+) FROM "public"\."(\w+)" WHERE account_id=\$1(?: AND .+)?\) r$/;
+const tableRead = /FROM \(SELECT (.+) FROM "public"\."(\w+)" WHERE account_id=\$1(?: AND .+)?\) r$/s;
 
 // Exercise Knex's actual transaction callbacks, pool and audit-context query
 // hooks. Only the PG connections are fakes. No server or sockets are involved.
@@ -25,7 +25,8 @@ function mockDatabase(respond, max = 6) {
     setImmediate(() => {
      try {
       const rows = respond?.(sql, values, connection) || [];
-      done(null, {command: 'SELECT', rows});
+      // PostgreSQL reports SELECT for reads beginning with WITH as well.
+      done(null, {command:'SELECT', rows});
      } catch (error) { done(error); }
     });
    }
@@ -58,6 +59,12 @@ describe('analytics snapshot loader', () => {
   const input={...cutoff,start:'2025-05-01',end:'2026-01-01',recordedThrough:'2025-12-31T23:59:59.123456Z'};
   const read=table=>calls.find(c=>c.sql.match(tableRead)?.[2]===table);
   await service.getWipAging(db,1,input);
+  expect(read('client_refunds')).to.be.undefined;
+  expect(read('ar_applications')).to.be.undefined;
+  expect(read('timesheet_entries').sql).to.include('date <= $3');
+  calls.length=0;
+  await service.getBillingPerformance(db,1,input);
+  expect(read('customer_job_types')).to.be.undefined;
   expect(read('client_refunds').values).to.deep.equal([1,'2025-12-31T23:59:59.123999Z',input.start,input.asOf]);
   expect(read('client_refunds').sql).to.include('effective_date BETWEEN $3 AND $4');
   expect(read('timesheet_entries').sql).to.include('date <= $3');
@@ -231,5 +238,14 @@ describe('analytics snapshot loader', () => {
    return results;
   }
   expect(await outputs(narrow)).to.deep.equal(await outputs(full));
+  projected = false;
+  const reportReads = { getBillingPerformance:29, getClientRates:27, getTimeAllocation:15, getWipAging:11, getJobBudgets:10, getTaxSeasonCapacity:8 };
+  for (const [method, expectedReads] of Object.entries(reportReads)) {
+   calls.length = 0;
+   const expected = await service[method](() => agreements, 1, cutoff, full);
+   const actual = await service[method](db, 1, cutoff);
+   expect(calls.filter(c => tableRead.test(c.sql)), method).to.have.length(expectedReads);
+   expect(JSON.stringify(actual), method).to.equal(JSON.stringify(expected));
+  }
  });
 });

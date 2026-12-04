@@ -6,9 +6,9 @@ const {billingDateToday}=require('../invoice/billingDate');
 const {round,sum}=model;
 // A packet may pass its one prepared repeatable-read snapshot. This is an
 // explicit in-request value, never a cross-request cache or client parameter.
-function load(db,accountId,input,prepared,{heldTrackersOnly=true}={}) {
+function load(db,accountId,input,prepared,reportName) {
  if(prepared)return Promise.resolve({...prepared,options:model.options(input)});
- return model.load(db,accountId,input,{periodEvents:true,heldTrackersOnly});
+ return model.load(db,accountId,input,{periodEvents:true,heldTrackersOnly:reportName!=='timeAllocation',reportName});
 }
 const median=values=>{if(!values.length)return null;const s=[...values].sort((a,b)=>a-b),i=Math.floor(s.length/2);return s.length%2?s[i]:round((s[i-1]+s[i])/2);};
 const selected=(d,w)=>d.options.entityId==null || w.worked_for_entity_id===d.options.entityId;
@@ -16,13 +16,13 @@ const groups=(rows,key)=>{const m=new Map();for(const r of rows){const k=key(r);
 const indexBy=(rows,key)=>new Map(rows.map(row=>[row[key],row]));
 const DEFAULT_EXCLUDE_NAME_PATTERNS=['LTDFH%','James F%Kimmel%Associate%','Kimmel Financial Partner%','Jim Kimmel Insurance Agenc%'];
 const service={
- async getBillingPerformance(db,accountId,input={},prepared){return model.report(await load(db,accountId,input,prepared));},
+ async getBillingPerformance(db,accountId,input={},prepared){return model.report(await load(db,accountId,input,prepared,'billingPerformance'));},
  async getClientRates(db,accountId,input={},prepared) {
   const currentYear=Number(input.year || billingDateToday().slice(0,4));
   const yearsBack=Number(input.yearsBack ?? 6);
   if(!Number.isInteger(yearsBack) || yearsBack<1 || yearsBack>15)throw require('../payments/ledger-helpers').ruleError('Years back must be from 1 to 15.',400);
   const startYear=currentYear-yearsBack+1,years=Array.from({length:yearsBack},(_,i)=>startYear+i);
-  const d=await load(db,accountId,{...input,start:`${startYear}-01-01`,end:`${currentYear}-12-31`},prepared);
+  const d=await load(db,accountId,{...input,start:`${startYear}-01-01`,end:`${currentYear}-12-31`},prepared,'clientRates');
   const clients=[],firmYears={},ratesByYear=new Map();
   const docsByClientYear=new Map(groups(d.documents.filter(r=>d.options.entityId==null || r.billing_entity_id===d.options.entityId),r=>`${r.customer_id}/${r.date.slice(0,4)}`));
   for(const c of d.customers.filter(c=>!d.options.excludeIds.includes(c.customer_id))){
@@ -66,7 +66,7 @@ const service={
  },
  async getTimeAllocation(db,accountId,input={},prepared){
   const y=Number(input.year || billingDateToday().slice(0,4));
-  const d=await load(db,accountId,{...input,year:y,asOf:input.asOf || `${y}-12-31`},prepared,{heldTrackersOnly:false});
+  const d=await load(db,accountId,{...input,year:y,asOf:input.asOf || `${y}-12-31`},prepared,'timeAllocation');
   const inPeriod=w=>selected(d,w) && w.date>=d.options.start && w.date<=d.options.end && w.date<=d.options.asOf;
   const work=d.work.filter(inPeriod);
   const summaryRows=rows=>{const h=sum(rows,w=>w.hours),b=sum(rows.filter(w=>w.is_transaction_billable),w=>w.hours);return {hours:round(h),billable_hours:round(b),nonbillable_hours:round(h-b),work_entered_value:sum(rows,w=>w.standard)/100,entries:rows.length};};
@@ -94,7 +94,7 @@ const service={
  upsertRateAgreement(db,accountId,{customerId,year,agreedRate,notes,userId}){return db.transaction(async trx=>{await lockCustomerLedger(trx,accountId,customerId);return trx.raw(`INSERT INTO customer_rate_agreements(account_id,customer_id,agreement_year,agreed_rate,notes,created_by_user_id) VALUES(?,?,?,?,?,?) ON CONFLICT(account_id,customer_id,agreement_year) DO UPDATE SET agreed_rate=EXCLUDED.agreed_rate,notes=EXCLUDED.notes RETURNING *`,[accountId,customerId,year,agreedRate,notes||null,userId]).then(r=>r.rows[0]);});},
  async getWipAging(db,accountId,input={},prepared){
   const asOf=input.asOf || input.billingDate || billingDateToday();
-  const d=await load(db,accountId,{...input,asOf},prepared);
+  const d=await load(db,accountId,{...input,asOf},prepared,'wipAging');
   const wip=d.work.filter(w=>selected(d,w) && w.is_transaction_billable && !w.document);
   const customers=indexBy(d.customers,'customer_id');
   const result=groups(wip,w=>w.customer_id).map(([customerId,rows])=>{
@@ -112,7 +112,7 @@ const service={
   return result.sort((a,b)=>String(a.oldest_date||'9999').localeCompare(String(b.oldest_date||'9999')) || String(a.customer_id).localeCompare(String(b.customer_id))); 
  },
  async getJobBudgets(db,accountId,input={},prepared){
-  const d=await load(db,accountId,input,prepared),jobMap=indexBy(d.jobs,'customer_job_id');
+  const d=await load(db,accountId,input,prepared,'jobBudgets'),jobMap=indexBy(d.jobs,'customer_job_id');
   const customers=indexBy(d.customers,'customer_id'),jobTypes=indexBy(d.jobTypes,'job_type_id');
   const totals=new Map();
   for(const w of d.work){
@@ -129,7 +129,7 @@ const service={
   }).sort((a,b)=>String(a.customer_name).localeCompare(String(b.customer_name)));
  },
  async getTaxSeasonCapacity(db,accountId,input={},prepared){
-  const y=Number(input.year || billingDateToday().slice(0,4)),d=await load(db,accountId,{...input,year:y,asOf:input.asOf || `${y}-12-31`},prepared);
+  const y=Number(input.year || billingDateToday().slice(0,4)),d=await load(db,accountId,{...input,year:y,asOf:input.asOf || `${y}-12-31`},prepared,'taxSeasonCapacity');
   const week=date=>{const dt=new Date(date+'T00:00:00Z');dt.setUTCDate(dt.getUTCDate()+4-(dt.getUTCDay()||7));return Math.ceil(((dt-new Date(Date.UTC(dt.getUTCFullYear(),0,1)))/86400000+1)/7);};
   const season=year=>groups(d.work.filter(w=>selected(d,w) && w.isTime && w.date>=`${year}-01-01` && w.date<=`${year}-04-15` && w.date<=d.options.asOf),w=>`${w.logged_for_user_id}/${week(w.date)}`).map(([key,rows])=>({user_id:rows[0].logged_for_user_id,employee:rows[0].employee,is_active:rows[0].staff_active,week:Number(key.split('/')[1]),hours:round(sum(rows,w=>w.hours))})).sort((a,b)=>a.employee.localeCompare(b.employee)||a.user_id-b.user_id||a.week-b.week);
   return {version:2,year:y,current:season(y),prior:season(y-1),basis:'Actual service hours; inactive staff retained; quantity-only records estimated'};
