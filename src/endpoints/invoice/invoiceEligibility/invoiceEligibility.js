@@ -7,6 +7,7 @@ const { groupByFunction } = require('../sharedInvoiceFunctions');
 const { round2 } = require('../../payments/ledger-helpers');
 const { billingDateToday, toISODateString } = require('../billingDate');
 const paymentsService = require('../../payments/payments-service');
+const { carriedByAbsorber } = require('../absorptionMarkers');
 
 /**
  * Orchestrate the invoice eligibility page
@@ -41,9 +42,12 @@ module.exports = { findCustomersNeedingInvoices };
 // Fetch all data needed for the invoice eligibility page
 const fetchData = async (db, accountID, period) => {
    const { linkedCharges, inPeriodPayments, deferredCharges } = invoiceService.paymentWorkPeriod(db, accountID, [], period);
+   // created_at_exact: the timestamp as text, with Postgres' microseconds (compareCreatedAt).
+   const exact = table => db.raw('??::text AS created_at_exact', [`${table}.created_at`]);
    return Promise.all([
-      customerService.getActiveCustomers(db, accountID),
-      invoiceService.getInvoices(db, accountID),
+      // Inactive and address-less clients too: they are listed (flagged) while they carry a balance.
+      customerService.getBillingCandidates(db, accountID),
+      invoiceService.getInvoices(db, accountID).select(exact('customer_invoices')),
       // Eligibility only counts unbilled work and its stored amounts. Retain
       // the existing owned-label joins, but avoid serializing the entire work
       // history and resolving unused business/lock/catalog display columns.
@@ -54,8 +58,9 @@ const fetchData = async (db, accountID, period) => {
          .modify(transactionsService.excludeSkippedRecurring, db)
          .modify(require('../workPeriod').restrictWork, db, 'customer_transactions', period),
       retainerService.getActiveRetainers(db, accountID),
-      writeOffsService.getActiveWriteOffs(db, accountID),
+      writeOffsService.getActiveWriteOffs(db, accountID).select(exact('customer_writeoffs')),
       paymentsService.getActivePayments(db, accountID)
+         .select(exact('customer_payments'))
          .with('linked_charges', linkedCharges)
          .leftJoin(inPeriodPayments.distinct().as('funded'), 'funded.payment_id', 'customer_payments.payment_id')
          .select(db.raw('funded.payment_id IS NOT NULL AS funded_work_in_period'))
@@ -70,12 +75,28 @@ const groupDataByCustomerId = data => {
 };
 
 const isParent = invoice => invoice.parent_invoice_id === null || invoice.parent_invoice_id === undefined || Number(invoice.parent_invoice_id) === Number(invoice.customer_invoice_id);
+
+// Postgres keeps microseconds, a JS Date only milliseconds: two rows written in the
+// same millisecond as the statement must land on the same side of the gate as in the
+// engine (applyLastBillGate compares inside Postgres). fetchData selects
+// `created_at::text AS created_at_exact`; padded to six fractional digits that text
+// orders exactly like the timestamp. Rows without it (unit fixtures) compare as Dates.
+const EXACT_TIMESTAMP = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?$/;
+const exactCreatedAt = row => {
+   const m = typeof row?.created_at_exact === 'string' ? EXACT_TIMESTAMP.exec(row.created_at_exact.trim()) : null;
+   return m ? `${m[1]} ${m[2]}.${(m[3] || '').padEnd(6, '0')}` : null;
+};
+// Sign of (a.created_at − b.created_at), microsecond-exact when both rows carry created_at_exact.
+const compareCreatedAt = (a, b) => {
+   const ea = exactCreatedAt(a), eb = exactCreatedAt(b);
+   if (ea !== null && eb !== null) return ea === eb ? 0 : ea < eb ? -1 : 1;
+   return Math.sign(new Date(a.created_at) - new Date(b.created_at));
+};
+
 const byNewest = (a, b) => {
    const dateDiff = toISODateString(b.invoice_date).localeCompare(toISODateString(a.invoice_date));
    if (dateDiff !== 0) return dateDiff;
-   const createdDiff = new Date(b.created_at) - new Date(a.created_at);
-   if (createdDiff !== 0) return createdDiff;
-   return Number(b.customer_invoice_id) - Number(a.customer_invoice_id);
+   return compareCreatedAt(b, a) || Number(b.customer_invoice_id) - Number(a.customer_invoice_id);
 };
 
 /**
@@ -92,14 +113,19 @@ const currentChainsSummary = customerInvoices => {
    const newestParent = parents[0];
    const newestDate = toISODateString(newestParent.invoice_date);
    const currentParents = parents.filter(parent => toISODateString(parent.invoice_date) === newestDate);
+   // a2b-D2, as the engine (filterInvoices): a chain marked absorbed by a statement of
+   // this client in the business is carried there and never counted again, even with a
+   // stale balance. A marked chain whose absorber is missing keeps its balance.
+   const statementNumbers = new Set(parents.map(parent => parent.invoice_number).filter(Boolean));
 
    const outstandingRecords = currentParents
       .map(parent => {
          const chainRows = customerInvoices.filter(row => !isParent(row) && Number(row.parent_invoice_id) === Number(parent.customer_invoice_id));
          // Latest snapshot carries the authoritative remaining (falls back to the parent row).
-         return chainRows.sort((a, b) => new Date(b.created_at) - new Date(a.created_at) || Number(b.customer_invoice_id) - Number(a.customer_invoice_id))[0] || parent;
+         const latest = chainRows.sort((a, b) => compareCreatedAt(b, a) || Number(b.customer_invoice_id) - Number(a.customer_invoice_id))[0] || parent;
+         return carriedByAbsorber([parent, latest], statementNumbers) ? null : latest;
       })
-      .filter(record => Number(record.remaining_balance_on_invoice) !== 0);
+      .filter(record => record && Number(record.remaining_balance_on_invoice) !== 0);
 
    const outstandingTotal = outstandingRecords.reduce((acc, record) => acc + Number(record.remaining_balance_on_invoice), 0);
    return { newestParent, currentParents, outstandingTotal, outstandingRecords };
@@ -111,7 +137,8 @@ const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactio
          const { customer_id } = customer;
          const customerInvoices = invoicesByCustomer[customer_id] || [];
          const { newestParent, outstandingTotal, outstandingRecords } = currentChainsSummary(customerInvoices);
-         const newestParentCreatedAt = newestParent ? new Date(newestParent.created_at) : null;
+         // Pending = created strictly after the newest statement row, to the microsecond.
+         const createdSinceStatement = row => !newestParent || compareCreatedAt(row, newestParent) === 1;
 
          // fetchData applies restrictWork, including the billing-day exception for recurring fees.
          const unbilledTransactions = transactionsByCustomer[customer_id] || [];
@@ -122,11 +149,11 @@ const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactio
          // Write-offs entered since the newest statement act as credits on the next
          // one; older write-offs are already reflected in a prior statement.
          const customerWriteOffs = writeOffsByCustomer[customer_id] || [];
-         const pendingWriteOffs = customerWriteOffs.filter(writeOff => Number(writeOff.writeoff_amount) < 0 && (!newestParentCreatedAt || new Date(writeOff.created_at) > newestParentCreatedAt));
+         const pendingWriteOffs = customerWriteOffs.filter(writeOff => Number(writeOff.writeoff_amount) < 0 && createdSinceStatement(writeOff));
 
          const customerPayments = paymentsByCustomer[customer_id] || [];
          const pendingPayments = customerPayments.filter(payment => (!payment.customer_invoice_id && payment.funded_work_in_period) ||
-            !newestParentCreatedAt || new Date(payment.created_at) > newestParentCreatedAt);
+            createdSinceStatement(payment));
 
          const hasOpenBalance = Math.abs(outstandingTotal) >= 0.005;
          if (!hasOpenBalance && !unbilledTransactions.length && !pendingWriteOffs.length && !pendingPayments.length && !(eventsByCustomer[customer_id] || []).length) {
@@ -140,6 +167,11 @@ const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactio
             .reduce((acc, t) => acc + Number(t.total_transaction || 0), 0);
 
          const billedToday = Boolean(newestParent) && toISODateString(newestParent.invoice_date) === today;
+
+         // Listed so the balance stays visible, but never billed from the grid: an inactive
+         // client, or one without an active address (getBillingCandidates' LEFT JOIN found none).
+         const billingBlockedReason = customer.is_customer_active === false ? 'inactive'
+            : customer.customer_info_id === null ? 'no billing address' : null;
 
          return {
             ...customer,
@@ -155,7 +187,9 @@ const invoiceEligibilityPerCustomer = (customers, invoicesByCustomer, transactio
             // A statement was already finalized for this customer today. The Create
             // Invoice route skips these unless allowSameDayRebill is set; the grid
             // warns and excludes them from select-all.
-            billed_today: billedToday
+            billed_today: billedToday,
+            billing_blocked_reason: billingBlockedReason,
+            selectable_for_billing: billingBlockedReason === null
          };
       })
       .filter(Boolean); // Removes null entries

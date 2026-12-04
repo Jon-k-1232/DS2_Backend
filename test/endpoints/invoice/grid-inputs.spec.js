@@ -56,7 +56,7 @@ function database() {
       if (sql.includes('max("invoice_date")')) return [{ customer_id: 7, last_invoice_date: lastDate }];
       if (sql.startsWith('select DISTINCT ON (customer_id)')) return [parents[0]];
       if (sql.startsWith('select "invoice_number"')) return { invoice_number: 'ABC-2025-00005' };
-      if (sql.startsWith('select * from "customer_invoices" where "parent_invoice_id" in')) {
+      if (sql.startsWith('select * from "customer_invoices" where "account_id" = ? and "parent_invoice_id" in')) {
          return children.filter(c => bindings.includes(c.parent_invoice_id));
       }
       if (sql.startsWith('select * from "customer_invoices"')) return parents;
@@ -127,9 +127,10 @@ describe('Create invoices grid inputs', () => {
          expect(grid.data.customerTransactions[8][0]).not.to.have.property('transaction_id');
          expect(full.data.customerTransactions[8][0]).to.have.property('transaction_id', 46);
 
-         const snapshots = run => run.queries.find(q => q.sql.includes('where "parent_invoice_id" in'));
-         expect(snapshots(full).bindings).to.deep.equal([30, 20, 10]);
-         expect(snapshots(grid).bindings).to.deep.equal([30, 20]);
+         // The child snapshots are read in the caller's account only (account 1 binds first).
+         const snapshots = run => run.queries.find(q => q.sql.includes('where "account_id" = ? and "parent_invoice_id" in'));
+         expect(snapshots(full).bindings).to.deep.equal([1, 30, 20, 10]);
+         expect(snapshots(grid).bindings).to.deep.equal([1, 30, 20]);
          for (const run of [full, grid]) {
             expect(snapshots(run).sql).to.include('order by "created_at" desc, "customer_invoice_id" desc');
          }
@@ -171,7 +172,7 @@ describe('Create invoices grid inputs', () => {
          const result = await service.getOutstandingInvoices(grid.db, 1, [7], dates, { gridOnly: true });
          expect(result).to.deep.equal(baseline);
          expect(result[7]).to.have.length(ids.length ? 6 : 0);
-         expect(grid.queries.slice(1).map(q => q.bindings)).to.deep.equal(ids.length ? [ids] : []);
+         expect(grid.queries.slice(1).map(q => q.bindings)).to.deep.equal(ids.length ? [[1, ...ids]] : []);
       }
    });
 });

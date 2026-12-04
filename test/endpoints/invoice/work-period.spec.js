@@ -226,7 +226,8 @@ describe('Billing period / approval', () => {
       const work = queries.find(q => q.sql.includes('from "customer_transactions" as "ledger"'));
       expect(work.sql).to.include('"ledger"."customer_invoice_id" is null').and.include('to_jsonb(o)')
          .and.include('"ledger"."transaction_id" in (?)').and.include('"o"."occurrence_id" not in (?)');
-      expect(work.bindings).to.deep.equal([1, 7, today, june.transaction_date, 1, 12]);
+      // The latest audit event of each work row (account, table, clients) binds first, in its join.
+      expect(work.bindings).to.deep.equal([1, 'customer_transactions', 7, 1, 7, today, june.transaction_date, 1, 12]);
       expect(queries.filter(q => q !== work).every(q => !q.sql.includes('transaction_date'))).to.equal(true);
    });
    it('preserves the frozen H10 pricing keys and parent marker projection by default', async () => {
