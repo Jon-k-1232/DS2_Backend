@@ -196,7 +196,7 @@ async function sendOne(db, d, actor, billingDate, identity, inputHash) {
    }
    return db.transaction(async trx => {
       await lockAccount(trx, d.account_id, actor, 'Send statement draft');
-      const locked = await lookup(trx, d.account_id, d.draft_id, scope.current(), true);
+      const locked = await lookup(trx, d.account_id, d.draft_id, d.billing_entity_id, true);
       const prior = await trx('financial_requests').where(item).first();
       if (prior) return prior.response;
       if (locked.status === 'sent') result = summary(locked);
@@ -212,7 +212,9 @@ async function sendOne(db, d, actor, billingDate, identity, inputHash) {
 }
 
 async function send(db, accountId, actor, values, key) {
-   const entityId = id(scope.current()), draftIds = ids(values);
+   // The UI posts no business selection, so the request scope is usually empty and each draft
+   // supplies its own. When one is selected, every draft must still belong to it.
+   const selected = scope.current(), entityId = selected == null ? null : id(selected), draftIds = ids(values);
    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(key || ''))
       throw ruleError('A UUID Idempotency-Key is required.', 400);
    const inputHash = createHash('sha256').update(JSON.stringify(draftIds)).digest('hex');
@@ -221,24 +223,30 @@ async function send(db, accountId, actor, values, key) {
    // work, then store each outcome atomically with its issuance (or refusal).
    const request = await db.transaction(async trx => {
       await lockAccount(trx, accountId, actor, 'Send statement drafts');
-      const rows = await trx('statement_drafts').where({ account_id: accountId, billing_entity_id: entityId }).whereIn('draft_id', draftIds).forUpdate().select('customer_id');
+      const locking = trx('statement_drafts').where({ account_id: accountId }).whereIn('draft_id', draftIds);
+      if (entityId != null) locking.where('billing_entity_id', entityId);
+      const rows = await locking.forUpdate().select('draft_id', 'customer_id', 'billing_entity_id');
       if (rows.length !== draftIds.length) throw ruleError('Statement draft not found.', 404);
+      // The business each draft belonged to when reserved; later reads must still match it.
+      const reserved = new Map(rows.map(r => [r.draft_id, r.billing_entity_id]));
       const prior = await trx('financial_requests').where(identity).first();
       if (prior) {
          if (prior.input_hash !== inputHash) throw ruleError('Idempotency-Key already used for a different selection.', 409);
-         return prior.response;
+         return { ...prior.response, reserved };
       }
       const response = { draftIds };
       await trx('financial_requests').insert({ ...identity, request_id: randomUUID(), customer_id: rows.length === 1 ? rows[0].customer_id : 0,
          input_hash: inputHash, response });
-      return response;
+      return { ...response, reserved };
    });
    const results = request.drafts || []; // Completed responses recorded before per-draft commits.
    if (!request.drafts) {
       const billingDate = billingDateToday();
       for (const draftId of draftIds) {
-         const d = await lookup(db, accountId, draftId, entityId);
-         results.push(await sendOne(db, d, actor, billingDate, identity, inputHash));
+         const d = await lookup(db, accountId, draftId, request.reserved.get(draftId));
+         // Issuance (numbering, fingerprint, receipts, open-draft and flag guards) reads the request
+         // scope, so run each draft in its own business, as create() did when it froze the draft.
+         results.push(await scope.run(d.billing_entity_id, () => sendOne(db, d, actor, billingDate, identity, inputHash)));
       }
    }
    return { status: results.some(r => r.status === 'sent') ? 200 : 409, drafts: results };

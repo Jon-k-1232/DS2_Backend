@@ -5,6 +5,17 @@ const { buildStubDb } = require('../billingReview/_stubDb');
 const router = require('../../../src/endpoints/invoice/statementDrafts/router');
 const entityContext = require('../../../src/endpoints/billingEntities/entity-context');
 const frozen = require('../../../src/endpoints/invoice/statementDrafts/frozen');
+const auth = require('../../../src/endpoints/auth/auth-service');
+
+// The router's role guards read a bearer token and resolve the role through the auth service,
+// as the other route specs do: the token check and role lookup are stubbed, the guards are real.
+const session = { role: 'Super Admin' };
+const originalAuth = { verifyJwt: auth.verifyJwt, getUserRoleByEmail: auth.getUserRoleByEmail };
+const stubAuth = () => {
+   auth.verifyJwt = () => ({ sub: 'fixture' });
+   auth.getUserRoleByEmail = async () => ({ access_level: session.role });
+};
+const restoreAuth = () => Object.assign(auth, originalAuth);
 
 // Drives an express app in process: a real IncomingMessage carries the request and a real
 // ServerResponse (with write/end captured) receives the reply. No server, socket or port is
@@ -15,7 +26,7 @@ function call(app, method, url, { body, headers = {} } = {}) {
       const socket = { readableHighWaterMark: 16384, destroyed: false, destroy() {}, remoteAddress: '127.0.0.1' };
       const req = new http.IncomingMessage(socket);
       Object.assign(req, { method, url, complete: true, httpVersionMajor: 1, httpVersionMinor: 1 });
-      req.headers = { host: 'localhost', ...Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])) };
+      req.headers = { host: 'localhost', authorization: 'Bearer fixture', ...Object.fromEntries(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v])) };
       if (payload) {
          req.headers['content-type'] = 'application/json';
          req.headers['content-length'] = String(payload.length);
@@ -46,11 +57,14 @@ const ok = async promise => {
 // mounts it. The UI posts approve and discard with no entityId (body or query), so the
 // request scope is empty and the draft's own business must be used.
 describe('statement draft approve / discard routes', () => {
+   beforeEach(stubAuth);
+   afterEach(restoreAuth);
    const draft = (id, status = 'prepared', entity = 3) => ({ account_id: 1, draft_id: id, customer_id: 5, billing_entity_id: entity, status,
       work_through_date: '2026-11-30', totals: { preview: { invoiceTotal: 120 } }, sent_invoice_id: null });
    const entities = [{ account_id: 1, billing_entity_id: 3, name: 'Main', active: true, is_default: true },
       { account_id: 1, billing_entity_id: 4, name: 'Other', active: true, is_default: false }];
    const setup = (level = 'Super Admin') => {
+      session.role = level;
       const db = buildStubDb({ statement_drafts: [draft(1), draft(2), draft(3, 'discarded'), draft(4, 'prepared', 4)], 'public.billing_entities': entities, 'public.accounts': [{ account_id: 1 }] });
       const app = express();
       app.set('db', db);
@@ -138,6 +152,8 @@ describe('statement draft approve / discard routes', () => {
 // Only external I/O is replaced: pricing queries (they report the current transaction rows and
 // ledger fingerprint), PDF rendering, the invoice insert and letterhead.
 describe('statement draft send after approve (route level)', () => {
+   beforeEach(stubAuth);
+   afterEach(restoreAuth);
    const root = '../../../src/endpoints/invoice/';
    const today = '2026-12-04';
    const key = '10000000-0000-4000-8000-000000000003';
@@ -200,6 +216,7 @@ describe('statement draft send after approve (route level)', () => {
       })
    });
    const setup = () => {
+      session.role = 'Super Admin';
       const world = newWorld();
       const db = buildStubDb({
          statement_drafts: [{ account_id: 1, draft_id: 1, customer_id: 5, billing_entity_id: 3, status: 'prepared', work_through_date: '2026-11-30',
