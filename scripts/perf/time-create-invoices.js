@@ -86,7 +86,8 @@ async function callRoute(handler, db) {
          let code = 200;
          const res = { headersSent: false, status(c) { code = c; return res; }, send(b) { res.headersSent = true; resolve({ status: code, body: b }); return res; },
             json(b) { return res.send(b); }, setHeader() {}, set() { return res; }, on() { return res; } };
-         const req = { method: 'GET', path: urlPath, url: urlPath, originalUrl: `/invoices${urlPath}`,
+         // readHandler opts into the server's cancellable SQL path only with a request signal.
+         const req = { signal: new AbortController().signal, method: 'GET', path: urlPath, url: urlPath, originalUrl: `/invoices${urlPath}`,
             params: { accountID: String(ACCOUNT), invoiceID: String(USER) },
             query: { checks: 'deferred', ...(ENTITY == null ? {} : { entityId: String(ENTITY) }) }, body: {}, headers: {},
             user: { user_id: USER, account_id: ACCOUNT, access_level: 'admin' }, app: { get: k => (k === 'db' ? db : undefined) } };

@@ -365,11 +365,14 @@ describe('read-only transaction setup failure', () => {
       const select = (client, connection) => storage.run({ source: 'test' },
          () => runRead(new AbortController().signal, () => client.query(connection, 'SELECT 1')));
 
-      it('rolls back on the same connection when SET LOCAL fails', async () => {
+      it('rolls back on the same connection when standalone context setup fails', async () => {
          const { client, connection, statements, connections } = setup();
          client.transacting = false;
          await assert.rejects(select(client, connection), /SET LOCAL failed/);
-         assert.deepEqual(statements, ['BEGIN READ ONLY', "SET LOCAL statement_timeout = '60s'", 'ROLLBACK']);
+         assert.equal(statements.length, 3);
+         assert.equal(statements[0], 'BEGIN READ ONLY');
+         assert.match(statements[1], /set_config\('statement_timeout'/);
+         assert.equal(statements[2], 'ROLLBACK');
          for (const used of connections) assert.equal(used, connection);
          assert.equal(connection.__knex__disposed, undefined);
       });

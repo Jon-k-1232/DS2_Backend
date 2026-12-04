@@ -41,7 +41,7 @@ function transactions(sql) {
 }
 
 // Compile the real readers with knex. Its runner returns fixture rows without opening a connection.
-function database() {
+function database(invoiceParents = parents, invoiceChildren = children) {
    const db = knex({ client: 'pg' }), queries = [];
    db.client.runner = builder => ({ run: async () => {
       const { sql, bindings, method } = builder.toSQL();
@@ -56,10 +56,12 @@ function database() {
       if (sql.includes('max("invoice_date")')) return [{ customer_id: 7, last_invoice_date: lastDate }];
       if (sql.startsWith('select DISTINCT ON (customer_id)')) return [parents[0]];
       if (sql.startsWith('select "invoice_number"')) return { invoice_number: 'ABC-2025-00005' };
-      if (sql.startsWith('select * from "customer_invoices" where "account_id" = ? and "parent_invoice_id" in')) {
-         return children.filter(c => bindings.includes(c.parent_invoice_id));
+      if (sql.includes('from "customer_invoices" where "account_id" = ?') && sql.includes('order by "created_at" desc')) {
+         const rows = sql.includes('"parent_invoice_id" in') ? invoiceChildren.filter(c => bindings.includes(c.parent_invoice_id)) : invoiceParents;
+         if (sql.startsWith('select *')) return rows;
+         const fields = sql.slice('select '.length, sql.indexOf(' from ')).replace(/"/g, '').split(', ');
+         return rows.map(row => Object.fromEntries(fields.filter(f => Object.hasOwn(row, f)).map(f => [f, row[f]])));
       }
-      if (sql.startsWith('select * from "customer_invoices"')) return parents;
       if (sql.includes('from "customer_transactions" left join "customer_jobs"')) return transactions(sql);
       if (sql.startsWith('with "linked_charges"')) return [{ customer_id: 7, form_of_payment: 'Retainer', payment_amount: '-2.00' }];
       if (sql.includes('from "customer_writeoffs"')) return [{ customer_id: 7, customer_job_id: 5, writeoff_amount: '-3.00' }];
@@ -174,5 +176,26 @@ describe('Create invoices grid inputs', () => {
          expect(result[7]).to.have.length(ids.length ? 6 : 0);
          expect(grid.queries.slice(1).map(q => q.bindings)).to.deep.equal(ids.length ? [[1, ...ids]] : []);
       }
+   });
+
+   it('returns byte-identical grid JSON for an absorbed parent and a reopened credit chain', async () => {
+      const history = parents.map(p => ({ ...p, due_date: '2025-10-01',
+         notes: p.customer_invoice_id === 30 ? '[absorbed_by:INV-10@2025-08-01]' : null }));
+      const reopened = children.map(c => c.customer_invoice_id === 22 ? { ...c, remaining_balance_on_invoice: '-35.00' } : c);
+      const render = async fullInputs => {
+         const handler = gridHandler(fullInputs);
+         const { db, queries } = database(history, reopened);
+         const req = { app: { get: () => db }, signal: new AbortController().signal,
+            params: { accountID: '1' }, query: { checks: 'deferred', workThroughDate: period.workThroughDate } };
+         const res = { set() {}, send(body) { this.body = body; } };
+         await scope.run(3, () => handler(req, res));
+         const rows = res.body.outstandingBalanceList.activeOutstandingBalancesData.grid.rows;
+         expect(rows.map(r => [r.customer_id, r.invoice_total])).to.deep.equal([[7, -20], [8, 12.5]]);
+         const chainReads = queries.filter(q => q.sql.includes('from "customer_invoices" where "account_id" = ?') && q.sql.includes('order by "created_at" desc'));
+         expect(chainReads).to.have.length(2);
+         for (const q of chainReads) expect(q.sql.startsWith('select *')).to.equal(fullInputs);
+         return JSON.stringify(res.body);
+      };
+      expect(await render(false)).to.equal(await render(true));
    });
 });

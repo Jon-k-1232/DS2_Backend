@@ -2,7 +2,7 @@
 const { AsyncLocalStorage } = require('async_hooks');
 const { randomUUID } = require('crypto');
 const { currentSignal, checkCancelled, queryRead, pendingRead } = require('./readCancellation');
-const readTimeout = "SET LOCAL statement_timeout = '60s'";
+const readTimeout = '60s';
 const storage = new AsyncLocalStorage();
 
 // Knex creates transaction clients from the dialect prototype, not the pool
@@ -13,23 +13,30 @@ const originalQuery = PgClient.prototype.query;
 const control = /^\s*(?:begin|commit|rollback|savepoint|release|set)\b/i;
 const writes = /^\s*(?:(?:--[^\n]*\n|\/\*[\s\S]*?\*\/)\s*)*(?:insert|update|delete|with)\b/i;
 const rowLock = /\bfor\s+(?:(?:no\s+)?key\s+)?(?:update|share)\b/i;
-async function setContext(client, connection, ctx, sql = '') {
+const auditSettings = "set_config('app.actor_user_id', ?, true), set_config('app.actor_name', ?, true), set_config('app.audit_source', ?, true), set_config('app.correlation_id', ?, true), set_config('app.audit_reason', ?, true)";
+const entitySettings = "set_config('app.billing_entity_id', ?, true), set_config('search_path', ?, true)";
+async function setContext(client, connection, ctx, sql = '', standaloneRead = false) {
    const user = ctx.request?.user || ctx.user;
    const req = ctx.request;
    const source = req ? `${req.method} ${req.baseUrl || ''}${req.route?.path || req.path}` : ctx.source;
-   await originalQuery.call(client, connection, {
-      sql: "SELECT set_config('app.actor_user_id', ?, true), set_config('app.actor_name', ?, true), set_config('app.audit_source', ?, true), set_config('app.correlation_id', ?, true), set_config('app.audit_reason', ?, true)",
-      bindings: [user?.user_id ? String(user.user_id) : '', user?.display_name || '', source || 'system/application', ctx.correlationId, ctx.reason || '']
-   });
    // Entity read views expose explicit legacy attribution. Search path and selection
    // are transaction-local, reset before EVERY query, and never used for writes.
    const read = /^\s*(select|with)\b/i.test(sql) && !/\b(insert into|delete from|update [\w."]+ set)\b/i.test(sql);
-   await originalQuery.call(client, connection, {
-      sql: "SELECT set_config('app.billing_entity_id', ?, true), set_config('search_path', ?, true)",
-      // Joined reporting views cannot accept FOR UPDATE on their nullable
-      // sidecars. Locking reads keep the original single-table scoped views.
-      bindings: [ctx.billingEntityId == null ? '' : String(ctx.billingEntityId), ctx.billingScope && read ? (rowLock.test(sql) ? 'billing_scope, public' : 'billing_reads, billing_scope, public') : 'public']
-   });
+   // Locking reads need the original single-table scoped views.
+   const searchPath = ctx.billingScope && read ? (rowLock.test(sql) ? 'billing_scope, public' : 'billing_reads, billing_scope, public') : 'public';
+   const actor = [user?.user_id ? String(user.user_id) : '', user?.display_name || '', source || 'system/application', ctx.correlationId, ctx.reason || ''];
+   const entity = [ctx.billingEntityId == null ? '' : String(ctx.billingEntityId), searchPath];
+   if (standaloneRead) {
+      // BEGIN READ ONLY has succeeded. All settings apply to the following
+      // business query on this connection and expire on commit or rollback.
+      await originalQuery.call(client, connection, {
+         sql: `SELECT ${auditSettings}, ${entitySettings}, set_config('statement_timeout', ?, true)`,
+         bindings: [...actor, ...entity, readTimeout]
+      });
+      return;
+   }
+   await originalQuery.call(client, connection, { sql: `SELECT ${auditSettings}`, bindings: actor });
+   await originalQuery.call(client, connection, { sql: `SELECT ${entitySettings}`, bindings: entity });
    // Acquire the chain lock BEFORE customer/user/job locks. Acquiring it only
    // in an AFTER trigger could deadlock an employee deletion against a work
    // insert that already held the chain lock and waited for that employee FK.
@@ -61,7 +68,7 @@ const auditQuery = async function auditQuery(connection, query) {
       const result=await originalQuery.call(this, connection, query);
       if (connection.__ds2AuditReadOnly && currentSignal() && /^\s*(begin|set\s+transaction)\b/i.test(sql)) {
          try {
-            await originalQuery.call(this, connection, readTimeout);
+            await originalQuery.call(this, connection, `SET LOCAL statement_timeout = '${readTimeout}'`);
          } catch (error) {
             // Knex treats a failed BEGIN as "no transaction" and releases the connection
             // without ROLLBACK, so the open transaction would leak into the pool.
@@ -110,11 +117,12 @@ const auditQuery = async function auditQuery(connection, query) {
    connection.__ds2AuditAccountLocked=null;connection.__ds2AuditReadOnly=readOnly;
    await originalQuery.call(this, connection, readOnly ? 'BEGIN READ ONLY' : 'BEGIN');
    try {
-      if (standaloneRead) await originalQuery.call(this, connection, readTimeout);
-      await setContext(this, connection, ctx, sql);
-      const result = standaloneRead
-         ? await queryRead(this, connection, signal, () => originalQuery.call(this, connection, query))
-         : await originalQuery.call(this, connection, query);
+      const execute = async () => {
+         await setContext(this, connection, ctx, sql, standaloneRead);
+         if (standaloneRead) checkCancelled(signal);
+         return originalQuery.call(this, connection, query);
+      };
+      const result = standaloneRead ? await queryRead(this, connection, signal, execute) : await execute();
       await originalQuery.call(this, connection, 'COMMIT');
       return result;
    } catch (error) {

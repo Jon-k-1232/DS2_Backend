@@ -85,6 +85,44 @@ describe('abandoned read requests', () => {
       }));
    });
 
+   it('sets the scope and timeout in one round trip before each standalone read on a reused connection', async () => {
+      const client = knex({ client: 'pg' }).client, connection = {};
+      const calls = [];
+      client._query = async (conn, query) => {
+         assert.equal(conn, connection);
+         calls.push(query);
+         return query;
+      };
+      for (const billingEntityId of [3, null]) {
+         calls.length = 0;
+         const ctx = { billingScope: true, billingEntityId, user: { user_id: 7, display_name: 'Reader' },
+            source: 'grid', correlationId: 'request', reason: 'test' };
+         await storage.run(ctx, () => runRead(new AbortController().signal, () => client.query(connection, 'select 1')));
+         assert.deepEqual(calls.map(q => q.sql.split(' ')[0]), ['BEGIN', 'SELECT', 'select', 'COMMIT']);
+         assert.equal(calls[0].sql, 'BEGIN READ ONLY');
+         assert.deepEqual([...calls[1].sql.matchAll(/set_config\('([^']+)', \$\d+, true\)/g)].map(m => m[1]),
+            ['app.actor_user_id', 'app.actor_name', 'app.audit_source', 'app.correlation_id', 'app.audit_reason',
+               'app.billing_entity_id', 'search_path', 'statement_timeout']);
+         assert.deepEqual(calls[1].bindings, ['7', 'Reader', 'grid', 'request', 'test',
+            billingEntityId == null ? '' : '3', 'billing_reads, billing_scope, public', '60s']);
+      }
+   });
+
+   it('skips the standalone business query when the request closes during setup', async () => {
+      const { req, res } = request();
+      const client = knex({ client: 'pg' }).client, connection = {}, statements = [];
+      let cancels = 0;
+      client.cancelQuery = async conn => { assert.equal(conn, connection); cancels++; };
+      client._query = async (_conn, query) => {
+         statements.push(query.sql);
+         if (query.sql.includes('set_config')) res.emit('close');
+         return query;
+      };
+      await assert.rejects(storage.run({ request: req }, () => runRead(req.signal, () => client.query(connection, 'select 1'))), CancelledError);
+      assert.equal(cancels, 1);
+      assert.deepEqual(statements.map(sql => sql.split(' ')[0]), ['BEGIN', 'SELECT', 'ROLLBACK']);
+   });
+
    it('cancels a standalone report CTE and rolls back before returning the connection', async () => {
       const { req, res } = request();
       const client = knex({ client: 'pg' }).client;

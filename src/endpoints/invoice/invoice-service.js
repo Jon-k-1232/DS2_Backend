@@ -255,7 +255,7 @@ const invoiceService = {
          .groupBy('customer_id')
          .orderBy('last_invoice_date', 'desc');
 
-      return data.reduce((result, { customer_id, last_invoice_date }) => ({ ...result, [customer_id]: last_invoice_date }), {});
+      return Object.fromEntries(data.map(row => [row.customer_id, row.last_invoice_date]));
    },
 
    /**
@@ -489,10 +489,16 @@ const invoiceService = {
     */
    async getOutstandingInvoices(db, accountID, customerIDs, lastBillDateLookup, { gridOnly = false, statementNumbersByCustomerID } = {}) {
       const outstandingInvoices = {};
+      // The balance grid needs the chain identity, dates, absorber notes and
+      // latest balance. Full statements also render the other invoice columns.
+      const columns = gridOnly ? [
+         'customer_id', 'customer_invoice_id', 'parent_invoice_id', 'invoice_number',
+         'invoice_date', 'created_at', 'notes', 'remaining_balance_on_invoice', 'is_invoice_paid_in_full'
+      ] : '*';
 
       // Fetch all parent invoices
       const parentInvoices = await db
-         .select('*')
+         .select(columns)
          .from('customer_invoices')
          .where('account_id', accountID)
          .whereIn('customer_id', customerIDs)
@@ -511,7 +517,7 @@ const invoiceService = {
          : parentInvoices;
       const parentIDs = parentsForChildren.map(parent => parent.customer_invoice_id);
       const allChildren = parentIDs.length
-         ? await db.select('*').from('customer_invoices').where('account_id', accountID).whereIn('parent_invoice_id', parentIDs)
+         ? await db.select(columns).from('customer_invoices').where('account_id', accountID).whereIn('parent_invoice_id', parentIDs)
             .whereColumn('parent_invoice_id', '<>', 'customer_invoice_id')
             .orderBy([{ column: 'created_at', order: 'desc' }, { column: 'customer_invoice_id', order: 'desc' }])
          : [];
