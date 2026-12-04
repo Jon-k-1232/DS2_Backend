@@ -77,9 +77,17 @@ describe('billing API matrix response contracts', () => {
             assert.deepEqual(foreign, absent);
             if (verb === 'update') await call({ customerID: 3 }, 409);
          });
-         it(verb + resource + ' requires positive entered money in cents', async () => {
-            for (const unitCost of [-10, 0, '10.005']) await call({ unitCost }, 400);
-         });
+         if (verb === 'create') {
+            it(verb + resource + ' takes a negative entry as a credit but refuses zero, nonnumbers and sub-cents', async () => {
+               for (const unitCost of [0, '-0.00', 'abc', '10.005', '-10.005', '-1e2']) await call({ unitCost }, 400);
+               // Past validation, the foreign client is the refusal.
+               for (const unitCost of [-10, '-12.50']) await call({ unitCost, customerID: 2 }, 404);
+            });
+         } else {
+            it(verb + resource + ' requires positive entered money in cents', async () => {
+               for (const unitCost of [-10, 0, '10.005']) await call({ unitCost }, 400);
+            });
+         }
          if (field === 'writeOff') it(verb + resource + ' checks the actual write-off reason', () => call({ writeoffReason: 'a'.repeat(51) }, 400));
          if (verb === 'update') it(verb + resource + ' requires an integer record ID', () => call({ [Object.keys(extra)[0]]: 2.5 }, 400));
       }
@@ -87,6 +95,17 @@ describe('billing API matrix response contracts', () => {
    it('accepts positive integer and decimal retainer deposits and edits', () => {
       for (const update of [false, true]) for (const unitCost of [10, '12.50']) {
          validateLedgerInput({ customerID: 1, retainerID: 1, typeOfHold: 'Retainer', unitCost }, 'retainer', { update });
+      }
+   });
+   it('allows a signed amount only on create', () => {
+      const retainer = unitCost => ({ customerID: 1, retainerID: 1, typeOfHold: 'Retainer', unitCost });
+      for (const unitCost of [-10, '-12.50', -99999999.99]) {
+         validateLedgerInput(retainer(unitCost), 'retainer', { signedAmount: true });
+         assert.throws(() => validateLedgerInput(retainer(unitCost), 'retainer'), { statusCode: 400 });
+         assert.throws(() => validateLedgerInput(retainer(unitCost), 'retainer', { update: true, signedAmount: true }), { statusCode: 400 });
+      }
+      for (const unitCost of [0, -0, NaN, -Infinity, -100000000, -0.1 - 0.2, '-1.005', true, [-10]]) {
+         assert.throws(() => validateLedgerInput(retainer(unitCost), 'retainer', { signedAmount: true }), { statusCode: 400 }, String(unitCost));
       }
    });
    for (const [router, name, field] of [

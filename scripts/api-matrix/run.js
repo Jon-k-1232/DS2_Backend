@@ -190,6 +190,10 @@ function* invalidCases(route, spec, f) {
             }
             if (['sourceEntityId', 'destinationEntityId', 'writeoffID'].includes(k)) changes.push([at, 'nonexistent ID', missingId]);
             if (['entityId', 'sourceEntityId', 'destinationEntityId'].includes(k) && f.foreignEntityID) changes.push([at, 'other-account ID', f.foreignEntityID]);
+         } else if (k === spec.signedMoney) {
+            // A negative entry is a credit here (see the case below), so probe the refusals that remain.
+            changes.push([at, 'zero money', 0], [at, 'negative zero money', '-0.00'], [at, 'sub-cent negative money', '-1.005']);
+            changes.push([at, 'wrong type', 'not-a-number']);
          } else if (/^(amount|unitCost|totalTransaction|bookRate|agreedRate|billingRate|costRate|recurringAmount|amount_quoted)$/i.test(k)) {
             changes.push([at, 'negative money', -0.01]);
             changes.push([at, 'wrong type', 'not-a-number']);
@@ -201,6 +205,12 @@ function* invalidCases(route, spec, f) {
       }
    }
    fields(spec.body);
+   if (spec.signedMoney && spec.body?.[spec.required]) {
+      // Owner decision: the same amount entered as a negative stores one credit, never a reversal.
+      const body = structuredClone(spec.body);
+      body[spec.required][spec.signedMoney] = '-' + Number(body[spec.required][spec.signedMoney]).toFixed(2);
+      yield ['negative entry is one credit in ' + spec.required + '.' + spec.signedMoney, { ...spec, body }, '2xx'];
+   }
    if (spec.body?.transaction?.minutes === 7) {
       // These requests distinguish actual pricing validation from echoing the supplied total.
       const underbilled = { ...spec.body.transaction, quantity: 0.1, totalTransaction: spec.body.transaction.unitCost / 10 };
@@ -233,14 +243,16 @@ function moneyCheck(route, spec, data) {
    const body = spec.body || {};
    const changed = data?.changed;
    const amountMatches = (value, wanted) => value != null && Number(value) === wanted;
+   // A positive or negative entry stores the same negative credit.
+   const credit = value => -Math.abs(Number(value));
    if (/\/(create|update|reverse)Payment\//.test(route.path)) {
-      const expected = route.path.includes('/reversePayment/') ? spec.expectedReversalAmount : -body.payment.unitCost;
+      const expected = route.path.includes('/reversePayment/') ? spec.expectedReversalAmount : credit(body.payment.unitCost);
       if (!amountMatches(changed?.payments?.[0]?.payment_amount, expected)) return 'incorrect signed payment or reversal amount';
    } else if (/\/(create|update)WriteOffs\//.test(route.path)) {
-      if (!amountMatches(changed?.writeoffs?.[0]?.writeoff_amount, -body.writeOff.unitCost)) return 'incorrect signed write-off amount';
+      if (!amountMatches(changed?.writeoffs?.[0]?.writeoff_amount, credit(body.writeOff.unitCost))) return 'incorrect signed write-off amount';
    } else if (/\/(create|update)Retainer\//.test(route.path)) {
       const row = changed?.retainers?.[0];
-      const stored = -Math.abs(body.retainer.unitCost);
+      const stored = credit(body.retainer.unitCost);
       if (!amountMatches(row?.starting_amount, stored) || !amountMatches(row?.current_amount, stored)) return 'incorrect starting or current retainer credit';
    } else if (route.method === 'POST' && route.path === '/payments/receipts') {
       if (!amountMatches(data?.receipt?.amount, body.amount) || !amountMatches(data?.applied, 0) ||

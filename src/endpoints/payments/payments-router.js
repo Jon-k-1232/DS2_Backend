@@ -32,9 +32,9 @@ paymentsRouter.post('/receipts/:receiptID/resolve',requireAdmin,route(req=>recei
 paymentsRouter.route('/createPayment/:accountID/:userID').post(jsonParser, async (req, res, next) => {
    const db = req.app.get('db');
    try {
-      validateLedgerInput(req.body?.payment, 'payment', { update: false });
+      validateLedgerInput(req.body?.payment, 'payment', { update: false, signedAmount: true });
       const sanitizedNewPayment = sanitizeFields(req.body.payment || {});
-      validateLedgerInput(sanitizedNewPayment, 'payment', { update: false });
+      validateLedgerInput(sanitizedNewPayment, 'payment', { update: false, signedAmount: true });
       const input = buildCreatePaymentInput(sanitizedNewPayment, req.params.accountID, req.user?.user_id);
       const { message, paymentTableFields, payment, snapshot, prepaymentRetainer, retainerDraw } = await require('./legacy-posting').post(db, req, 'payment', input, input.paymentFields.customer_id, async trx => {
          const result = await createPaymentCore(trx, input);

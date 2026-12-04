@@ -29,11 +29,15 @@ const findCustomersNeedingInvoices = async (db, accountID, today = billingDateTo
       const rows=[];for(const r of perEntity) rows.push(...r);
       return rows;
    }
-   const [customers, invoices, transactions, retainers, writeOffs, payments, events] = await fetchData(db, accountID, period);
+   // The business name lookup is independent of the ledger reads, so it shares their round trip.
+   const eid=scope.current();
+   const [[customers, invoices, transactions, retainers, writeOffs, payments, events], entity] = await Promise.all([
+      fetchData(db, accountID, period),
+      eid ? scope.requireEntity(db,accountID,eid,{active:false}) : null
+   ]);
    const [invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer, eventsByCustomer] = groupDataByCustomerId([invoices, transactions, retainers, writeOffs, payments, events]);
    const rows=invoiceEligibilityPerCustomer(customers, invoicesByCustomer, transactionsByCustomer, retainersByCustomer, writeOffsByCustomer, paymentsByCustomer, today, eventsByCustomer);
-   const eid=scope.current();if(!eid)return rows;
-   const entity=await scope.requireEntity(db,accountID,eid,{active:false});
+   if(!eid)return rows;
    return rows.map(r=>({...r,billing_entity_id:eid,billing_entity_name:entity.name,entity_key:`${r.customer_id}:${eid}`}));
 };
 

@@ -35,6 +35,9 @@ function requestFor(route, f) {
    const result = { params, query };
    const set = (body, required) => Object.assign(result, { body, required });
    const idForUpdate = (key, value) => method === 'POST' ? {} : { [key]: value };
+   // Owner decision: a negative amount on a new payment, write-off or retainer
+   // is one credit. Edits keep the positive-amount rule.
+   const signedOnCreate = method === 'POST' ? { signedMoney: 'unitCost' } : {};
    if (p.startsWith('/auth/google')) return set({ credential: 'matrix-google-fixture' }, 'credential');
    if (p.startsWith('/ai-integration/')) return { ...result, expected: 410 };
    if (p.includes('/getInvoices/') || p.includes('/AccountsWithBalance/')) params.invoiceID = 0; // unused list argument
@@ -102,14 +105,14 @@ function requestFor(route, f) {
    if (p.includes('/reversePayment/')) return { ...result, required: 'payment', expectedReversalAmount: f.paymentAmount,
       body: { entityId, payment: { paymentID: f.paymentID, reason } } };
    if (p.includes('/deletePayment/')) return set({ entityId, payment: { paymentID: f.reversalPaymentID } }, 'payment');
-   if (/\/(create|update)Payment\//.test(p)) return set({ entityId, payment: {
+   if (/\/(create|update)Payment\//.test(p)) return { ...set({ entityId, payment: {
       customerID: 91107, unitCost: f.paymentAmount, transactionDate: date, formOfPayment: 'Cash', paymentReferenceNumber: 'Matrix',
-      ...(method === 'POST' ? { selectedInvoiceID: f.paymentInvoiceID } : { paymentID: f.paymentID }) } }, 'payment');
-   if (/\/(create|update)Retainer\//.test(p)) return set({ entityId, retainer: { customerID: customer, unitCost: 50,
-      typeOfHold: 'Retainer', formOfPayment: 'Cash', displayName: reason, ...idForUpdate('retainerID', f.retainerID) } }, 'retainer');
+      ...(method === 'POST' ? { selectedInvoiceID: f.paymentInvoiceID } : { paymentID: f.paymentID }) } }, 'payment'), ...signedOnCreate };
+   if (/\/(create|update)Retainer\//.test(p)) return { ...set({ entityId, retainer: { customerID: customer, unitCost: 50,
+      typeOfHold: 'Retainer', formOfPayment: 'Cash', displayName: reason, ...idForUpdate('retainerID', f.retainerID) } }, 'retainer'), ...signedOnCreate };
    if (p.includes('/deleteWriteOffs/')) return set({ writeOff: { writeoffID: f.writeOffID } }, 'writeOff');
-   if (/\/(create|update)WriteOffs\//.test(p)) return set({ entityId, writeOff: { customerID: customer, unitCost: 5,
-      writeoffReason: reason, selectedDate: date, ...idForUpdate('writeoffID', f.writeOffID) } }, 'writeOff');
+   if (/\/(create|update)WriteOffs\//.test(p)) return { ...set({ entityId, writeOff: { customerID: customer, unitCost: 5,
+      writeoffReason: reason, selectedDate: date, ...idForUpdate('writeoffID', f.writeOffID) } }, 'writeOff'), ...signedOnCreate };
    if (p.includes('/events/') && p.startsWith('/retainers/')) return set({ kind: 'refund', date, amount: 10, method: 'cash', reference: 'Matrix', reason }, 'amount');
    if (p.includes('/createJob/') || p.includes('/updateJob/')) return set({ job: { customerID: customer,
       jobTypeID: method === 'POST' ? 900203 : 900201, quoteAmount: 0, agreedJobAmount: 10, isJobComplete: false,

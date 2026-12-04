@@ -71,11 +71,24 @@ function validatePositiveMoney(value, label) {
    if (!/^\d+(?:\.\d{1,2})?$/.test(String(value).trim())) invalid(`${label} amount must be entered with at most two decimal places.`);
 }
 
-function validateLedgerInput(data, kind, { update = false } = {}) {
+// Owner decision: a negative entry in a new payment, write-off or retainer is
+// the same single credit as its positive amount (the mappers store -|amount|),
+// never a reversal. Zero, nonfinite and sub-cent entries are still refused.
+function validateCreditMoney(value, label) {
+   if (!scalarNumber(value)) invalid(`${label} amount must be a finite number.`);
+   const amount = Math.abs(Number(value));
+   if (amount === 0) invalid(`${label} amount must be greater than $0.00.`);
+   if (amount > 99999999.99) invalid(`${label} amount exceeds the supported maximum of $99999999.99.`);
+   if (!/^-?\d+(?:\.\d{1,2})?$/.test(String(value).trim())) invalid(`${label} amount must be entered with at most two decimal places.`);
+}
+
+// signedAmount is for the create routes only. Edits, pending approval, quotes
+// and receipts keep the positive-amount rule.
+function validateLedgerInput(data, kind, { update = false, signedAmount = false } = {}) {
    if (!data || typeof data !== 'object' || Array.isArray(data)) invalid(`${kind} must be an object.`);
    const label = { payment: 'Payment', writeoff: 'Write-off', retainer: 'Retainer' }[kind];
    if (!(kind === 'retainer' && update && data.unitCost === undefined)) {
-      validatePositiveMoney(data.unitCost, label);
+      (signedAmount && !update ? validateCreditMoney : validatePositiveMoney)(data.unitCost, label);
    }
 
    if (update) {
@@ -116,4 +129,4 @@ function validateLedgerInput(data, kind, { update = false } = {}) {
    return data;
 }
 
-module.exports = { validateLedgerInput, validatePositiveMoney, validLedgerDate, validateWriteOffDate, validateRetainerEventDate, assertPaymentDateNotFuture, assertPaymentReference, PAYMENT_REFERENCE_MAX };
+module.exports = { validateLedgerInput, validatePositiveMoney, validateCreditMoney, validLedgerDate, validateWriteOffDate, validateRetainerEventDate, assertPaymentDateNotFuture, assertPaymentReference, PAYMENT_REFERENCE_MAX };
