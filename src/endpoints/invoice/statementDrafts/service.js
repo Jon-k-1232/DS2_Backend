@@ -33,9 +33,10 @@ function summary(d) {
    return { draftId: d.draft_id, customerId: d.customer_id, entityId: d.billing_entity_id, status: d.status,
       workThroughDate: dayjs(d.work_through_date).format('YYYY-MM-DD'), total: d.totals.preview.invoiceTotal, invoiceId: d.sent_invoice_id };
 }
-async function lookup(db, accountId, draftId, entityId) {
+async function lookup(db, accountId, draftId, entityId, lock = false) {
    const query = db('statement_drafts').where({ account_id: accountId, draft_id: id(draftId) });
    if (entityId != null) query.where('billing_entity_id', entityId);
+   if (lock) query.forUpdate();
    const d = await query.first();
    if (!d) throw ruleError('Statement draft not found.', 404);
    return d;
@@ -111,10 +112,12 @@ async function pdf(db, accountId, draftId) {
 }
 
 async function transition(db, accountId, actor, draftId, status, why) {
+   const entityId = id(scope.current());
+   await lookup(db, accountId, draftId, entityId);
    const patch = status === 'approved' ? { approved_by_user_id: actor, approved_at: db.fn.now() } : { discarded_reason: reason(why) };
    return db.transaction(async trx => {
       await lockAccount(trx, accountId, actor, patch.discarded_reason || 'Approve statement draft');
-      const d = await lookup(trx, accountId, draftId);
+      const d = await lookup(trx, accountId, draftId, entityId, true);
       if (!['approved','prepared'].includes(d.status)) throw ruleError('Draft is already closed.', 409);
       if (d.status === status) return summary(d);
       const [saved] = await trx('statement_drafts').where({ account_id: accountId, draft_id: d.draft_id }).update({ status, ...patch }).returning('*');
@@ -184,17 +187,17 @@ function refusal(d, err) {
 async function sendOne(db, d, actor, billingDate, identity, inputHash) {
    const item = { ...identity, operation: identity.operation + '/' + d.draft_id };
    const previous = await db('financial_requests').where(item).first();
-   if (previous) return previous.response;
+
    let commit, result;
-   if (['prepared', 'approved'].includes(d.status)) {
+   if (!previous && ['prepared', 'approved'].includes(d.status)) {
       try { commit = await stageSend(db, d, actor, billingDate); }
       catch (err) { result = refusal(d, err); }
    }
    return db.transaction(async trx => {
       await lockAccount(trx, d.account_id, actor, 'Send statement draft');
+      const locked = await lookup(trx, d.account_id, d.draft_id, scope.current(), true);
       const prior = await trx('financial_requests').where(item).first();
       if (prior) return prior.response;
-      const locked = await lookup(trx, d.account_id, d.draft_id);
       if (locked.status === 'sent') result = summary(locked);
       else if (locked.status === 'discarded') result = refusal(d, ruleError('Draft was discarded.', 409));
       else if (commit) {
@@ -208,7 +211,7 @@ async function sendOne(db, d, actor, billingDate, identity, inputHash) {
 }
 
 async function send(db, accountId, actor, values, key) {
-   const draftIds = ids(values);
+   const entityId = id(scope.current()), draftIds = ids(values);
    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(key || ''))
       throw ruleError('A UUID Idempotency-Key is required.', 400);
    const inputHash = createHash('sha256').update(JSON.stringify(draftIds)).digest('hex');
@@ -217,13 +220,13 @@ async function send(db, accountId, actor, values, key) {
    // work, then store each outcome atomically with its issuance (or refusal).
    const request = await db.transaction(async trx => {
       await lockAccount(trx, accountId, actor, 'Send statement drafts');
+      const rows = await trx('statement_drafts').where({ account_id: accountId, billing_entity_id: entityId }).whereIn('draft_id', draftIds).forUpdate().select('customer_id');
+      if (rows.length !== draftIds.length) throw ruleError('Statement draft not found.', 404);
       const prior = await trx('financial_requests').where(identity).first();
       if (prior) {
          if (prior.input_hash !== inputHash) throw ruleError('Idempotency-Key already used for a different selection.', 409);
          return prior.response;
       }
-      const rows = await trx('statement_drafts').where({ account_id: accountId }).whereIn('draft_id', draftIds).select('customer_id');
-      if (rows.length !== draftIds.length) throw ruleError('Statement draft not found.', 404);
       const response = { draftIds };
       await trx('financial_requests').insert({ ...identity, request_id: randomUUID(), customer_id: rows.length === 1 ? rows[0].customer_id : 0,
          input_hash: inputHash, response });
@@ -233,8 +236,8 @@ async function send(db, accountId, actor, values, key) {
    if (!request.drafts) {
       const billingDate = billingDateToday();
       for (const draftId of draftIds) {
-         const d = await lookup(db, accountId, draftId);
-         results.push(await scope.run(d.billing_entity_id, () => sendOne(db, d, actor, billingDate, identity, inputHash)));
+         const d = await lookup(db, accountId, draftId, entityId);
+         results.push(await sendOne(db, d, actor, billingDate, identity, inputHash));
       }
    }
    return { status: results.some(r => r.status === 'sent') ? 200 : 409, drafts: results };

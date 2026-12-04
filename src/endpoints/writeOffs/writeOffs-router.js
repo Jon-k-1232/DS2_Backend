@@ -36,8 +36,7 @@ writeOffsRouter.route('/createWriteOffs/:accountID/:userID').post(requireAdmin, 
       if (req.user?.user_id) writeOffTableFields.created_by_user_id = Number(req.user.user_id);
 
       // Trust the account from the (guard-verified) URL, never the request body.
-      const { message, writeOff } = await require('../payments/ledger-helpers').withTransaction(db, async trx => {
-         await require('../../utils/ledgerAction').actionContext(trx, Number(req.user.user_id), 'Manual write-off entry');
+      const { message, writeOff } = await require('../payments/legacy-posting').post(db, req, 'writeOff', writeOffTableFields, writeOffTableFields.customer_id, async trx => {
          const result = await createWriteOffCore(trx, { accountId: accountID, writeOffFields: writeOffTableFields });
          await require('../duplicates/duplicates-service').detectCreated(trx, 'writeoff', result.writeOff, Number(req.user.user_id));
          return result;

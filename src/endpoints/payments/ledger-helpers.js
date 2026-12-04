@@ -17,6 +17,14 @@ const round2 = value => {
    return cents === 0 ? 0 : Math.sign(n) * cents / 100;
 };
 
+const statementRoots = query => query
+   .andWhere(q => q.whereNull('parent_invoice_id').orWhereColumn('parent_invoice_id', 'customer_invoice_id'))
+   .orderBy([
+      { column: 'invoice_date', order: 'desc' },
+      { column: 'created_at', order: 'desc' },
+      { column: 'customer_invoice_id', order: 'desc' }
+   ]);
+
 const RETAINERS_TABLE = 'customer_retainers_and_prepayments';
 const PAYMENTS_TABLE = 'customer_payments';
 
@@ -463,6 +471,7 @@ const positiveIntOrNull = value => {
 };
 
 module.exports = {
+   statementRoots,
    round2,
    withTransaction,
    ledgerNow,

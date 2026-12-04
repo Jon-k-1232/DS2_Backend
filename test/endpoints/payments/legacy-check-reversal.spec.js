@@ -85,6 +85,73 @@ describe('legacy check reversal and same-evening reconciliation', () => {
    beforeEach(() => mock.timers.enable({ apis: ['Date'], now: Date.parse(evening) }));
    afterEach(() => mock.timers.reset());
 
+   it('keeps a self-parent statement and breaks same-date ties by timestamp before id', async () => {
+      const newer = { ...carrier, customer_invoice_id: 5, parent_invoice_id: 5, created_at: '2026-10-02' };
+      const other = { ...carrier, created_at: '2026-10-01' };
+      const child = { ...newer, customer_invoice_id: 20, created_at: '2026-10-01', remaining_balance_on_invoice: 50 };
+      const db = fixture({ customer_invoices: [other, newer, child] });
+      const targets = await require('../../../src/endpoints/payments/payment-logic').getCurrentChainTargets(db, 1, 2);
+      assert.deepEqual(targets.map(t => [t.parent.customer_invoice_id, t.remaining]), [[5, 50], [11, 0]]);
+   });
+
+   it('posts and bounces a check on its selected same-day chain across two obligations', async () => {
+      const other = { ...carrier, customer_invoice_id: 12, invoice_number: 'INV-12', remaining_balance_on_invoice: 90 };
+      const debt = (id, root, amount) => ({ ...base, obligation_id: id, original_invoice_id: root,
+         source_kind: 'charge', amount, effective_date: carrier.invoice_date, obligation_date: carrier.invoice_date, created_at: recorded });
+      const db = fixture({ customer_payments: [], customer_invoices: [other, { ...carrier, remaining_balance_on_invoice: 30 }],
+         ar_obligations: [debt(1, 10, 90), debt(2, 11, 10), debt(3, 11, 20)],
+         ar_obligation_carriers: [{ ...base, carrier_id: 1, obligation_id: 1, invoice_id: 12, effective_date: carrier.invoice_date, created_at: recorded }]
+      });
+      const payment = await ctx.run(3, () => createPaymentCore(db, { paymentFields: {
+         ...base, customer_invoice_id: 11, payment_date: '2026-11-01', payment_amount: -25, form_of_payment: 'Check', created_by_user_id: 4
+      } }));
+      const apps = await db('ar_applications');
+      assert.deepEqual(apps.map(a => [a.obligation_id, a.amount]), [[2, '10.00'], [3, '15.00']]);
+      const { reversal } = await ctx.run(3, () => reversePayment(db, { accountId: 1, userId: 4, paymentId: payment.payment.payment_id, reason: 'NSF' }));
+      const snapshot = await db('customer_invoices').where({ customer_invoice_id: reversal.customer_invoice_id }).first();
+      assert.equal(snapshot.parent_invoice_id, 11);
+      assert.equal(snapshot.remaining_balance_on_invoice, 30);
+      assert.deepEqual((await db('ar_applications').where({ direction: -1 })).map(a => a.reversal_of), apps.map(a => a.application_id));
+   });
+
+   it('allocates reconstructed opening debt through the selected root’s absorption history', async () => {
+      const prior = { ...issued, invoice_number: 'INV-10', notes: '[absorbed_by:INV-11@2026-10-01]' };
+      const unrelated = { ...carrier, customer_invoice_id: 12, invoice_number: 'INV-12', remaining_balance_on_invoice: 50 };
+      const sources = [prior, { ...carrier, remaining_balance_on_invoice: 25 }, unrelated];
+      const debt = id => ({ ...base, obligation_id: id, original_invoice_id: id, amount: '50.00',
+         source_key: 'legacy/2/3/' + id, source_kind: 'legacy_reconstructed', effective_date: opening.as_of,
+         obligation_date: issued.invoice_date, created_at: recorded });
+      const db = fixture({ customer_invoices: sources, ar_derivations: [{ ...opening, manifest: { sources } }],
+         ar_obligations: [debt(12), debt(10)] });
+      await ctx.run(3, () => createPaymentCore(db, { paymentFields: {
+         ...base, customer_invoice_id: 11, payment_date: '2026-11-01', payment_amount: -25, form_of_payment: 'Check'
+      } }));
+      const [app] = await db('ar_applications');
+      assert.deepEqual([app.obligation_id, app.carrying_invoice_id], [10, 11]);
+   });
+
+   it('follows the recorded allocation to its current carrier after statement rollover', async () => {
+      const larger = { ...carrier, customer_invoice_id: 12, invoice_number: 'INV-12', remaining_balance_on_invoice: 90 };
+      const app = { ...base, application_id: 1, obligation_id: 6, compatibility_payment_id: 7, direction: 1,
+         carrying_invoice_id: 10, amount: '25.16', effective_date: opening.as_of };
+      const db = fixture({ customer_invoices: [issued, carrier, larger], ar_applications: [app],
+         ar_obligation_carriers: [{ ...base, carrier_id: 1, obligation_id: 6, invoice_id: 11 }] });
+      const { reversal } = await reverse(db);
+      const child = await db('customer_invoices').where({ customer_invoice_id: reversal.customer_invoice_id }).first();
+      assert.equal(child.parent_invoice_id, 11);
+      assert.equal((await db('ar_applications').where({ direction: -1 }).first()).reversal_of, 1);
+   });
+
+   it('restores a pre-conversion check to the smaller statement that absorbed its invoice', async () => {
+      const prior = { ...issued, invoice_number: 'INV-10', notes: '[absorbed_by:INV-11@2026-10-01]' };
+      const larger = { ...carrier, customer_invoice_id: 12, invoice_number: 'INV-12', remaining_balance_on_invoice: 90 };
+      const db = fixture({ customer_invoices: [prior, carrier, larger] });
+      const { reversal } = await reverse(db);
+      const child = await db('customer_invoices').where({ customer_invoice_id: reversal.customer_invoice_id }).first();
+      assert.equal(child.parent_invoice_id, 11);
+      assert.equal(child.remaining_balance_on_invoice, 25.16);
+   });
+
    it('reopens a fully paid opening on the current statement and finalizes that evening', async () => {
       const db = fixture();
       const { reversal } = await reverse(db);

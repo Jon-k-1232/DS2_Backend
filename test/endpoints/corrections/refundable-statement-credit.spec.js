@@ -60,9 +60,20 @@ describe('refundable amount on a backdated refund', () => {
       ledger.read = async () => ({ billedCents: -5000, credits: [] });
       assert.equal(await refundableOn({}, scope, states.today, lot, yesterday), 0);
    });
-   it('never reads history for held receipt credit', async () => {
-      ledger.read = async () => { throw new Error('no history read expected'); };
-      assert.equal(await refundableOn({}, scope, states.today, { credit_id: 12, ...heldReceipt(3500) }, yesterday), 3500);
+   it('caps held credit at the intervening low balance even after the draw was reversed', async () => {
+      const from = dayjs(today).subtract(3, 'day').format('YYYY-MM-DD');
+      const base = { account_id: 1, customer_id: 2, billing_entity_id: 3, credit_id: 12, created_at: today };
+      const db = buildStubDb({ client_credit_events: [
+         { ...base, effective_date: yesterday, amount: '25.00', direction: -1 },
+         { ...base, effective_date: today, amount: '25.00', direction: 1 },
+         { ...base, credit_id: 22, effective_date: today, amount: '99.00', direction: 1 }
+      ] });
+      const held = { credit_id: 12, effective_date: from, ...heldReceipt(3500) };
+      const state = { asOf: today, recordedThrough: today };
+      assert.equal(await refundableOn(db, scope, state, held, from), 1000);
+      assert.equal(await refundableOn(db, scope, state, held, yesterday), 1000);
+      assert.equal(await refundableOn(db, scope, state, held, today), 3500);
+      assert.equal(await refundableOn(db, scope, state, held, '2020-01-01'), 0);
    });
 });
 

@@ -2,7 +2,7 @@
 const {randomUUID}=require('crypto');
 const context=require('./entity-context');
 const {id,reason}=require('../../utils/ledgerAction');
-const {ruleError,lockCustomerLedger}=require('../payments/ledger-helpers');
+const {ruleError,lockCustomerLedger,statementRoots}=require('../payments/ledger-helpers');
 const {sha,lockAccount}=require('./entities-service');
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const cents=value=>{
@@ -55,7 +55,7 @@ async function apply(db,{accountId,actorId,body,key}){
    if(p.slices.reduce((n,s)=>n+s.cents,0)!==opening || p.slices.some(s=>Math.sign(s.cents)!==Math.sign(opening)))throw ruleError('The slices must equal the original balance and keep its sign.',409);
    for(const slice of p.slices){
     await context.requireEntity(trx,accountId,slice.entityId);
-    const newer=await trx('public.customer_invoices').where({account_id:accountId,customer_id:source.customer_id,billing_entity_id:slice.entityId}).whereNull('parent_invoice_id').first();
+    const newer=await statementRoots(trx('public.customer_invoices').where({account_id:accountId,customer_id:source.customer_id,billing_entity_id:slice.entityId})).first();
     if(newer)throw ruleError('This client already has new invoices in a target business. Use a correction instead of changing the opening cutover.',409);
    }
   }
