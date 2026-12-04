@@ -85,6 +85,46 @@ describe('Billing performance collection realization',()=>{
   d.options.start=jan;
   expect(report(d).totals).to.include({gross_cash_received:30,collected:30,applied_receipts:20,unattributed:10});
  });
+ it('uses the $100 January payoff before a February bounce and $20 replacement reduce the March opening',()=>{
+  const d=empty(),paid='2025-01-31',replaced='2025-02-28';
+  d.options={...d.options,start:'2025-01-01',end:paid,asOf:paid};
+  const invoice={...base,customer_invoice_id:1,invoice_date:jan,created_at:jan,invoice_file_location:'issued.pdf',
+   beginning_balance:0,total_charges:100,total_amount_due:100,remaining_balance_on_invoice:100};
+  d.invoices=[invoice,...[[2,paid,0],[3,feb,100],[4,replaced,80]].map(([id,date,balance])=>({
+   ...invoice,customer_invoice_id:id,parent_invoice_id:1,created_at:date,remaining_balance_on_invoice:balance}))];
+  d.payments=[[1,2,100,paid],[2,3,-100,feb],[3,4,20,replaced]].map(([id,invoiceId,amount,date])=>({
+   ...check(id,amount),customer_invoice_id:invoiceId,payment_date:date,created_at:date}));
+  d.payments[1].note='[reversal of payment #1] NSF';
+  d.derivations=[{as_of:mar,exact_reductions:[{paymentId:1,invoiceId:1,amountCents:2000}],
+   manifest:{sources:d.invoices,paymentSources:d.payments}}];
+  expect(report(d).totals).to.include({collected:100,applied_receipts:100,unattributed:0});
+ });
+ it('reverses a $30 pending check on the obligations reopened by the February NSF',()=>{
+  const d=fixture(),dec='2024-12-15';
+  d.options.start=dec;
+  const opening={...d.invoices[0],customer_invoice_id:4,invoice_date:dec,created_at:dec,total_charges:10};
+  d.invoices.push(opening);
+  d.invoices[0].beginning_balance=10;
+  d.invoices[1].beginning_balance=0;
+  d.obligations.push({...base,obligation_id:4,original_invoice_id:4,source_kind:'legacy_reconstructed'});
+  const pending={...check(1,30),customer_invoice_id:null,payment_date:'2025-01-02'};
+  d.derivations=[{as_of:'2025-01-03',exact_reductions:[],manifest:{sources:[opening],paymentSources:[pending]}}];
+  d.issues=[{invoice_id:1,issued_at:jan,payload:{payments:{allPaymentRecords:[pending]}}}];
+  d.payments=[{...pending,customer_invoice_id:1},{...check(2,-30),note:'[reversal of payment #1] NSF'}];
+  for(const [appId,invoiceId,amount] of [[1,4,10],[2,1,20]]){
+   d.applications.push(application(appId,invoiceId,amount,{source_kind:'legacy_pending_payment',
+    source_key:`issue-pending/1/${invoiceId}`,effective_date:jan,carrying_invoice_id:1}));
+   d.obligations.push({...base,obligation_id:4+appId,original_invoice_id:invoiceId,amount,effective_date:feb,
+    source_kind:'legacy_reconstructed',source_key:`legacy-payment-reversal/2/legacy_reconstructed/${appId}`});
+  }
+  const before=structuredClone(d);
+  before.options.end=before.options.asOf='2025-01-31';
+  expect(report(before).totals).to.include({collected:30,applied_receipts:30,cash_reversed:0});
+  const r=report(d);
+  expect(r.totals).to.include({gross_cash_received:30,cash_reversed:30,collected:0,applied_receipts:0,unattributed:0});
+  expect(r.events.filter(e=>e.amount<0).map(e=>[e.invoice_id,e.amount])).to.have.deep.members([[4,-10],[1,-20]]);
+  expect(r.cohorts.map(c=>c.collected)).to.deep.equal([0,0,0]);
+ });
  it('assigns a $20 write-off to January and restores its collectible charges at reversal',()=>{
   const d=fixture();
   d.payments=[check(1,100)];

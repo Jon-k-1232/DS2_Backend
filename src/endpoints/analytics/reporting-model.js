@@ -5,6 +5,7 @@ const { finish, runBatches, mapRows, filterRows } = require('../../utils/coopera
 const { billedHours } = require('../../utils/timeAmounts');
 const context = require('../billingEntities/entity-context');
 const { ruleError, parseReversalOf } = require('../payments/ledger-helpers');
+const { openingAt } = require('../payments/legacy-obligations');
 const { day, date, today, utcTimestamp } = require('../payments/receipt-values');
 const { billingDateToday } = require('../invoice/billingDate');
 const round = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
@@ -99,8 +100,8 @@ const PROJECTIONS={
  retainers:'retainer_id,parent_retainer_id,customer_id,billing_entity_id,starting_amount,form_of_payment,created_at',
  retainerEvents:'event_id,customer_id,billing_entity_id,root_retainer_id,kind,amount,balance_delta,event_date,created_at',
  transfers:'transfer_id,billing_entity_id,source_retainer_id,destination_retainer_id,amount,created_at',
- derivations:"derivation_id,billing_entity_id,manifest->'exactReductions' AS exact_reductions,created_at",
- obligations:'obligation_id,billing_entity_id,original_invoice_id,source_kind,created_at',
+ derivations:"derivation_id,billing_entity_id,as_of,manifest->'exactReductions' AS exact_reductions,created_at",
+ obligations:'obligation_id,billing_entity_id,original_invoice_id,source_kind,source_key,amount,effective_date,created_at',
  applications:'application_id,customer_id,billing_entity_id,obligation_id,receipt_id,credit_id,amount,direction,reversal_of,source_kind,source_key,compatibility_payment_id,compatibility_writeoff_id,carrying_invoice_id,effective_date,reason,created_at',
  receipts:'receipt_id,customer_id,billing_entity_id,amount,receipt_date,source_kind,created_at',
  creditLots:'credit_id,origin_receipt_id,customer_id,billing_entity_id,amount,kind,source_key,effective_date,created_at',
@@ -168,6 +169,11 @@ async function load(db, accountId, input = {}, {periodEvents = false, heldTracke
     bindings.push(attributedTables);
    }
    let columns = PROJECTIONS[name];
+   if (name === 'derivations') {
+    // Only historical openings need the source rows frozen at conversion.
+    columns += ',CASE WHEN as_of > ?::date THEN manifest END AS manifest';
+    bindings.unshift(o.asOf);
+   }
    if (reportName && name === 'jobs' && reportName !== 'jobBudgets') {
     // Only the job's existence and owner determine whether work is eligible.
     columns = 'customer_job_id,customer_id';
@@ -554,10 +560,11 @@ function* prepareCollections(d,docs,rootFor) {
  const receipts=map(d.receipts,'receipt_id');
  for(const e of d.receiptEvents.filter(e=>valid(e) && ['reversed','cancelled'].includes(e.kind))){const r=receipts.get(String(e.receipt_id));if(r?.source_kind==='manual')d.cashEvents.push({date:day(e.effective_date),customer_id:e.customer_id,billing_entity_id:e.billing_entity_id,amount:-cents(r.amount),kind:'cash reversal',source:`receipt-event/${e.event_id}`});}
  d.collectionEvents=[];
- const pendingBudgets=new Map();
+ const pendingBudgets=new Map(),pendingPayments=new Set();
  for(const doc of d.documents){
   const rows=doc.payload.payments?.allPaymentRecords || doc.payload.payments?.paymentRecords || [];
   const eligible=rows.filter(p=>!p.customer_invoice_id || !docs.has(String(rootFor(p.customer_invoice_id)?.customer_invoice_id)));
+  if(pendingInvoices.has(String(doc.id)))for(const p of eligible)pendingPayments.add(p.payment_id);
   if(eligible.length)pendingBudgets.set(doc.id,{cash:sum(eligible,p=>paymentCash.get(p.payment_id)||0),retainer:-sum(eligible.filter(p=>p.retainer_id),p=>cents(p.payment_amount)),total:-sum(eligible,p=>cents(p.payment_amount))});
  }
  const applicationFunding=new Map(),creditUsed=new Map();
@@ -596,7 +603,22 @@ function* prepareCollections(d,docs,rootFor) {
  }
  const exactReductions=new Map();
  for(const derivation of d.derivations || []){
-  for(const split of derivation.exact_reductions || [])exactReductions.set(split.paymentId,split);
+  const splits=derivation.as_of && o.asOf<day(derivation.as_of)
+   ? openingAt(derivation.manifest,o).exactReductions : derivation.exact_reductions;
+  for(const split of splits || [])exactReductions.set(split.paymentId,split);
+ }
+ const reopenedByPayment=new Map();
+ for(const obligation of d.obligations){
+  yield;
+  const match=/^legacy-payment-reversal\/(\d+)\/(?:legacy_reconstructed|legacy_unresolved)(?:\/(\d+))?$/.exec(obligation.source_key);
+  if(!match)continue;
+  const reversalId=Number(match[1]);
+  const originalApplication=apps.get(match[2]);
+  const target=obligations.get(String(originalApplication?.obligation_id)) || obligation;
+  const unresolved=target.source_kind==='legacy_unresolved';
+  if(!reopenedByPayment.has(reversalId))reopenedByPayment.set(reversalId,[]);
+  reopenedByPayment.get(reversalId).push({amount:cents(obligation.amount),date:day(obligation.effective_date),
+   invoiceId:unresolved?null:obligation.original_invoice_id,unresolved});
  }
  const allocatedWriteoffs=new Set(), mixedCarriers=new Map();
  for(const doc of d.documents){
@@ -640,14 +662,31 @@ function* prepareCollections(d,docs,rootFor) {
  }
  for(const p of d.payments.filter(valid)){
   yield;
-  if(manualPosting(p) || linkedPayments.has(p.payment_id) || !p.customer_invoice_id || ['Receipt application','Receipt credit'].includes(p.form_of_payment))continue;
+  if(manualPosting(p) || linkedPayments.has(p.payment_id) || pendingPayments.has(p.payment_id) || ['Receipt application','Receipt credit'].includes(p.form_of_payment))continue;
   const originalId=Number(p.payment_amount)>0?parseReversalOf(p.note)?.paymentId:null;
+  const cash=paymentCash.get(p.payment_id)||0;
+  if(pendingPayments.has(originalId)){
+   // Issuance applied this check to debt and may have left excess as credit.
+   // Only the obligations reopened by this NSF undo a collection.
+   const face=cents(p.payment_amount);
+   let restored=0;
+   for(const {date,amount,invoiceId,unresolved} of reopenedByPayment.get(p.payment_id) || []){
+    const pieceCash=Math.round((restored+amount)*cash/face)-Math.round(restored*cash/face);
+    restored+=amount;
+    const doc=docs.get(String(invoiceId));
+    if(doc && date<=o.asOf)doc.collected+=pieceCash;
+    d.collectionEvents.push({date,customer_id:p.customer_id,billing_entity_id:p.billing_entity_id,invoice_id:invoiceId,
+     cash:pieceCash,noncash:-amount-pieceCash,amount:-amount,kind:'legacy pending payment reversal',
+     source:p.retainer_id?'retainer_draw':'legacy_payment',payment_id:p.payment_id,unresolved,unattributed:doc?0:pieceCash});
+   }
+   continue;
+  }
+  if(!p.customer_invoice_id)continue;
   const original=payments.get(String(originalId));
   const split=exactReductions.get(originalId || p.payment_id);
   const doc=docs.get(String(split?.invoiceId ?? rootFor(original?.customer_invoice_id || p.customer_invoice_id)?.customer_invoice_id));
   if(!doc)continue;
-  if(pendingInvoices.has(String(doc.id)))continue;
-  const cash=paymentCash.get(p.payment_id)||0,mixed=mixedCarriers.get(doc.id);
+  const mixed=mixedCarriers.get(doc.id);
   const event={date:day(p.payment_date)>doc.date?day(p.payment_date):doc.date,customer_id:p.customer_id,billing_entity_id:p.billing_entity_id,invoice_id:doc.id,cash,noncash:-cents(p.payment_amount)-cash,amount:-cents(p.payment_amount),kind:mixed?'legacy mixed carrier':'legacy exact invoice link',source:p.retainer_id?'retainer_draw':'legacy_payment',payment_id:p.payment_id};
   d.collectionEvents.push(event);
   if(event.date>o.asOf)continue;

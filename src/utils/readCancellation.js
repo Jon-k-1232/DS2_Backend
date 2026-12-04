@@ -70,20 +70,144 @@ const readHandler = handler => {
 // pg executes one statement at a time per backend. Submit parallel snapshot reads
 // in order so an abort cancels the active statement and skips queued statements.
 const pending = new WeakMap();
-function queryRead(client, connection, signal, execute) {
+
+// Knex opens a second connection for pg_cancel_backend. Bound both opening it and
+// its acknowledgement so a stalled cancel cannot pin the transaction, pool slot or
+// heavy-gate slot of the read it was meant to stop.
+const CANCEL_TIMEOUT_MS = 5000;
+
+// The cancel attempt is abandoned, so the backend may still be running the
+// statement. Make sure this connection is never returned to the pool (Knex
+// validates __knex__disposed on release) and drop its socket so the server
+// stops the statement. Nulling processID is only a backstop for a cancel that has
+// not yet read it; it cannot retract a PID already bound into a sent statement, which
+// is why the cancel transport is closed first (see startCancellation).
+function discardConnection(connection, reason) {
+   connection.__knex__disposed = reason;
+   try {
+      connection.processID = null;
+   } catch {
+      // A read-only processID leaves statement_timeout and the socket close as the bounds.
+   }
+   try {
+      const stream = connection.connection?.stream;
+      if (typeof stream?.destroy === 'function') stream.destroy();
+      else if (typeof connection.end === 'function') connection.end();
+   } catch {
+      // Already closed; disposal above still keeps it out of the pool.
+   }
+}
+
+function closeTransport(raw) {
+   try {
+      const stream = raw?.connection?.stream;
+      if (typeof stream?.destroy === 'function') stream.destroy();
+      else if (typeof raw?.end === 'function') Promise.resolve(raw.end()).catch(() => {});
+   } catch {
+      // Already closed.
+   }
+}
+
+// Run client.cancelQuery on a scoped view of the client. Knex's cancelQuery acquires
+// its own connection through this.acquireRawConnection(), which builds a driver
+// Client and then connects it. The scoped driver subclass (a) gives that Client a
+// driver-enforced connect timeout within the cancellation deadline and (b) records it
+// at construction, before its handshake starts, so the deadline can destroy a socket
+// whose handshake never settles. A connection that arrives after abandon() is closed
+// instead of used, so the cancel statement is never submitted late.
+function startCancellation(client, connection, timeoutMs) {
+   const opened = new Set();
+   let abandoned = false;
+   const track = raw => {
+      if (abandoned) closeTransport(raw);
+      else opened.add(raw);
+   };
+   const scoped = Object.create(client);
+   const Base = client.driver?.Client;
+   if (typeof Base === 'function') {
+      const boundConnect = config => {
+         // Copy descriptors, not enumerable values: Knex hides the password as a
+         // non-enumerable property that a spread would silently drop.
+         const source = typeof config === 'string' ? { connectionString: config } : config ?? {};
+         const existing = Number(source.connectionTimeoutMillis);
+         // Replace the timeout entry in the descriptor map rather than redefining it on the
+         // copy: frozen settings carry a non-configurable entry that cannot be redefined.
+         const descriptors = {
+            ...Object.getOwnPropertyDescriptors(source),
+            connectionTimeoutMillis: {
+               value: existing > 0 ? Math.min(existing, timeoutMs) : timeoutMs,
+               enumerable: true, writable: true, configurable: true
+            }
+         };
+         return Object.create(Object.getPrototypeOf(source), descriptors);
+      };
+      class CancelClient extends Base {
+         constructor(config, ...rest) {
+            super(boundConnect(config), ...rest);
+            track(this);
+         }
+      }
+      scoped.driver = Object.create(client.driver, { Client: { value: CancelClient } });
+   }
+   scoped.acquireRawConnection = async function (...args) {
+      const raw = await client.acquireRawConnection.apply(scoped, args);
+      if (abandoned) {
+         closeTransport(raw);
+         throw new Error('Read cancellation abandoned');
+      }
+      opened.add(raw);
+      return raw;
+   };
+   const done = new Promise(start => start(scoped.cancelQuery(connection)));
+   done.then(() => opened.clear(), () => opened.clear());
+   const abandon = () => {
+      abandoned = true;
+      for (const raw of opened) closeTransport(raw);
+      opened.clear();
+   };
+   return { done, abandon };
+}
+
+function queryRead(client, connection, signal, execute, { cancelTimeoutMs = CANCEL_TIMEOUT_MS } = {}) {
    const previous = pending.get(connection);
    const run = async () => {
       checkCancelled(signal);
       let cancellation;
+      const abandoned = Promise.withResolvers();
+      abandoned.promise.catch(() => {});
+      const targetSettled = Promise.withResolvers();
       const abort = () => {
-         cancellation = client.cancelQuery(connection).catch(() => {
-            // SET LOCAL statement_timeout also bounds the query if cancellation fails.
-            console.debug('[db] Unable to interrupt disconnected read');
+         cancellation = new Promise(resolve => {
+            let timer, attempt;
+            const finish = () => {
+               clearTimeout(timer);
+               resolve();
+            };
+            timer = setTimeout(() => {
+               console.warn('[db] Timed out interrupting disconnected read; discarding its connection');
+               // Close the cancel transport, then discard the target, both before the slot is released.
+               attempt?.abandon();
+               discardConnection(connection, 'Read cancellation timed out');
+               abandoned.reject(new CancelledError());
+               finish();
+            }, cancelTimeoutMs);
+            // A synchronous throw from cancelQuery rejects done like any other failure.
+            attempt = startCancellation(client, connection, cancelTimeoutMs);
+            attempt.done.then(finish, () => {
+               // A failed cancel leaves the statement running. Keep the deadline armed until
+               // the target settles, so a stalled statement is still discarded at the bound.
+               // SET LOCAL statement_timeout also bounds the query if cancellation fails.
+               console.debug('[db] Unable to interrupt disconnected read');
+               targetSettled.promise.then(finish);
+            });
          });
       };
       signal.addEventListener('abort', abort, { once: true });
       try {
-         return await execute();
+         // A synchronous throw from execute rejects like any other failure.
+         const target = new Promise(start => start(execute()));
+         target.then(targetSettled.resolve, targetSettled.resolve);
+         return await Promise.race([target, abandoned.promise]);
       } finally {
          signal.removeEventListener('abort', abort);
          // Keep the backend pinned until pg_cancel_backend has been acknowledged.

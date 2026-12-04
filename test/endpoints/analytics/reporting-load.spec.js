@@ -7,7 +7,7 @@ const {performanceCsv} = require('../../../src/endpoints/analytics/reporting-exp
 
 const cutoff = {year:2025, asOf:'2025-12-31', recordedThrough:'2025-12-31T23:59:59Z'};
 const beginSql = 'BEGIN TRANSACTION ISOLATION LEVEL repeatable read READ ONLY;';
-const tableRead = /FROM \(SELECT (.+) FROM "public"\."(\w+)" WHERE account_id=\$1(?: AND .+)?\) r$/s;
+const tableRead = /FROM \(SELECT (.+) FROM "public"\."(\w+)" WHERE account_id=\$(\d+)(?: AND .+)?\) r$/s;
 
 // Exercise Knex's actual transaction callbacks, pool and audit-context query
 // hooks. Only the PG connections are fakes. No server or sockets are involved.
@@ -49,7 +49,7 @@ describe('analytics snapshot loader', () => {
   const reads = calls.filter(c => tableRead.test(c.sql));
   expect(reads).to.have.length(31);
   expect(new Set(reads.map(c => c.sql.match(tableRead)[2])).size).to.equal(31);
-  for (const c of reads) expect(c.values[0]).to.equal(17);
+  for (const c of reads) expect(c.values[Number(c.sql.match(tableRead)[3])-1]).to.equal(17);
   expect(reads.find(c => c.sql.match(tableRead)[2] === 'invoice_issues').sql).to.include('invoice_date <= $3');
   expect(db.client.pool.numUsed()).to.equal(0);
  });
@@ -70,6 +70,8 @@ describe('analytics snapshot loader', () => {
   expect(read('timesheet_entries').sql).to.include('date <= $3');
   expect(read('invoice_issues').sql).not.to.include('invoice_date <=');
   expect(read('ar_derivations').sql).to.include("manifest->'exactReductions' AS exact_reductions");
+  expect(read('ar_derivations').sql).to.include('CASE WHEN as_of > $1::date THEN manifest END AS manifest');
+  expect(read('ar_derivations').values[0]).to.equal(input.asOf);
   expect(read('customer_invoices').sql).to.include('beginning_balance');
   expect(read('ar_obligations').sql).to.include('source_kind');
   expect(read('ar_applications').sql).to.include('compatibility_writeoff_id');

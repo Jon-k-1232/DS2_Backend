@@ -60,7 +60,23 @@ const auditQuery = async function auditQuery(connection, query) {
       if(/^\s*set\s+transaction\b/i.test(sql) && /read\s+(only|write)/i.test(sql))connection.__ds2AuditReadOnly=/read\s+only/i.test(sql);
       const result=await originalQuery.call(this, connection, query);
       if (connection.__ds2AuditReadOnly && currentSignal() && /^\s*(begin|set\s+transaction)\b/i.test(sql)) {
-         await originalQuery.call(this, connection, readTimeout);
+         try {
+            await originalQuery.call(this, connection, readTimeout);
+         } catch (error) {
+            // Knex treats a failed BEGIN as "no transaction" and releases the connection
+            // without ROLLBACK, so the open transaction would leak into the pool.
+            // A failed SET TRANSACTION is a failure inside a transaction Knex rolls back itself.
+            if (/^\s*begin\b/i.test(sql)) {
+               try {
+                  await originalQuery.call(this, connection, 'ROLLBACK');
+               } catch {
+                  connection.__knex__disposed = 'Rollback failed after read-only setup failure';
+               }
+               connection.__ds2AuditAccountLocked = null;
+               connection.__ds2AuditReadOnly = false;
+            }
+            throw error;
+         }
       }
       // PostgreSQL releases locks obtained inside a rolled-back savepoint.
       // Reacquire before the next business query even when the outer request
@@ -102,7 +118,12 @@ const auditQuery = async function auditQuery(connection, query) {
       await originalQuery.call(this, connection, 'COMMIT');
       return result;
    } catch (error) {
-      await originalQuery.call(this, connection, 'ROLLBACK');
+      // A failed rollback must not hide the original error or let the connection be reused.
+      try {
+         await originalQuery.call(this, connection, 'ROLLBACK');
+      } catch {
+         connection.__knex__disposed = 'Rollback failed after standalone statement failure';
+      }
       throw error;
    } finally {
       connection.__ds2AuditAccountLocked=null;connection.__ds2AuditReadOnly=false;
