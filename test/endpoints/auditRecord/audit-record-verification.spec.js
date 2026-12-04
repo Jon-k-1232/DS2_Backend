@@ -1,5 +1,5 @@
 'use strict';
-// Migration 064: which chain verification each Audit record path runs, and that an invalid
+// Which chain verification each Audit record path runs, and that an invalid
 // chain still blocks with 409 AUDIT_INTEGRITY_FAILED. No database: the knex stand-ins below
 // record the SQL and stop at the first query after verification.
 const service = require('../../../src/endpoints/auditRecord/audit-record-service');
@@ -18,7 +18,7 @@ const INVALID = { valid: false, failed_event_id: '33', checked_events: 9 };
 // Knex-shaped stand-in. `first()` returns the table's row; awaiting any other query either
 // resolves [] or rejects with STOP (so a valid history stops right after its verification).
 // raw() records every statement; verification statements take the next result from `results`.
-function fakeDb({ results = [], tables = {}, scope = 'outside', calls = [], onAwait = 'stop' } = {}) {
+function fakeDb({ results = [], tables = {}, scope = 'outside', calls = [], onAwait = 'stop', available = true } = {}) {
    const query = table => {
       const name = typeof table === 'string' ? table : Object.keys(table)[0];
       const chain = new Proxy({}, { get(_, prop) {
@@ -31,6 +31,7 @@ function fakeDb({ results = [], tables = {}, scope = 'outside', calls = [], onAw
    };
    const raw = async (sql, bindings) => {
       calls.push({ scope, sql, bindings, store: auditStorage.getStore() });
+      if (sql.includes('to_regprocedure')) return { rows: [{ available }] };
       if (/ds2_verify_audit/.test(sql)) {
          const next = results.shift();
          if (next instanceof Error) throw next;
@@ -40,9 +41,9 @@ function fakeDb({ results = [], tables = {}, scope = 'outside', calls = [], onAw
    };
    return Object.assign(query, { raw, calls });
 }
-const verifications = calls => calls.filter(c => /ds2_verify_audit/.test(c.sql || ''));
+const verifications = calls => calls.filter(c => /^SELECT (public\.)?ds2_verify_audit/.test(c.sql || ''));
 
-describe('Audit record verification modes (migration 064)', () => {
+describe('Audit record verification modes', () => {
    describe('service', () => {
       it('history verifies the full chain by default, through the checkpointing full function', async () => {
          const db = fakeDb({ results: [VALID], tables: { customers: CUSTOMER, audit_policy: POLICY } });
@@ -93,11 +94,20 @@ describe('Audit record verification modes (migration 064)', () => {
          }
       });
 
-      it('keeps verify() on the unchanged read-only full function for record checks', async () => {
-         const db = fakeDb({ results: [VALID] });
-         expect(await service.verify(db, 1)).to.deep.equal(VALID);
-         expect(verifications(db.calls).map(c => c.sql)).to.deep.equal(['SELECT ds2_verify_audit(?::integer) AS verification']);
-      });
+      for (const available of [true, false]) {
+         it(`uses the installed full verifier for record checks (070 available: ${available})`, async () => {
+            const db = fakeDb({ results: [VALID], available });
+            expect(await service.verify(db, 1)).to.deep.equal(VALID);
+            const name = available ? 'ds2_verify_audit_setbased' : 'ds2_verify_audit';
+            expect(verifications(db.calls).map(c => c.sql)).to.deep.equal([`SELECT public.${name}(?::integer) AS verification`]);
+         });
+
+         it(`archives the full result from the print snapshot (070 available: ${available})`, async () => {
+            const db = fakeDb({ results: [VALID], tables: { customers: CUSTOMER, audit_policy: POLICY }, onAwait: 'empty', available });
+            const data = await service.history(db, 1, 7, { verification: 'full-snapshot' });
+            expect(data.verification).to.deep.equal({ ...VALID, mode: 'full' });
+         });
+      }
    });
 
    describe('router', () => {
@@ -223,27 +233,45 @@ describe('Audit record verification modes (migration 064)', () => {
       it('POST records verifies the full chain inside the snapshot, stores its anchor, then checkpoints', async () => {
          const { calls, req } = app({ outside: [VALID] });
          const puts = printStubs(), seen = [];
+         let finishEvidence;
+         const pendingEvidence = new Promise(resolve => { finishEvidence = resolve; });
+         const put = storage.putObject;
+         storage.putObject = async key => {
+            await put(key);
+            if (key.endsWith('.json')) await pendingEvidence;
+         };
          service.history = async (trx, a, c, options) => { seen.push(options); return { verification: VALID, billing_entity_id: null, entries: [] }; };
          const res = response();
-         await handle('post', base + '/records')(req, res);
+         const send = res.send;
+         res.send = body => { calls.push({ op: 'send' }); return send.call(res, body); };
+         const printing = handle('post', base + '/records')(req, res);
+         try {
+            await new Promise(resolve => setImmediate(resolve));
+            expect(puts).to.have.length(2);
+            expect(calls.some(c => c.op === 'insert')).to.equal(false);
+         } finally {
+            finishEvidence();
+            await printing;
+         }
          expect(res.statusCode, JSON.stringify(res.body)).to.equal(201);
          expect(seen).to.have.length(1);
-         expect(seen[0]).to.include({ verification: 'full', limit: null, offset: 0 });
-         expect(puts).to.have.length(2);
+         expect(seen[0]).to.include({ verification: 'full-snapshot', limit: null, offset: 0 });
          expect(calls.filter(c => c.op === 'insert').map(c => c.table)).to.deep.equal(['audit_records']);
          // After the record is stored: one incremental checkpoint, outside any transaction.
          expect(verifications(calls).map(c => [c.scope, c.sql])).to.deep.equal([['outside', 'SELECT ds2_verify_audit_incremental(?::integer) AS verification']]);
-         expect(calls.findIndex(c => c.op === 'insert')).to.be.below(calls.findIndex(c => /ds2_verify_audit/.test(c.sql || '')));
+         const sent = calls.findIndex(c => c.op === 'send');
+         expect(calls.findIndex(c => c.op === 'insert')).to.be.below(sent);
+         expect(sent).to.be.below(calls.indexOf(verifications(calls)[0]));
       });
 
-      it('POST records: the in-snapshot full check is ds2_verify_audit_full_checkpoint, and an invalid chain is 409 with nothing stored', async () => {
+      it('POST records: the set-based full check refuses an invalid snapshot with 409 and nothing stored', async () => {
          const { calls, req } = app({ inside: [INVALID] });
          const puts = printStubs();
          const res = response();
          await handle('post', base + '/records')(req, res);
          expect(res.statusCode).to.equal(409);
          expect(res.body.code).to.equal('AUDIT_INTEGRITY_FAILED');
-         expect(verifications(calls).map(c => [c.scope, c.sql])).to.deep.equal([['snapshot', 'SELECT ds2_verify_audit_full_checkpoint(?::integer) AS verification']]);
+         expect(verifications(calls).map(c => [c.scope, c.sql])).to.deep.equal([['snapshot', 'SELECT public.ds2_verify_audit_setbased(?::integer) AS verification']]);
          expect(puts).to.deep.equal([]);
          expect(calls.filter(c => c.op === 'insert')).to.deep.equal([]);
       });
@@ -256,6 +284,7 @@ describe('Audit record verification modes (migration 064)', () => {
             const errors = []; console.error = (...args) => errors.push(args.join(' '));
             const res = response();
             await handle('post', base + '/records')(req, res);
+            await new Promise(resolve => setImmediate(resolve)); // allow the detached checkpoint to log
             console.error = saved.error;
             expect(res.statusCode).to.equal(201);
             expect(errors.some(e => e.includes('[audit]'))).to.equal(true);
