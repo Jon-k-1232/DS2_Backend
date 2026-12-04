@@ -818,6 +818,8 @@ const deletePaymentCore = (db, { accountId, paymentId, allowReversal = false }) 
          throw ruleError(`Payment #${paymentRecord.payment_id} is linked to invoice ${paymentInvoiceRecord.invoice_number} of a different customer. Contact an administrator to correct the link.`);
       }
 
+      if (!isReversal) await assertNotReversed(trx, accountId, paymentRecord, 'delete');
+
       // Refuse out-of-order deletion: snapshots created after this payment
       // already bake its reduction into their remaining balance, so removing
       // an earlier payment would leave the chain telling two different stories.
@@ -827,8 +829,6 @@ const deletePaymentCore = (db, { accountId, paymentId, allowReversal = false }) 
             throw ruleError('A newer payment or write-off has been applied to this invoice since this payment. Delete the newer entries first, then retry.');
          }
       }
-
-      if (!isReversal) await assertNotReversed(trx, accountId, paymentRecord, 'delete');
 
       // Retainer-funded payment: exactly the draw snapshot this payment created
       // (a child row of its own chain) — the retainer gets its balance back.

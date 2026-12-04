@@ -40,7 +40,7 @@ function fixture({ finalizeError, afterUpload, needsRecurring } = {}) {
    const service = isolated(root + 'statementDrafts/service', {
       [root + 'billingDate']: { billingDateToday: () => today },
       [root + '../billingEntities/entities-service']: { lockAccount: async () => {} },
-      [root + '../billingEntities/entity-context']: { requireEntity: async () => {}, run: (id, fn) => fn() },
+      [root + '../billingEntities/entity-context']: { requireEntity: async () => {}, run: (id, fn) => fn(), current: () => 2 },
       [root + '../billingEntities/invoice-entity']: { letterhead: async () => ({ account_id: 1,
          account_company_logo: Buffer.from([137,80,78,71]), entity_letterhead: { is_default: true } }) },
       [root + '../account/account-service']: { getAccount: async () => [{}] },

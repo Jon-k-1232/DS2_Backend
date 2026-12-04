@@ -1444,13 +1444,13 @@ describe('integration: ledger CRUD integrity (payments, write-offs, retainers, p
          const cust = await makeCustomer('nsf-guard');
          const day = daysAgo(2);
          const x = await makeParent(cust, { date: day, total: 100 });
-         await makeParent(cust, { date: day, total: 100 });
+         const sibling = await makeParent(cust, { date: day, total: 100 });
          const { payment } = await pay(cust, x.customer_invoice_id, 60);
          const { message } = await reverse(db, { accountId: A, userId: U, paymentId: payment.payment_id, reason: 'NSF' });
-         // The debt went back on the other same-day statement (most remaining), so the
-         // payment is still the latest entry on its own chain — only the reversal guard stops these:
-         expect(message).to.not.include(x.invoice_number);
+         expect(message).to.include(`$60.00 restored to ${x.invoice_number}.`);
          const reversal = await reversalOf(cust);
+         expect((await invoiceRow(reversal.customer_invoice_id)).parent_invoice_id).to.equal(x.customer_invoice_id);
+         expect(await childrenOf(sibling.customer_invoice_id)).to.be.empty;
          await rejects(deletePaymentCore(db, { accountId: A, paymentId: payment.payment_id }), `Payment #${payment.payment_id} has been reversed (reversal entry #${reversal.payment_id}). Delete the reversal first, then delete this payment.`);
          await rejects(editPayment(payment.payment_id, { unitCost: 50 }), 'Delete the reversal first, then edit this payment.');
          await editPayment(payment.payment_id, { unitCost: 60, note: 'memo only' });

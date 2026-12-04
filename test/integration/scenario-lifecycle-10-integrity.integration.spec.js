@@ -145,7 +145,8 @@ describe('scenario lifecycle I: legacy integrity and lock races (08-integrity-an
       ok(await (payment ? delPay(row) : s.del('/writeOffs/deleteWriteOffs/1/1', { writeOff: { writeoffID: row.writeoff_id } }))); await s.check(c, fundedState);
    });
    it('I no-root legacy chain refuses receipt and credit; orphan receipt cannot be reversed', async () => {
-      await corrupt([['customer_invoices', 'customer_invoice_id', inv.customer_invoice_id, { parent_invoice_id: inv.customer_invoice_id }]], async () => {
+      // A self-parent is a valid legacy root. Point at a missing parent to model a rootless chain.
+      await corrupt([['customer_invoices', 'customer_invoice_id', inv.customer_invoice_id, { parent_invoice_id: -1 }]], async () => {
          await s.reject(() => s.post('/payments/createPayment/1/1', { payment: s.payment(c, 10, { selectedInvoiceID: inv.customer_invoice_id }) }), /no invoices/);
          await s.reject(() => s.post('/writeOffs/createWriteOffs/1/1', { writeOff: s.credit(c, 10, { customerInvoiceID: inv.customer_invoice_id }) }), /no invoices/);
       }); await s.check(c, fundedState);
