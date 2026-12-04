@@ -12,14 +12,16 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, option
       const customerIDs = Object.keys(invoicesToCreateMap);
       const billingYear = Number(String(billingDate || billingDateToday()).slice(0, 4));
 
-      // invoice_date is NOT NULL. The newest parent marker therefore also supplies
-      // MAX(invoice_date), including when multiple parents share a billing day.
-      const [entity, lastInvoiceMarkerByCustomerID] = await timed('engine.markers', () => Promise.all([
+      // The DATE lookup drives the outstanding-invoice (rolling balance) logic; the MARKER lookup
+      // (newest parent row incl. its created_at timestamp) drives the payments / write-offs
+      // statement gate. Both stay separate service calls: Account Audit and the path matrix
+      // treat getLastInvoiceDatesByCustomerID as the engine's first boundary, and a failure
+      // there must surface (savepoint rollback / 500), not be bypassed. They load in parallel.
+      const [entity, lastInvoiceDateByCustomerID, lastInvoiceMarkerByCustomerID] = await timed('engine.markers', () => Promise.all([
          require('../../billingEntities/invoice-entity').selected(db, accountID),
+         invoiceService.getLastInvoiceDatesByCustomerID(db, accountID, customerIDs),
          invoiceService.getLastInvoiceMarkersByCustomerID(db, accountID, customerIDs)
       ]));
-      const lastInvoiceDateByCustomerID = Object.fromEntries(Object.entries(lastInvoiceMarkerByCustomerID)
-         .map(([id, marker]) => [id, marker.invoice_date]));
 
       // The credit/correction/receipt evidence needs only the business and the statement markers,
       // so it loads alongside the main inputs instead of after them.
