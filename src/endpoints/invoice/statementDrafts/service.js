@@ -112,8 +112,9 @@ async function pdf(db, accountId, draftId) {
 }
 
 async function transition(db, accountId, actor, draftId, status, why) {
-   const entityId = id(scope.current());
-   await lookup(db, accountId, draftId, entityId);
+   // The draft carries its own business. Approve and discard post no entityId, so the
+   // request scope is usually empty; when one is selected it must still match the draft.
+   const { billing_entity_id: entityId } = await lookup(db, accountId, draftId, scope.current());
    const patch = status === 'approved' ? { approved_by_user_id: actor, approved_at: db.fn.now() } : { discarded_reason: reason(why) };
    return db.transaction(async trx => {
       await lockAccount(trx, accountId, actor, patch.discarded_reason || 'Approve statement draft');
