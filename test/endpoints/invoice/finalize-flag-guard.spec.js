@@ -99,7 +99,7 @@ describe('sending a prepared draft for a flagged client', () => {
    const service = () => isolated(root + 'statementDrafts/service', {
       [root + 'billingDate']: { billingDateToday: () => today },
       [root + '../billingEntities/entities-service']: { lockAccount: async () => {} },
-      [root + '../billingEntities/entity-context']: { requireEntity: async () => {}, current: () => draft.billing_entity_id },
+      [root + '../billingEntities/entity-context']: { requireEntity: async () => {}, run: async (_entityId, fn) => fn(), current: () => draft.billing_entity_id },
       [root + '../billingEntities/invoice-entity']: { letterhead: async () => ({ account_id: 1, account_company_logo: Buffer.from([137, 80, 78, 71]), entity_letterhead: { is_default: true } }) },
       [root + '../account/account-service']: { getAccount: async () => [{}] },
       [root + '../timesheets/internal-customers']: { loadInternalCustomerIds: async () => new Set() },
