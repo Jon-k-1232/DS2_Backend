@@ -711,24 +711,13 @@ const invoiceService = {
    /**
     * Per-customer fingerprint of every ledger row a statement is priced from:
     * payments, write-offs, invoice rows, UNBILLED transactions and retainers.
-    * Each table contributes `count:md5(row versions, in id order)`, so ANY field
-    * change (amount, date, reference, note, active flag) changes the fingerprint
-    * — a `count|sum|max id` digest missed a payment date edit, a retainer top-up
-    * and an offsetting pair of edits. Read it inside the same snapshot as the
-    * pricing reads (billingSnapshot.readBillingSnapshot) and compare under the
-    * finalize lock (dataInsertionOrchestrator).
-    *
-    * A row version is the cheapest value that still changes on every write
-    * (none of these tables has an updated_at):
-    *   audited    id, business and the row's latest audit_events id — the capture
-    *              trigger (migration 026) records every insert/update/delete.
-    *   appendOnly id and business — UPDATE/DELETE is refused by an immutability
-    *              trigger (024, 038), so a new id is the only possible change.
-    *   full       every column. customer_invoices only: its entity view
-    *              (migration 032) substitutes cutover opening slices without
-    *              writing the invoice row, so no audit event marks that change.
-    * The business is the view's effective billing_entity_id, so a sidecar
-    * reclassification changes the fingerprint too.
+    * Each table contributes `count:md5(every column of every row, in id order)`,
+    * so ANY field change (amount, date, reference, note, active flag) changes
+    * the fingerprint — a `count|sum|max id` digest missed a payment date edit,
+    * a retainer top-up and an offsetting pair of edits — and restoring a row
+    * restores it. Read it inside the same snapshot as the pricing reads
+    * (billingSnapshot.readBillingSnapshot) and compare under the finalize lock
+    * (dataInsertionOrchestrator).
     *
     * The receipt/credit subledger has no entity view: in a business scope its
     * queries are filtered to the selected billing_entity_id here, so activity in
@@ -738,30 +727,16 @@ const invoiceService = {
       if (!customerIDs.length) return {};
       const ids = customerIDs.map(Number);
       const entityId = require('../billingEntities/entity-context').current();
-      const q = async (table, idColumn, version, { extraWhere, subledger = false } = {}) => {
-         const id = `ledger.${idColumn}`;
-         const business = "COALESCE(ledger.billing_entity_id::text, '')";
-         let rowData = {
-            full: 'to_jsonb(ledger)::text',
-            audited: `${id}::text || ':' || ${business} || ':' || COALESCE(ev.last_event_id::text, '')`,
-            appendOnly: `${id}::text || ':' || ${business}`
-         }[version];
-         if (table === 'customer_transactions' && options.workThroughDate) {
-            rowData += " || COALESCE((SELECT to_jsonb(o)::text FROM recurring_charge_occurrences o WHERE o.transaction_id=ledger.transaction_id), '')";
-         }
+      const q = async (table, idColumn, { extraWhere, subledger = false } = {}) => {
+         const rowData = table === 'customer_transactions' && options.workThroughDate
+            ? "to_jsonb(ledger)::text || COALESCE((SELECT to_jsonb(o)::text FROM recurring_charge_occurrences o WHERE o.transaction_id=ledger.transaction_id), '')"
+            : 'to_jsonb(ledger)::text';
          const query = db({ ledger: table })
             .select('ledger.customer_id')
-            .select(db.raw(`count(*)::text || ':' || md5(string_agg(${rowData}, '|' ORDER BY ??)) AS fp`, [id]))
+            .select(db.raw(`count(*)::text || ':' || md5(string_agg(${rowData}, '|' ORDER BY ??)) AS fp`, [`ledger.${idColumn}`]))
             .where('ledger.account_id', accountID)
             .whereIn('ledger.customer_id', ids)
             .groupBy('ledger.customer_id');
-         if (version === 'audited') {
-            // One pass over these clients' audit events per table. The latest event of a
-            // row always carries the row's current customer_id (ds2_audit_customer).
-            const lastEvents = db('audit_events').select('entity_id').max({ last_event_id: 'event_id' })
-               .where({ account_id: Number(accountID), entity: table }).whereIn('customer_id', ids).groupBy('entity_id');
-            query.leftJoin(lastEvents.as('ev'), function () { this.on(db.raw(`ev.entity_id = ${id}::text`)); });
-         }
          if (subledger && entityId != null) query.where('ledger.billing_entity_id', entityId);
          if (extraWhere) extraWhere(query);
          const rows = await query;
@@ -769,21 +744,21 @@ const invoiceService = {
       };
       const subledger = { subledger: true };
       const fingerprints = await Promise.all([
-         q('customer_payments', 'payment_id', 'audited'),
-         q('customer_writeoffs', 'writeoff_id', 'audited'),
-         q('customer_invoices', 'customer_invoice_id', 'full'),
-         q('customer_transactions', 'transaction_id', 'audited', { extraWhere: query => {
+         q('customer_payments', 'payment_id'),
+         q('customer_writeoffs', 'writeoff_id'),
+         q('customer_invoices', 'customer_invoice_id'),
+         q('customer_transactions', 'transaction_id', { extraWhere: query => {
             query.whereNull('ledger.customer_invoice_id');
             if (options.workThroughDate) require('./workPeriod').restrictWork(query, db, 'ledger', options);
          } }),
-         q('customer_retainers_and_prepayments', 'retainer_id', 'audited'),
-         q('retainer_events', 'event_id', 'appendOnly'),
-         q('payment_receipts', 'receipt_id', 'appendOnly', subledger),
-         q('ar_obligations', 'obligation_id', 'appendOnly', subledger),
-         q('ar_applications', 'application_id', 'appendOnly', subledger),
-         q('client_credit_lots', 'credit_id', 'appendOnly', subledger),
-         q('client_credit_events', 'event_id', 'appendOnly', subledger),
-         q('receipt_events', 'event_id', 'appendOnly', subledger)
+         q('customer_retainers_and_prepayments', 'retainer_id'),
+         q('retainer_events', 'event_id'),
+         q('payment_receipts', 'receipt_id', subledger),
+         q('ar_obligations', 'obligation_id', subledger),
+         q('ar_applications', 'application_id', subledger),
+         q('client_credit_lots', 'credit_id', subledger),
+         q('client_credit_events', 'event_id', subledger),
+         q('receipt_events', 'event_id', subledger)
       ]);
       return ids.reduce(
          (acc, id) => ({ ...acc, [id]: fingerprints.map(part => part[id] || '0').join('/') }),

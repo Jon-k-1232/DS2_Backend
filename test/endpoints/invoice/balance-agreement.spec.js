@@ -187,19 +187,13 @@ describe('getLedgerFingerprint', () => {
       for (const table of subledger) expect(read(queries, table).sql, table).to.not.include('"ledger"."billing_entity_id" = ?');
    });
 
-   it('hashes row versions instead of whole rows, except customer_invoices', async () => {
+   it('hashes every column of every row, so restoring a row restores the fingerprint', async () => {
       const { queries } = await fingerprint(3);
-      for (const table of ['customer_payments', 'customer_writeoffs', 'customer_transactions', 'customer_retainers_and_prepayments']) {
-         const q = read(queries, table);
-         expect(q.sql, table).to.include('from "audit_events"').and.include('max("event_id") as "last_event_id"')
-            .and.include('ev.last_event_id').and.not.include('to_jsonb(ledger)');
-         expect(q.bindings.slice(0, 3), table).to.deep.equal([1, table, 7]);
+      for (const table of [...scoped, ...subledger]) {
+         const { sql } = read(queries, table);
+         expect(sql, table).to.include('md5(string_agg(to_jsonb(ledger)::text');
+         // A write counter (audit event id, updated_at) never returns to its old value.
+         expect(sql, table).to.not.include('audit_events');
       }
-      for (const table of ['retainer_events', ...subledger]) {
-         const q = read(queries, table);
-         expect(q.sql, table).to.not.include('to_jsonb(ledger)').and.not.include('audit_events').and.include('ledger.billing_entity_id::text');
-      }
-      // Its entity view substitutes cutover opening slices without writing the row.
-      expect(read(queries, 'customer_invoices').sql).to.include('to_jsonb(ledger)::text').and.not.include('audit_events');
    });
 });
