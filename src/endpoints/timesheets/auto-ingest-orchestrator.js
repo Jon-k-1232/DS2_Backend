@@ -1,3 +1,4 @@
+const { pendingEntry } = require('./tracker-posting');
 const { clientSafeMessage } = require('../../utils/clientError');
 const { businessIncrement } = require('../billingRules/billingRules-service');
 const { computeTimeAmounts } = require('../../utils/timeAmounts');
@@ -476,16 +477,18 @@ const _writeSuggestion = async (db, { accountId, entryId, sanitizedNotes, sugges
 // Returns true when the entry was held; false when it had already been
 // processed (by a concurrent run or a reviewer) — an applied entry is never
 // downgraded back to a hold.
-const _holdEntry = async (db, { entryId, accountId, holdReason, suggestion, suggestedCustomer, employeeMatch = null, sanitizedNotes, holdDetail = null, evidence = null }) => {
+const _holdEntry = async (db, { entry, accountId, holdReason, suggestion, suggestedCustomer, employeeMatch = null, sanitizedNotes, holdDetail = null, evidence = null }) => {
+   const entryId = entry.timesheet_entry_id;
+   const payload = _safePayload(suggestion, suggestedCustomer, holdDetail, evidence);
+   const review = entry.ai_payload?.review;
    let held = false;
    await db.transaction(async trx => {
-      const updated = await trx('timesheet_entries')
-         .where({ timesheet_entry_id: entryId, account_id: accountId, is_processed: false })
+      const updated = await pendingEntry(trx, accountId, entry)
          .update({
             hold_reason: holdReason,
             ai_attempted_at: new Date(),
-            ai_payload: _safePayload(suggestion, suggestedCustomer, holdDetail, evidence),
-            suggested_customer_id: suggestedCustomer ? suggestedCustomer.customerId : null,
+            ai_payload: review ? { ...JSON.parse(payload), review } : payload,
+            suggested_customer_id: review?.overrides?.customer_id ?? suggestedCustomer?.customerId ?? null,
             ...(employeeMatch && { matched_user_id: trx.raw('coalesce(matched_user_id, ?)', [employeeMatch.userId]) })
          })
          .returning('timesheet_entry_id');
@@ -580,9 +583,11 @@ const _holdError = (holdReason, holdDetail = null) => {
 
 const _autoInsertEntry = async (db, { entry, accountId, userId, suggestion, customerMatch, employeeMatch, sanitizedNotes, customerPatterns = null, overrides = null, internalCustomerIds = null, catalogs, business, config = judgeConfig, bedrockInvoker }) => {
    const ov = overrides || {};
-   const reviewerAssisted = Object.keys(ov).length > 0;
+   const reviewerAssisted = entry.ai_payload?.review?.corrected_work === true || Object.keys(ov).length > 0;
+   const txnDate = ov.transaction_date ? _toISODate(ov.transaction_date) : _toISODate(entry.date);
+   const postingEntry = { ...entry, date: txnDate };
    // Reviewer overrides win when present — otherwise fall back to deterministic picker
-   const resolution = ov.customer_job_id ? null : await _resolveCustomerJob(db, accountId, customerMatch.customerId, entry, {
+   const resolution = ov.customer_job_id ? null : await _resolveCustomerJob(db, accountId, customerMatch.customerId, postingEntry, {
       workDescId: suggestion && suggestion.suggested_general_work_description_id,
       patterns: customerPatterns, withSource: config.mode !== 'off'
    });
@@ -593,13 +598,12 @@ const _autoInsertEntry = async (db, { entry, accountId, userId, suggestion, cust
       throw _holdError(HOLD_REASONS.MISSING_REQUIRED_FIELD, { reason: 'invalid_duration', duration_minutes: Number.isFinite(minutesValue) ? minutesValue : null });
    }
    const employee = (await db('users').where({ user_id: employeeMatch.userId }).select('billing_rate').first()) || {};
-   const txnDate = ov.transaction_date ? _toISODate(ov.transaction_date) : _toISODate(entry.date);
    const internalCustomer = Boolean(internalCustomerIds && internalCustomerIds.has(Number(customerMatch.customerId)));
    const billability = billabilityDecision({ entry, suggestion, customerPatterns, internalCustomer,
       staffNames: staffFirstNames(catalogs && catalogs.employees) });
    const isTransactionBillable = billability.billable;
    const jobArgs = { accountId, customerId: customerMatch.customerId, userId,
-      entry: { ...entry, date: txnDate }, pick: resolution, overrideId: ov.customer_job_id };
+      entry: postingEntry, pick: resolution, overrideId: ov.customer_job_id };
    let evidence;
    const manual = ov.customer_id && ov.customer_job_id && ov.general_work_description_id;
    if (config.mode !== 'off' && !manual) {
@@ -623,8 +627,7 @@ const _autoInsertEntry = async (db, { entry, accountId, userId, suggestion, cust
       // lock + `is_processed = false` predicate means two concurrent runs (upload
       // kickoff + "Process pending", a double-clicked reprocess, ...) cannot both
       // insert: the loser updates 0 rows and rolls back.
-      const claimed = await trx('timesheet_entries')
-         .where({ timesheet_entry_id: entry.timesheet_entry_id, account_id: accountId, is_processed: false, is_deleted: false })
+      const claimed = await pendingEntry(trx, accountId, entry)
          .update({
             is_processed: true,
             hold_reason: null,
@@ -734,14 +737,15 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
    const activeEntity=entityId && await db('billing_entities').where({account_id:accountId,billing_entity_id:entityId,active:true}).first();
    if (!activeEntity) {
       const holdReason = matches.length > 1 ? 'entity_ambiguous' : 'entity_unknown';
-      const updated = await db('timesheet_entries').where({account_id:accountId,timesheet_entry_id:entry.timesheet_entry_id,is_processed:false})
+      const updated = await pendingEntry(db, accountId, entry)
          .update({
             hold_reason: holdReason,
             // ai_attempted_at must stay untouched: pending retries use its null value.
             ai_payload: db.raw("coalesce(ai_payload, '{}'::jsonb) || jsonb_build_object('entity_hold_epoch', floor(extract(epoch FROM now()))::bigint)")
          });
+      if (!updated) return _skipped(entry.timesheet_entry_id);
       await require('../billingEntities/entities-service').captureTrackerReviews(db,[{...entry,billing_entity_id:null}]);
-      if (updated) metrics.outcome(db, 'ai.held', { reason: holdReason });
+      metrics.outcome(db, 'ai.held', { reason: holdReason });
       return {entryId:entry.timesheet_entry_id,decision:'hold',reason:holdReason,costUsd:0};
    }
    await require('../billingEntities/entity-context').requireEntity(db, accountId, entityId);
@@ -750,14 +754,14 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
    // matching/inference for the fields the reviewer corrected. Fields not in
    // overrides flow through normal AI logic. This lets the reviewer fix just
    // the broken field instead of rebuilding the whole row by hand.
-   const ov = overrides || {};
+   const ov = { ...overrides, ...entry.ai_payload?.review?.overrides };
 
    const employeeMatch = _resolveEmployeeMatch(entry, catalogs, ov);
 
    const cap = catalogs.account && catalogs.account.ai_daily_cost_cap_usd ? Number(catalogs.account.ai_daily_cost_cap_usd) : null;
    if (cap && costSoFarUsd >= cap) {
       const held = await _holdEntry(db, {
-         entryId: entry.timesheet_entry_id,
+         entry,
          accountId,
          holdReason: HOLD_REASONS.AI_COST_CAP_REACHED,
          suggestion: null,
@@ -899,7 +903,7 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
          suggestionCost += err.evidence?.judge.cost_usd || 0;
          const holdReason = err.holdReason || HOLD_REASONS.MISSING_REQUIRED_FIELD;
          const held = await _holdEntry(db, {
-            entryId: entry.timesheet_entry_id,
+            entry,
             accountId,
             holdReason,
             suggestion,
@@ -915,7 +919,7 @@ const processEntry = async ({ db, accountId, userId, entry, catalogs, fewShots, 
    }
 
    const held = await _holdEntry(db, {
-      entryId: entry.timesheet_entry_id,
+      entry,
       accountId,
       holdReason: decision.reason,
       suggestion,
@@ -953,7 +957,7 @@ const processEntries = async ({ db, accountId, userId, entryIds, overridesByEntr
    catalogs.confirmedAliases = await _loadConfirmedAliases(db, accountId);
    catalogs.internalCustomerIds = await loadInternalCustomerIds(db, accountId, { customers: catalogs.customers });
    catalogs.patternsCache = new Map();
-   const needsCategorization = entries.some(entry => !overridesByEntryId?.[entry.timesheet_entry_id]?.general_work_description_id);
+   const needsCategorization = entries.some(entry => !(entry.ai_payload?.review?.overrides?.general_work_description_id || overridesByEntryId?.[entry.timesheet_entry_id]?.general_work_description_id));
    const fewShots = needsCategorization ? await _loadFewShots(db, accountId, catalogs.ordinaryWords) : [];
 
    let costSoFar = await _todayDailyCostUsd(db, accountId);
@@ -972,7 +976,7 @@ const processEntries = async ({ db, accountId, userId, entryIds, overridesByEntr
                let held = true;
                try {
                   held = await _holdEntry(db, {
-                     entryId: entry.timesheet_entry_id,
+                     entry,
                      accountId,
                      holdReason: HOLD_REASONS.BEDROCK_ERROR,
                      suggestion: null,

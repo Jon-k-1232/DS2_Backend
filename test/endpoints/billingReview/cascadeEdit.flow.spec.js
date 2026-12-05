@@ -104,6 +104,22 @@ describe('cascadeEdit applyTransactionEdit (flow)', () => {
    const parentRow = db => invoiceRows(db).find(r => r.customer_invoice_id === 300);
    const adjustmentRows = db => invoiceRows(db).filter(r => /\[adjustment:/.test(r.notes || ''));
 
+   it('edits the billable flag locally with AI off even when the transaction has notes', async () => {
+      const comprehend = require('../../../src/utils/comprehend');
+      const restore = require('../../utils/trackerAiEnv').setTrackerAiEnv('off');
+      let calls = 0;
+      comprehend._setClientForTest({ send: async () => { calls++; return {}; } });
+      try {
+         const db = makeDb({ txn: { customer_invoice_id: null, detailed_work_description: 'Private client work' } });
+         const result = await edit(db, { is_transaction_billable: false });
+         expect(result.updatedTransaction.is_transaction_billable).to.equal(false);
+         expect(calls).to.equal(0);
+      } finally {
+         comprehend._setClientForTest(null);
+         restore();
+      }
+   });
+
    describe('no-op and non-financial edits', () => {
       it('returns no-op when nothing actually changes', async () => {
          const db = makeDb();

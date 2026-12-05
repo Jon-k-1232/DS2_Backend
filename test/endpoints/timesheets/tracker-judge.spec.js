@@ -5,16 +5,21 @@ const transactions = require('../../../src/endpoints/transactions/sharedTransact
 const judge = require('../../../src/ai_integrations/judge');
 
 describe('tracker judge posting boundary', () => {
+   require('../../utils/trackerAiEnv').enableStubbedTrackerAi();
+   const comprehend = require('../../../src/utils/comprehend');
+   beforeEach(() => comprehend._setClientForTest({ send: async () => ({ Entities: [] }) }));
+   afterEach(() => comprehend._setClientForTest(null));
    const originals = [trackerJudge.preview, jobs.jobForPosting, transactions.addNewTransaction];
    afterEach(() => { [trackerJudge.preview, jobs.jobForPosting, transactions.addNewTransaction] = originals; });
 
-   async function run(mode, verdict, { changed = false, billable = true, billableBlockedBy, manual = false, autonomous = false, workLabel = 'Accounting' } = {}) {
+   async function run(mode, verdict, { changed = false, billable = true, billableBlockedBy, manual = false, autonomous = false, entryFields = {}, picks = {}, jobsForCustomer, workLabel = 'Accounting' } = {}) {
       let calls = 0, posts = 0, inTransaction = false;
-      const entry = { company_name: 'Fixture Firm', account_id: 1, timesheet_entry_id: 2, user_id: 3, matched_user_id: 3, duration: 6, billing_entity_id: 4 };
+      const entry = { company_name: 'Fixture Firm', account_id: 1, timesheet_entry_id: 2, user_id: 3, matched_user_id: 3, duration: 6, billing_entity_id: 4, ...entryFields };
       const entity = { billing_entity_id: 4, name: 'Firm', active: true };
-      let payload, suggestion, held;
+      let payload, suggestion, held, postedLine;
       function db(table) {
          const q = {
+            whereRaw: () => q,
             distinct: async () => [], where: () => q,
             select: (...cols) => cols.includes('display_name') ? (table === 'users' ? [{ display_name: 'Katherine Velloran' }] : []) : q, first: async () => table.endsWith('billing_entities') ? entity :
                table === 'users' ? { user_id: 3, billing_rate: 100 } : entry,
@@ -44,22 +49,29 @@ describe('tracker judge posting boundary', () => {
       };
       jobs.jobForPosting = async (trx, args, check) => {
          if (check) check({ jobId: changed ? 77 : 7, typeId: 8 });
-         return 7;
+         return args.pick?.jobId || 7;
       };
-      transactions.addNewTransaction = async () => { posts++; return { is_transaction_billable: billable, billableBlockedBy }; };
-      const patterns = { jobs: [{ customer_job_id: 7 }], counts: [], workDescToBillableMap: new Map(), fewShots: [] };
+      transactions.addNewTransaction = async (trx, line) => { postedLine = line; posts++; return { is_transaction_billable: billable, billableBlockedBy }; };
+      const patterns = { jobs: jobsForCustomer || [{ customer_job_id: 7 }], counts: [], workDescToBillableMap: new Map(), fewShots: [] };
       const catalogs = { customers: [{ customer_id: 5, display_name: 'Fixture Firm', is_business: true }], employees: [{ user_id: 3 }], patternsCache: new Map([[5, patterns]]),
          refData: { general_work_descriptions: [{ id: 6, label: workLabel }] } };
       const result = await processEntry({ db, entry, accountId: 1, userId: 3, catalogs,
-         overrides: autonomous ? null : { customer_id: 5, general_work_description_id: 6, ...(manual ? { customer_job_id: 7 } : {}) },
+         overrides: autonomous ? null : { customer_id: 5, general_work_description_id: 6, ...(manual ? { customer_job_id: 7 } : {}), ...picks },
          config: judge.settings({ TIME_TRACKER_JUDGE: mode }), bedrockInvoker: async () => {
             expect(inTransaction).to.equal(false);
             calls++;
             if (verdict === 'error') throw new Error('timeout');
             return { json: { ...judge.unsure('Review'), verdict }, cost: null };
          } });
-      return { calls, posts, payload, suggestion, held, result };
+      return { calls, posts, postedLine, payload, suggestion, held, result };
    }
+   it('picks the tax-year job and saves the date from the same corrected date', async () => {
+      const jobsForCustomer = [2024, 2025].map(year => ({ customer_job_id: year, job_description: year + ' Tax Return' }));
+      const result = await run('off', 'agree', { entryFields: { date: '2025-04-01', category: 'Tax Return' },
+         picks: { transaction_date: '2026-04-01' }, jobsForCustomer });
+      expect(result.postedLine).to.include({ transactionDate: '2026-04-01', customerJobID: 2025 });
+   });
+
    for (const [mode, verdict, posts, reason, calls] of [
       [undefined, 'disagree', 1, null, 0], ['shadow', 'disagree', 1, null, 1], ['shadow', 'error', 1, null, 2],
       ['enforce', 'agree', 1, null, 1], ['enforce', 'disagree', 0, 'judge_disagreed', 1],

@@ -315,7 +315,8 @@ describe('billingReview-service reprocessHeldEntryWithOverrides', () => {
       const result = await billingReviewService.reprocessHeldEntryWithOverrides(db, ACCOUNT, 21, { customer_id: 100 }, 7);
       expect(result).to.include({ decision: 'hold', reason: 'low_ai_confidence' });
       expect(processCalls).to.have.lengthOf(1);
-      expect(processCalls[0].overridesByEntryId).to.deep.equal({ 21: { customer_id: 100 } });
+      expect(db._store.timesheet_entries[0].suggested_customer_id).to.equal(100);
+      expect(db._store.timesheet_entries[0].ai_payload.review).to.deep.equal({ revision: 1, overrides: { customer_id: 100 } });
       expect(db._store.timesheet_entries[0]).to.include({ is_processed: false, hold_reason: null, ai_attempted_at: null });
    });
 

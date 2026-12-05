@@ -118,7 +118,7 @@ const redactRowForAi = async (row, customerCatalog = [], employeeCatalog = [], {
    }
 
    const notesIn = typeof row.notes === 'string' ? row.notes : '';
-   const { redacted, usedComprehend, entities } = await detectAndRedact(notesIn, { knownNames, ordinaryWords });
+   const { redacted, usedComprehend, entities } = await detectAndRedact(notesIn, { accountId: row.account_id, knownNames, ordinaryWords });
    sanitized.notes = redacted;
 
    return { sanitized, mapping, redactionMeta: { usedComprehend, entities: entities.length } };

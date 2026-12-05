@@ -2,6 +2,8 @@ const { ComprehendClient, DetectPiiEntitiesCommand } = require('@aws-sdk/client-
 const { instructionWords } = require('../ai_integrations/trackerPrompts');
 const { isEligibleName } = require('./piiGuard');
 
+const { externalAiAllowed } = require('../endpoints/timesheets/tracker-ai-policy');
+
 const REGION = process.env.BEDROCK_REGION || process.env.AWS_REGION || 'us-west-2';
 const REDACTED_ENTITY_TYPES = new Set([
    'NAME',
@@ -53,8 +55,11 @@ const _stringFallbackRedact = (text, knownNames = [], onNameReplace, ordinaryWor
    return out;
 };
 
-const detectAndRedact = async (text, { knownNames = [], ordinaryWords, languageCode = 'en' } = {}) => {
+const detectAndRedact = async (text, { accountId, knownNames = [], ordinaryWords, languageCode = 'en' } = {}) => {
    if (!text || typeof text !== 'string') return { redacted: text, entities: [], usedComprehend: false };
+   if (!externalAiAllowed(accountId)) {
+      return { redacted: _stringFallbackRedact(text, knownNames, undefined, ordinaryWords), entities: [], usedComprehend: false };
+   }
    try {
       const client = getClient();
       const result = await client.send(

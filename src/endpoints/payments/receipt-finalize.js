@@ -11,6 +11,49 @@ async function prepare(trx,scope,billingDate){
  await assertBillingDate(trx,scope,billingDate);
  await require('./legacy-obligations').ensure(trx,scope);
 }
+// This distinguishes payment-specific allocations from older issues that pooled their applications.
+const pendingCreditLabel='Surplus from individually applied pending payments';
+async function applyPendingPayments(trx,scope,parent,payments,obligations,date,actorId){
+ const base=ledger.base(scope),invoiceId=parent.customer_invoice_id;
+ const pending=payments.filter(p=>p.customer_invoice_id==null).map(payment=>{
+  const received=v.day(payment.payment_date);
+  return {payment,appliedOn:received>date?received:date};
+ }).sort((a,b)=>a.appliedOn.localeCompare(b.appliedOn) || a.payment.payment_id-b.payment.payment_id);
+ let surplus=0,surplusDate;
+ for(const {payment,appliedOn} of pending){
+  if(appliedOn>v.today())throw ruleError(`Client #${scope.customerId}'s pending payment #${payment.payment_id} would take effect on ${appliedOn}. Reconcile the future date before retrying. No statements in this batch were finalized.`,409);
+  const signed=v.cents(payment.payment_amount,{signed:true,zero:true});
+  if(signed>0){
+   // A legacy positive adjustment lacks reliable application lineage.
+   const [debt]=await trx('ar_obligations').insert({...base,original_invoice_id:invoiceId,
+    source_key:`issue-pending-reversal/${invoiceId}/${payment.payment_id}`,amount:v.dollars(signed),
+    obligation_date:null,effective_date:appliedOn,source_kind:'legacy_unresolved',
+    derivation_label:'Legacy pending reversal; original obligation age unresolved'}).returning('*');
+   obligations.push({...debt,openCents:signed});
+   continue;
+  }
+  let left=-signed;
+  for(const obligation of obligations){
+   if(!left)break;
+   const amount=Math.min(left,obligation.openCents);
+   if(amount<=0 || v.day(obligation.effective_date)>appliedOn)continue;
+   await ledger.application(trx,scope,{obligation,amountCents:amount,date:appliedOn,actorId,
+    reason:'Apply pending legacy payment at issuance',sourceKind:'legacy_pending_payment',
+    sourceKey:`issue-pending/${invoiceId}/${payment.payment_id}/${obligation.obligation_id}`,
+    issuedPosting:{payment,carrier:invoiceId},compatibility:false});
+   left-=amount;
+   obligation.openCents-=amount;
+  }
+  if(left){
+   if(surplus && surplusDate!==appliedOn)throw ruleError(`Client #${scope.customerId} has pending payments on different effective dates that would fund the same surplus credit. Reconcile the excess payments before retrying. No statements in this batch were finalized.`,409);
+   surplus+=left;
+   surplusDate=appliedOn;
+  }
+ }
+ // Existing statements and funding reports identify one surplus lot per issue.
+ if(surplus)await trx('client_credit_lots').insert({...base,amount:v.dollars(surplus),kind:'statement_credit',
+  source_key:`issue-pending-credit/${invoiceId}`,original_invoice_id:invoiceId,derivation_label:pendingCreditLabel,effective_date:surplusDate});
+}
 async function append(trx,scope,parent,detail,actorId){
  const date=v.day(parent.invoice_date),base=ledger.base(scope);
  const old=await ledger.read(trx,scope);
@@ -19,24 +62,7 @@ async function append(trx,scope,parent,detail,actorId){
  if(newCents>0)await trx('ar_obligations').insert({...base,original_invoice_id:parent.customer_invoice_id,source_key:`issue/${parent.customer_invoice_id}`,amount:v.dollars(newCents),gross_charges:v.dollars(grossCents),price_adjustments:v.dollars(newCents-grossCents),obligation_date:date,due_date:v.day(parent.due_date),effective_date:date,source_kind:'issued_charges'});
  if(newCents<0)await trx('client_credit_lots').insert({...base,amount:v.dollars(-newCents),kind:'statement_credit',original_invoice_id:parent.customer_invoice_id,source_key:`issue-credit/${parent.customer_invoice_id}`,effective_date:date});
  let state=await ledger.read(trx,scope);
- // Pending legacy reductions become represented at issuance, never a second
- // cash receipt. These rows are retained verbatim in immutable membership.
- const pending=Math.round(Number(detail.payments.paymentTotal)*100);
- if(pending<0){
-  // Money is never applied before it was received: a payment dated after the
-  // statement (a backdated rebill) takes effect on its own date. A date later
-  // than today is capped at today, the latest date the ledger can read.
-  const appliedOn=(detail.payments.paymentRecords || []).filter(p=>p.customer_invoice_id==null)
-   .reduce((latest,p)=>{const d=v.day(p.payment_date)<v.today()?v.day(p.payment_date):v.today();return d>latest?d:latest;},date);
-  let left=-pending;
-  for(const o of state.obligations){const amount=Math.min(left,o.openCents);if(amount<=0)continue;left-=amount;
-   await ledger.application(trx,scope,{obligation:o,amountCents:amount,date:appliedOn,actorId,reason:'Apply pending legacy payment at issuance',sourceKind:'legacy_pending_payment',sourceKey:`issue-pending/${parent.customer_invoice_id}/${o.obligation_id}`,compatibility:false});
-  }
-  if(left)await trx('client_credit_lots').insert({...base,amount:v.dollars(left),kind:'statement_credit',source_key:`issue-pending-credit/${parent.customer_invoice_id}`,original_invoice_id:parent.customer_invoice_id,effective_date:appliedOn});
- }else if(pending>0){
-  // A legacy positive pending adjustment lacks reliable application lineage.
-  await trx('ar_obligations').insert({...base,original_invoice_id:parent.customer_invoice_id,source_key:`issue-pending-reversal/${parent.customer_invoice_id}`,amount:v.dollars(pending),obligation_date:null,effective_date:date,source_kind:'legacy_unresolved',derivation_label:'Legacy pending reversal; original obligation age unresolved'});
- }
+ await applyPendingPayments(trx,scope,parent,detail.payments.paymentRecords || [],state.obligations,date,actorId);
  state=await ledger.read(trx,scope);
  const creditBudget=Math.round(Number(detail.heldCreditApplied || 0)*100);
  let heldLeft=creditBudget;
@@ -47,7 +73,8 @@ async function append(trx,scope,parent,detail,actorId){
   let available=lot.availableCents;
   if(lot.kind==='held_receipt')available=Math.min(available,heldLeft);
   for(const o of state.obligations){const amount=Math.min(available,o.openCents);if(amount<=0)continue;
-   await ledger.consumeCredit(trx,scope,lot,o,amount,{date,actorId,reason:'Automatic credit use at statement finalization',compatibility:false,issuedParent:parent});
+   const useDate=[date,v.day(lot.effective_date),v.day(o.effective_date)].sort().pop();
+   await ledger.consumeCredit(trx,scope,lot,o,amount,{date:useDate,actorId,reason:'Automatic credit use at statement finalization',compatibility:false,issuedParent:parent});
    available-=amount;o.openCents-=amount;if(lot.kind==='held_receipt')heldLeft-=amount;
   }
  }
@@ -60,4 +87,4 @@ async function append(trx,scope,parent,detail,actorId){
  if(state.billedCents!==expected)throw ruleError(`Obligation reconciliation differs by ${v.dollars(state.billedCents-expected)}. Nothing was finalized.`,409);
  return {beforeBilled:v.dollars(old.billedCents),afterBilled:v.dollars(state.billedCents),heldCreditApplied:v.dollars(creditBudget)};
 }
-module.exports={prepare,append,assertBillingDate};
+module.exports={prepare,append,assertBillingDate,pendingCreditLabel};

@@ -1,3 +1,4 @@
+const { externalAiAllowed } = require('../../endpoints/timesheets/tracker-ai-policy');
 const metrics = require('../../utils/metrics');
 const crypto = require('crypto');
 const { BedrockRuntimeClient, InvokeModelCommand, ConverseCommand } = require('@aws-sdk/client-bedrock-runtime');
@@ -191,6 +192,7 @@ const invoke = async (send, {
    trustedSystem,
    piiFree = false
 }, requireJson = false) => {
+   if (!externalAiAllowed(accountId)) return { status: 'disabled', error: 'Tracker AI disabled', cost: 0 };
    assertCurrentModel(modelId);
    const refusal = _piiRefusal({ system, trustedSystem, messages, knownNames, ordinaryWords, piiFree });
    if (refusal) return _refuse({ modelId, accountId, userId, feature, timesheetEntryId, db }, refusal);

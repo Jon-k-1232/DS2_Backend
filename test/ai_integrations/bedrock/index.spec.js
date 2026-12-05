@@ -9,6 +9,7 @@ const _bedrockResponse = ({ text = '{"ok":true}', inputTokens = 100, outputToken
 });
 
 describe('bedrock invokeBedrockClaude', () => {
+   require('../../utils/trackerAiEnv').enableStubbedTrackerAi();
    afterEach(() => _setClientsForTest({ bedrockClient: null, s3Client: null }));
 
    it('parses a valid JSON response and returns json + costs', async () => {
@@ -97,6 +98,20 @@ describe('bedrock invokeBedrockClaude', () => {
 });
 
 describe('Bedrock Converse', () => {
+   require('../../utils/trackerAiEnv').enableStubbedTrackerAi();
+   it('denies tracker model calls before invoking the SDK when the profile or account is disabled', async () => {
+      let sends = 0;
+      _setClientsForTest({ bedrockClient: { send: async () => { sends++; } } });
+      for (const [profile, accountId] of [['ds2-sandbox-no-aws', 7], ['unit-test', 9]]) {
+         const restore = require('../../utils/trackerAiEnv').setTrackerAiEnv('test', profile, '7');
+         try {
+            const result = await invokeBedrockModel({ modelId: 'us.anthropic.claude-haiku-5-5', accountId,
+               knownNames: [], messages: [], feature: 'upload_description_check' });
+            expect(result.status).to.equal('disabled');
+         } finally { restore(); }
+      }
+      expect(sends).to.equal(0);
+   });
    before(addNativeModel);
    after(removeNativeModel);
    afterEach(() => _setClientsForTest());

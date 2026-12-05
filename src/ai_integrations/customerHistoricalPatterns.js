@@ -108,7 +108,7 @@ const _loadCustomerFewShots = async (db, accountId, customerId, gwdMap, knownNam
    }
    return Promise.all(
       picked.map(async r => {
-         const { redacted } = await detectAndRedact(r.detailed_work_description, { knownNames, ordinaryWords });
+         const { redacted } = await detectAndRedact(r.detailed_work_description, { accountId, knownNames, ordinaryWords });
          return { dwd: String(redacted || '').slice(0, 200), work_desc_label: r.work_desc_label };
       })
    );

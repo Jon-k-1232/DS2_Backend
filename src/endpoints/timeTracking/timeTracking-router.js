@@ -1224,23 +1224,11 @@ timeTrackingRouter.get(
    })
 );
 
-// The object under TRACKER_VERSIONS_ROOT is a single firm-wide S3 key (see
-// TIME_TRACKING_ROOT above — hard-coded to the "James_F__Kimmel___Associates"
-// slug) written only via POST /template/upload below. Nothing records a
-// per-object owner today: there is no tracker_versions DB table, and upload
-// only stamps an 'original-filename' on the object, never an account id.
-// Since the key itself lives under account 1's slug and account 1 is the
-// only real uploader, account 1 is treated as that object's owner. Only the
-// owner may ever receive the raw bytes; every other account is always served
-// a copy rebuilt from ITS OWN customers/employees/categories instead — see
-// the /template/latest handler below. If a real per-object owner is ever
-// recorded (S3 metadata or a tracker_versions row), replace this constant
-// with a lookup against that instead. Overridable per deployment with the
-// TEMPLATE_OWNER_ACCOUNT_ID environment variable (default 1).
+// The shared upload key belongs to the configured template owner.
 const TEMPLATE_OWNER_ACCOUNT_ID = Number(process.env.TEMPLATE_OWNER_ACCOUNT_ID) || 1;
 
 // GET /time-tracking/template/latest/:accountID/:userID
-// Admin: Fetch the latest tracker template from S3.
+// Build a blank copy of the latest tracker template for the requesting user.
 timeTrackingRouter.get(
    '/template/latest/:accountID/:userID',
    requireAuth,
@@ -1269,71 +1257,33 @@ timeTrackingRouter.get(
       }
 
       const latestTemplate = sortedObjects[0];
-      const { body, metadata } = await getObject(latestTemplate.Key);
       const fileName = path.basename(latestTemplate.Key);
-      const contentType = metadata?.contentType || 'application/octet-stream';
-
-      const accountIdNumber = Number(req.params.accountID);
-      const userIdNumber = Number(req.params.userID);
-      const isOwnerAccount = accountIdNumber === TEMPLATE_OWNER_ACCOUNT_ID;
-
-      // Every account other than the template's owner ALWAYS gets a copy
-      // rebuilt for its own customers/employees/categories, regardless of
-      // the auto-ingest flag — otherwise it would silently receive the
-      // owner's real client and staff names (both in the hidden lookup
-      // sheets and the visible "Employee Names" sheet). The owner account
-      // keeps the legacy behavior: a passthrough unless auto-ingest is on
-      // for it too, in which case it gets its own rebuild (falling back to
-      // its own raw bytes if that rebuild fails, same as always).
-      if (!isOwnerAccount || _isAutoIngestAllowed(accountIdNumber)) {
-         try {
-            const db = req.app.get('db');
-            // isOwnerAccount, forwarded (round 10, 2026-09-23 — Astra
-            // findings 1 & 2): buildTemplate no longer scrubs a non-owner
-            // download from these owner bytes at all — it rebuilds from the
-            // reviewed, committed neutral-template.xlsx asset instead, and
-            // never reads baseTemplateBuffer to do it. See the
-            // design-decision comment above buildTemplate in
-            // template-builder.js. baseTemplateBuffer is still passed
-            // through unconditionally (harmless for a non-owner build, which
-            // ignores it) so the owner-with-autoingest branch above keeps
-            // rebuilding from ITS OWN bytes exactly as before.
-            const { buffer, counts } = await templateBuilder.buildTemplate({
-               db,
-               accountId: accountIdNumber,
-               userId: userIdNumber,
-               baseTemplateBuffer: body,
-               isOwnerAccount
-            });
-            res.set({
-               'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-               'Content-Disposition': `attachment; filename="${fileName}"`,
-               'X-Tracker-Filename': fileName,
-               'X-Tracker-Customers': String(counts.customers),
-               'X-Tracker-Employees': String(counts.employees),
-               'X-Tracker-Categories': String(counts.categories)
-            });
-            return res.status(200).send(buffer);
-         } catch (err) {
-            console.error(`[${new Date().toISOString()}] template-builder failed for account ${accountIdNumber}: ${err.message}`);
-            if (!isOwnerAccount) {
-               // Never launder the owner's names into another tenant's
-               // download by falling back to the shared raw bytes here.
-               return res.status(503).json({
-                  message: 'We could not prepare your time tracker template right now. Please try again shortly, or contact support if this continues.'
-               });
-            }
-            // Owner account: fall through to serving its own bytes unmodified below.
-         }
+      const accountId = Number(req.params.accountID);
+      const isOwnerAccount = accountId === TEMPLATE_OWNER_ACCOUNT_ID;
+      try {
+         const { buffer, counts } = await templateBuilder.buildTemplate({
+            db: req.app.get('db'),
+            accountId,
+            userId: Number(req.params.userID),
+            baseTemplateBuffer: isOwnerAccount ? (await getObject(latestTemplate.Key)).body : undefined,
+            isOwnerAccount
+         });
+         templateBuilder.assertBlankTemplate(buffer);
+         res.set({
+            'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition': `attachment; filename="${fileName}"`,
+            'X-Tracker-Filename': fileName,
+            'X-Tracker-Customers': String(counts.customers),
+            'X-Tracker-Employees': String(counts.employees),
+            'X-Tracker-Categories': String(counts.categories)
+         });
+         return res.status(200).send(buffer);
+      } catch (err) {
+         console.error(`template-builder failed for account ${accountId}: ${err.message}`);
+         return res.status(503).json({
+            message: 'We could not prepare your time tracker template right now. Please try again shortly, or contact support if this continues.'
+         });
       }
-
-      res.set({
-         'Content-Type': contentType,
-         'Content-Disposition': `attachment; filename="${fileName}"`,
-         'X-Tracker-Filename': fileName
-      });
-
-      return res.status(200).send(body);
    })
 );
 

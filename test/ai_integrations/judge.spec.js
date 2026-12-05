@@ -4,6 +4,7 @@ const { proposed, score } = require('../../scripts/judge/measure-judge');
 const agree = { verdict: 'agree', fields: Object.fromEntries(judge.fields.map(k => [k, 'ok'])), reason: 'Consistent', suggested: {} };
 
 describe('Bedrock judge', () => {
+   require('../utils/trackerAiEnv').enableStubbedTrackerAi();
    for (const [id, omit] of [
       ['local.nemotron-super', false], ['us.anthropic.claude-haiku-5-5', true],
       ['us.anthropic.claude-opus-5-5', true], ['anthropic.claude-fable-5', true], ['openai.gpt-6.2-sol', true]

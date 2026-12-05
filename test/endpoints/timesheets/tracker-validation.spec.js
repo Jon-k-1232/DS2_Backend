@@ -417,6 +417,33 @@ describe('tracker upload validation (prod layout)', () => {
       });
    });
 
+   it('rejects a broken Company Name even when a complete personal name is present', async () => {
+      const result = await validate({ rows: [row({ company: { t: 'e', f: '#REF!', v: 0x17 }, first: 'Test', last: 'Contact' })] });
+      expect(result.errors).to.deep.equal(['Spreadsheet row 6: Company Name contains a broken formula (#REF!) — fix or retype the company name.']);
+      expect(result.entries).to.be.empty;
+   });
+
+   it('runs basic upload checks locally in warn and enforce modes when AI is disabled', async () => {
+      const comprehend = require('../../../src/utils/comprehend');
+      const restore = require('../../utils/trackerAiEnv').setTrackerAiEnv('test', 'unit-test', '42');
+      let calls = 0;
+      comprehend._setClientForTest({ send: async () => { calls++; return {}; } });
+      try {
+         const { entries } = await validate({ rows: [row(), row({ notes: 'Work' })] });
+         for (const mode of ['warn', 'enforce']) {
+            const result = await checkDescriptions({ entries, db: null, accountId: 1, mode,
+               loadLabels: async () => { calls++; return []; } });
+            expect(result.lineFeedback.map(item => item.row)).to.deep.equal([7]);
+            expect(result.errors?.length || 0).to.equal(mode === 'enforce' ? 1 : 0);
+            expect(result.warnings).to.equal(undefined);
+         }
+         expect(calls).to.equal(0);
+      } finally {
+         comprehend._setClientForTest(null);
+         restore();
+      }
+   });
+
    describe('total-like rows', () => {
       // Columns A-F (Date .. Last Name) blank, then Duration, Time Range, Notes.
       const totalRow = (duration, range = null, notes = null) => [null, null, null, null, null, null, duration, range, notes];

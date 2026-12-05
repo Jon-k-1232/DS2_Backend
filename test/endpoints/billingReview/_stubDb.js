@@ -31,7 +31,7 @@ const PRIMARY_KEYS = Object.freeze({
 });
 
 const _clone = v => (typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v)));
-const _table = name => String(name).split(/\s+as\s+/i)[0].trim();
+const _table = name => String(name).split(/\s+as\s+/i)[0].trim().replace(/^public\.(customer_transactions|ai_category_training_examples)$/, '$1');
 const _col = c => {
    const s = String(c);
    const i = s.lastIndexOf('.');
@@ -165,6 +165,9 @@ const buildStubDb = (tables = {}, rawQuery) => {
       };
       b.andWhere = b.where;
       b.whereRaw = (sql, bindings) => {
+         if (sql === "coalesce(ai_payload->'review'->>'revision', '0') = ?") {
+            return add('and', row => String(row.ai_payload?.review?.revision ?? 0) === bindings[0]);
+         }
          const detail = /^detail->>'(key|entryId)' = [?]$/.exec(sql);
          if (detail) return add('and', row => String(row.detail[detail[1]]) === bindings[0]);
          if (sql !== 'lower(btrim(display_name)) = lower(btrim(?))') throw new Error('stubDb: unsupported whereRaw');

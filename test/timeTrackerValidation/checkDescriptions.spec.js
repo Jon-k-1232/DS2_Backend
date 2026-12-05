@@ -38,6 +38,7 @@ function harness(entries, options = {}) {
 }
 
 describe('upload description feedback', () => {
+   require('../utils/trackerAiEnv').enableStubbedTrackerAi();
    const primaryKey = 'AI_MODEL_LIGHT';
    let previousPrimary;
    before(() => {

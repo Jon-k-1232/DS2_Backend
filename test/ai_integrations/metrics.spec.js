@@ -8,6 +8,7 @@ const { buildStubDb } = require('../endpoints/billingReview/_stubDb');
 const { publishDaily } = require('../../src/automations/automationScripts/aiMonitoring');
 
 describe('DS2 AI CloudWatch metrics', () => {
+   require('../utils/trackerAiEnv').enableStubbedTrackerAi();
    let lines, write, flag, rawLines;
    beforeEach(() => {
       lines = [];
@@ -128,7 +129,7 @@ describe('DS2 AI CloudWatch metrics', () => {
       const entry = { timesheet_entry_id: 12, account_id: 7, entity: 'fixture' };
       let patch;
       function db() {
-         return { where() { return this; }, update: async value => { patch = value; return 1; },
+         return { where() { return this; }, whereRaw() { return this; }, update: async value => { patch = value; return 1; },
             insert() { return this; }, onConflict() { return this; }, ignore: async () => {} };
       }
       db.raw = sql => sql.startsWith('SELECT') ? { rows: [{ assigned: null, matches: [], ids: [] }] } : sql;

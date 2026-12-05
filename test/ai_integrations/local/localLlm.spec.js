@@ -19,6 +19,7 @@ const hang = (url, { signal }) => new Promise((resolve, reject) => {
 });
 
 describe('on-prem LLM', () => {
+   require('../../utils/trackerAiEnv').enableStubbedTrackerAi();
    const saved = {};
    const keys = ['LOCAL_LLM_URL', 'LOCAL_LLM_TOKEN'];
    let originalFetch, originalS3Send, originalBedrockSend, requests, rows, logged, cloudCalls, consoleMethods;
@@ -71,6 +72,14 @@ describe('on-prem LLM', () => {
    };
 
    describe('localLlm client', () => {
+      it('denies a configured office model when the sandbox profile forbids AI', async () => {
+         const restore = require('../../utils/trackerAiEnv').setTrackerAiEnv('on', 'ds2-sandbox-no-aws');
+         try {
+            expect((await call()).status).to.equal('disabled');
+            expect(requests).to.be.empty;
+         } finally { restore(); }
+      });
+
       it('posts an OpenAI-compatible request and returns the parsed answer', async () => {
          const result = await call();
          expect(requests).to.have.length(1);

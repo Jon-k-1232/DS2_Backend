@@ -841,6 +841,7 @@ const deletePaymentCore = (db, { accountId, paymentId, allowReversal = false }) 
       const prepaymentToRestore = isReversal ? await planCancelledPrepaymentRestore(trx, accountId, paymentRecord) : null;
 
       // ── writes ──
+      await require('./compatibility-subledger').sync(trx,'payment',paymentRecord,{removed:true});
       if (retainerDraw) await retainersService.deleteRetainer(trx, retainerDraw.retainer_id, accountId);
       if (prepaymentToRelease) await retainersService.deleteRetainer(trx, prepaymentToRelease.retainer_id, accountId);
 
@@ -860,7 +861,6 @@ const deletePaymentCore = (db, { accountId, paymentId, allowReversal = false }) 
          await invoiceService.deleteInvoice(trx, paymentInvoiceRecord.customer_invoice_id, accountId);
       }
 
-      await require('./compatibility-subledger').sync(trx,'payment',paymentRecord,{removed:true});
       await paymentsService.deletePayment(trx, paymentRecord.payment_id, accountId);
 
       let restoredPrepayment = null;
@@ -870,8 +870,10 @@ const deletePaymentCore = (db, { accountId, paymentId, allowReversal = false }) 
          const originalId = parseReversalOf(paymentRecord.note)?.paymentId;
          if (originalId) {
             const [original] = await paymentsService.getSinglePayment(trx, originalId, accountId);
-            // The original application already covers the days before the NSF.
-            await require('./compatibility-subledger').sync(trx, 'payment', original, { deletedReversal: paymentRecord });
+            // Reapply on the statement whose balance fell when the NSF snapshot was removed.
+            await require('./compatibility-subledger').sync(trx, 'payment', original, {
+               deletedReversal: paymentRecord, carrierId: paymentInvoiceRecord?.parent_invoice_id
+            });
          }
       }
 
@@ -938,9 +940,12 @@ const updatePaymentCore = (db, { accountId, paymentFields }) =>
 
       await assertPaymentJobOwner(trx, accountId, paymentRecord.customer_id, paymentFields.customer_job_id);
 
-      if (amountDelta !== 0) {
+      if (amountDelta !== 0 || dateChanged) {
          await assertNotReversed(trx, accountId, paymentRecord, 'edit');
+         await require('./compatibility-subledger').assertOpeningPaymentMutable(trx, paymentRecord);
+      }
 
+      if (amountDelta !== 0) {
          let snapshotPlan = null;
          if (paymentInvoiceRecord) {
             if (!paymentInvoiceRecord.parent_invoice_id) {

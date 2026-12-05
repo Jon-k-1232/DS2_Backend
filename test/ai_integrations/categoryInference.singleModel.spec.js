@@ -54,6 +54,7 @@ describe('categoryInference: both tiers on the same model', () => {
    }
 
    describe('with the real invoker', () => {
+      require('../utils/trackerAiEnv').enableStubbedTrackerAi();
       afterEach(() => bedrock._setClientsForTest());
 
       it('makes one call on invalid JSON', async () => {

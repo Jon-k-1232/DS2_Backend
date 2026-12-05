@@ -60,7 +60,12 @@ async function read(trx,scope,options={}){
 async function snapshot(trx,scope,amountCents,actorId,reference,note,targetId,effectiveDate=today()){
  const core=require('./payment-logic');
  const targets=await core.getCurrentChainTargets(trx,scope.accountId,scope.customerId);
- const target=targets.find(t=>t.parent.customer_invoice_id===targetId) || targets.reduce((best,t)=>!best || t.remaining>best.remaining?t:best,null);
+ let target=targets.find(t=>t.parent.customer_invoice_id===targetId);
+ if(!target && targets.length===1)target=targets[0];
+ if(!target && targets.length>1){
+  target=await require('./compatibility-subledger').absorbingTarget(trx,{account_id:scope.accountId,customer_id:scope.customerId},targets,targetId);
+  if(!target)throw ruleError('The carrying statement is ambiguous. Reconcile the absorption history before posting.',409);
+ }
  if(!target)throw ruleError('No current statement carries this debt. Refresh the account audit.',409);
  const amount=Number(dollars(amountCents));
  const fields={...base(scope),payment_amount:amount,payment_date:effectiveDate,form_of_payment:amount>0?'Reversal':'Receipt application',payment_reference_number:reference || null,is_transaction_billable:true,created_by_user_id:actorId,note};
@@ -71,7 +76,7 @@ async function snapshot(trx,scope,amountCents,actorId,reference,note,targetId,ef
  return {payment,carrier:target.parent.customer_invoice_id};
 }
 async function application(trx,scope,{obligation,amountCents,receiptId=null,creditId=null,date,actorId,reason,sourceKind='receipt',sourceKey,compatibility=true,reference,issuedPosting=null}){
- const posting=issuedPosting || (compatibility?await snapshot(trx,scope,-amountCents,actorId,reference,reason,obligation.carrying_invoice_id,date):null);
+ const posting=issuedPosting || (compatibility?await snapshot(trx,scope,-amountCents,actorId,reference,reason,obligation.carrying_invoice_id || obligation.original_invoice_id,date):null);
  const [row]=await trx('ar_applications').insert({...base(scope),obligation_id:obligation.obligation_id,receipt_id:receiptId,credit_id:creditId,amount:dollars(amountCents),source_kind:sourceKind,source_key:sourceKey || randomUUID(),compatibility_payment_id:posting?.payment.payment_id || null,carrying_invoice_id:posting?.carrier || obligation.carrying_invoice_id || obligation.original_invoice_id,effective_date:date,reason}).returning('*');
  return row;
 }

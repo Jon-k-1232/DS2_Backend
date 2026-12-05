@@ -1,4 +1,6 @@
+const { findAppliedTransactionId, pendingEntry } = require('../timesheets/tracker-posting');
 const { id } = require('../../utils/ledgerAction');
+const { validLedgerDate } = require('../../utils/ledgerInput');
 const { requireAccountRow } = require('../../utils/relatedAccount');
 const { computeTimeAmounts } = require('../../utils/timeAmounts');
 const { businessIncrement } = require('../billingRules/billingRules-service');
@@ -332,8 +334,7 @@ const applyHeldEntry = async (db, accountId, entryId, edits, editingUserId,
       // RETURNING. The row lock + predicate mean a double submit, a concurrent
       // apply or an AI rerun cannot both insert — the loser claims 0 rows and
       // rolls back.
-      const claimed = await trx('timesheet_entries')
-         .where({ account_id: accountId, timesheet_entry_id: entryId, is_processed: false, is_deleted: false })
+      const claimed = await pendingEntry(trx, accountId, entry)
          .update({
             is_processed: true,
             hold_reason: null,
@@ -463,28 +464,6 @@ const listDistinctEntities = async (db, accountId) => {
    return rows.map(r => r.entity);
 };
 
-// Re-run the AI orchestrator on a single held entry, with reviewer overrides
-// for the fields the reviewer corrected. Used by the "Rerun AI Processing"
-// button in the held-entry dialog. Synchronous — returns the orchestrator's
-// outcome so the UI can show success or surface the new hold reason.
-// The transaction a tracker line was applied as, if it still exists. There is
-// no applied-transaction column on timesheet_entries; the link is the
-// ai_category_training_examples row written by addNewTransaction (both the AI
-// auto-insert and the manual apply write one). Its transaction_id is SET NULL
-// when the transaction is deleted.
-const findAppliedTransactionId = async (db, accountId, entryId) => {
-   const links = await db('ai_category_training_examples')
-      .where({ account_id: accountId, timesheet_entry_id: entryId })
-      .whereNotNull('transaction_id')
-      .select('transaction_id');
-   const ids = [...new Set(links.map(l => Number(l.transaction_id)).filter(n => Number.isInteger(n) && n > 0))];
-   if (!ids.length) return null;
-   const live = await db('customer_transactions').where({ account_id: accountId }).whereIn('transaction_id', ids).first('transaction_id');
-   return live ? live.transaction_id : null;
-};
-
-// Orchestrator result for an entry another run / reviewer processed first
-// (auto-ingest-orchestrator _skipped).
 // The router's Manager+ and account guards run before this command.
 async function createJobAndPost(db, accountId, entryId, jobTypeId, userId, key, reviewReason) {
    const { createHash, randomUUID } = require('crypto');
@@ -593,14 +572,28 @@ const reprocessHeldEntryWithOverrides = async (db, accountId, entryId, overrides
       await require('../../utils/ledgerAction').actionContext(trx, editingUserId, 'Correct held tracker work before processing.');
       await require('../timesheets/review-work-provenance')(trx, accountId, entryId, { employeeId: overrides?.logged_for_user_id, minutes: overrides?.duration_minutes, costChangeReason: overrides?.costChangeReason });
 
-      // Reset the held entry so the orchestrator picks it up. Keep matched_user_id
-      // and suggested_customer_id in case the reviewer doesn't override them — that
-      // way the orchestrator's existing customer/employee matching won't override
-      // a previously-applied reviewer pick from a prior reprocess.
+      // Keep the prior corrected client across retries. The job, work description
+      // and date belong to this review. Employee and duration were saved above.
+      const previous = entry.ai_payload?.review;
+      const priorClient = previous?.overrides?.customer_id ??
+         (entry.ai_payload?.customer?.tier === 'reviewer_override' ? entry.suggested_customer_id : null);
+      const picks = priorClient ? { customer_id: priorClient } : {};
+      for (const key of ['customer_id', 'customer_job_id', 'general_work_description_id']) {
+         if (overrides?.[key]) picks[key] = id(overrides[key]);
+      }
+      if (overrides?.transaction_date) {
+         if (!validLedgerDate(overrides.transaction_date)) throw _serviceError('INVALID_FIELD', 'A valid transaction date is required.');
+         picks.transaction_date = overrides.transaction_date.slice(0, 10);
+      }
+      const review = { revision: (previous?.revision ?? 0) + 1, overrides: picks };
+      // Employee and duration corrections are already on the source itself.
+      if (overrides?.logged_for_user_id || overrides?.duration_minutes) review.corrected_work = true;
       await trx('timesheet_entries').where({ timesheet_entry_id: entryId, account_id: accountId, is_deleted: false }).update({
          is_processed: false,
          hold_reason: null,
-         ai_attempted_at: null
+         ai_attempted_at: null,
+         ...(picks.customer_id && { suggested_customer_id: Number(picks.customer_id) }),
+         ai_payload: { ...entry.ai_payload, review }
       });
    });
 
@@ -608,8 +601,7 @@ const reprocessHeldEntryWithOverrides = async (db, accountId, entryId, overrides
       db,
       accountId,
       userId: editingUserId,
-      entryIds: [entryId],
-      overridesByEntryId: { [entryId]: overrides || {} }
+      entryIds: [entryId]
    });
 
    // Another run or a reviewer processed the entry between the reset and the

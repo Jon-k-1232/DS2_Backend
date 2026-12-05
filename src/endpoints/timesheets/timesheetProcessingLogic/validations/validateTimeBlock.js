@@ -157,6 +157,10 @@ const validateTimeBlock = (rows, originalHeaders, metadata, { today = new Date()
             throw new Error(blocking.length ? _describeBrokenFormulas(rowIndex, blocking) : describeRow(row, rowIndex, missing));
          }
 
+         // A broken business name must never turn a company entry into personal work.
+         const brokenCompany = brokenCells.filter(({ header }) => header === 'Company Name');
+         if (brokenCompany.length) throw new Error(_describeBrokenFormulas(rowIndex, brokenCompany));
+
          const entry = { employee_name: employeeName };
 
          columns.forEach(({ index: colIndex, header }) => {

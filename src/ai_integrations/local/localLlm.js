@@ -1,3 +1,4 @@
+const { externalAiAllowed } = require('../../endpoints/timesheets/tracker-ai-policy');
 // OpenAI-compatible client for the office's on-prem LLM. Prompts sent here may
 // name clients and staff, so prompt and response text is never logged or stored:
 // no S3 LLM log, and ai_call_log gets metadata only. Never falls back to a cloud
@@ -79,6 +80,7 @@ const invokeLocalLlm = async ({
    db = null,
    timeoutMs = TIMEOUT_MS
 }) => {
+   if (!externalAiAllowed(accountId)) return { status: 'disabled', error: 'Tracker AI disabled', cost: 0 };
    const url = process.env.LOCAL_LLM_URL?.trim();
    const token = process.env.LOCAL_LLM_TOKEN?.trim();
    const requestId = crypto.randomUUID();

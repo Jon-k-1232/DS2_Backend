@@ -1,6 +1,7 @@
 const { invokeBedrockModel } = require('../ai_integrations/bedrock');
 const { taskSettings, settingsForModel } = require('../ai_integrations/modelConfig');
 const { ordinaryWordsForLabels } = require('../ai_integrations/trackerPrompts');
+const { externalAiAllowed } = require('../endpoints/timesheets/tracker-ai-policy');
 const { detectAndRedact } = require('../utils/comprehend');
 const { loadAccountKnownNames, rowKnownNames } = require('../utils/piiRedactor');
 const { findKnownNames, isEligibleName } = require('../utils/piiGuard');
@@ -62,14 +63,14 @@ async function judge(rows, labels, db, accountId, invoke, knownNames, ordinaryWo
 
 // Finish redacting every input before sending the first chunk. Deduplicate
 // repeated text and bound concurrent Comprehend requests per upload.
-async function redactTexts(texts, knownNames, ordinaryWords, redact) {
+async function redactTexts(texts, accountId, knownNames, ordinaryWords, redact) {
    const unique = [...new Set(texts)];
    const safe = new Map();
    for (let i = 0; i < unique.length; i += 6) {
       await Promise.all(unique.slice(i, i + 6).map(async text => {
          // Keep Comprehend character offsets aligned with the redactor's JS string indices.
          const input = text.replace(/[\u{10000}-\u{10ffff}]/gu, ' ');
-         const result = await redact(input, { knownNames, ordinaryWords });
+         const result = await redact(input, { accountId, knownNames, ordinaryWords });
          if (!result.usedComprehend || result.error || typeof result.redacted !== 'string' || !result.redacted.trim()
             || findKnownNames(result.redacted, knownNames, ordinaryWords).length) {
             throw new Error('PII redaction unavailable');
@@ -101,7 +102,7 @@ async function checkDescriptions({ entries, db, accountId, mode = process.env.UP
       else pending.push(entry);
    }
 
-   if (pending.length) {
+   if (pending.length && externalAiAllowed(accountId)) {
       try {
          const labels = (await loadLabels(db, accountId)).map(item => item.general_work_description).filter(Boolean);
          if (!labels.length) throw new Error('No active work descriptions');
@@ -109,14 +110,14 @@ async function checkDescriptions({ entries, db, accountId, mode = process.env.UP
          const uploadNames = entries.flatMap(e => [...rowKnownNames(e), e.entity].filter(isEligibleName));
          const knownNames = [...new Set([...accountNames, ...uploadNames])];
          const ordinaryWords = ordinaryWordsForLabels(labels);
-         const safe = await redactTexts([...labels, ...pending.map(e => e.notes)], knownNames, ordinaryWords, redact);
+         const safe = await redactTexts([...labels, ...pending.map(e => e.notes)], accountId, knownNames, ordinaryWords, redact);
          const workDescriptions = labels.map(label => safe.get(label));
          for (let i = 0; i < pending.length; i += 60) {
             const chunk = pending.slice(i, i + 60);
             const rows = chunk.map(e => ({ row: e.source_row, notes: safe.get(e.notes) }));
             const verdicts = await judge(rows, workDescriptions, db, accountId, invoke, knownNames, ordinaryWords);
             const bad = verdicts.filter(v => !v.adequate);
-            const feedback = await redactTexts(bad.flatMap(v => [v.reason, v.suggestion]), knownNames, ordinaryWords, redact);
+            const feedback = await redactTexts(bad.flatMap(v => [v.reason, v.suggestion]), accountId, knownNames, ordinaryWords, redact);
             const byRow = new Map(chunk.map(e => [e.source_row, e]));
             for (const v of bad) add(byRow.get(v.row), feedback.get(v.reason).slice(0, 150), feedback.get(v.suggestion).slice(0, 150));
          }

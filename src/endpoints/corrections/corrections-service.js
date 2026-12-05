@@ -151,29 +151,30 @@ function refundableCents(state,lot){
  if(lot.kind!=='statement_credit')return lot.availableCents;
  return Math.max(0,Math.min(lot.availableCents,-state.billedCents));
 }
-// A backdated refund also changes the history from its effective date onward, so statement credit must fit the
-// billed balance on that day as well as today's (the later of the two limits wins).
+// Every lot must cover the refund continuously. Statement credit must also fit the
+// negative billed balance both on the refund date and today.
 async function refundableOn(trx,scope,state,lot,date){
- const today=refundableCents(state,lot);
- if(!today || !date || date>=v.today())return today;
+ let cap=refundableCents(state,lot);
+ if(!cap || !date || date>=v.today())return cap;
  if(lot.effective_date && date<v.day(lot.effective_date))return 0;
- if(lot.kind==='held_receipt'){
-  // Walk back from today's balance. Events on one effective date form one daily balance.
-  const events=await trx('client_credit_events').where({...base(scope),credit_id:lot.credit_id})
-   .where('effective_date','>',date).where('effective_date','<=',state.asOf)
-   .where('created_at','<=',state.recordedThrough).orderBy('effective_date','desc').select('effective_date','direction','amount');
-  let balance=today, minimum=today, lastDay;
-  for(const event of events){
-   const eventDay=v.day(event.effective_date);
-   if(eventDay!==lastDay)minimum=Math.min(minimum,balance);
-   balance-=event.direction*v.cents(event.amount);
-   lastDay=eventDay;
-  }
-  return Math.max(0,Math.min(minimum,balance));
+ if(lot.kind==='statement_credit'){
+  const past=await ledger.read(trx,scope,{asOf:date,recordedThrough:state.recordedThrough});
+  const pastLot=past.credits.find(c=>c.credit_id===lot.credit_id);
+  cap=Math.min(cap,pastLot?refundableCents(past,pastLot):0);
+  if(!cap)return 0;
  }
- const past=await ledger.read(trx,scope,{asOf:date});
- const pastLot=past.credits.find(c=>c.credit_id===lot.credit_id);
- return Math.min(today,pastLot?refundableCents(past,pastLot):0);
+ // Walk back from the lot's actual balance, grouping changes on each effective day.
+ const events=await trx('client_credit_events').where({...base(scope),credit_id:lot.credit_id})
+  .where('effective_date','>',date).where('effective_date','<=',state.asOf)
+  .where('created_at','<=',state.recordedThrough).orderBy('effective_date','desc').select('effective_date','direction','amount');
+ let balance=lot.availableCents,lastDay;
+ for(const event of events){
+  const eventDay=v.day(event.effective_date);
+  if(eventDay!==lastDay)cap=Math.min(cap,balance);
+  balance-=event.direction*v.cents(event.amount);
+  lastDay=eventDay;
+ }
+ return Math.max(0,Math.min(cap,balance));
 }
 async function refundable(db,args){
  const credit=await db('client_credit_lots').where({account_id:args.accountId,credit_id:id(args.creditId)}).first();if(!credit)throw ruleError('Credit not found.',404);
@@ -193,7 +194,7 @@ async function refund(db,args){
   if(date<v.day(lot.effective_date))throw ruleError('Refund cannot precede the source credit.',400);
   const cap=await refundableOn(trx,scope,state,lot,date);
   if(amount>cap && lot.kind==='held_receipt')throw ruleError(`At most $${v.dollars(cap)} of this credit was continuously available from the refund date through today.`,409);
-  if(amount>cap)throw ruleError(`Issued statement credit can only be returned while the client's billed balance is negative${date<v.today()?` on the refund date and today`:''}. This client's billed balance today is ${state.billedCents<0?'-':''}$${v.dollars(Math.abs(state.billedCents))}, so at most $${v.dollars(cap)} can be returned${date<v.today()?` with this date`:''}.`,409);
+  if(amount>cap)throw ruleError(`A statement-credit refund must fit the credit continuously available since the refund date and the negative billed balances on that date and today. With this date, at most $${v.dollars(cap)} can be returned.`,409);
   const rid=await nextId(trx,'client_refunds','refund_id');
   const artifact=await document(trx,scope,{title:'Money returned to client',number:`RF-${rid}`,amount:amount/100,date,why,details:[`Credit #${lot.credit_id}; ${methodLabel(method)}; ${reference || ''}`,`Available credit after refund: ${v.dollars(lot.availableCents-amount)}`]});
   const [saved]=await trx('client_refunds').insert({...base(scope),refund_id:rid,credit_id:lot.credit_id,amount:v.dollars(amount),method,reference,reason:why,actor_id:actorId,effective_date:date,...artifact}).returning('*');

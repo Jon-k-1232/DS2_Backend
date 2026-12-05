@@ -11,6 +11,7 @@ const paths = [
 ];
 
 describe('Bedrock PII guard', () => {
+   require('../../utils/trackerAiEnv').enableStubbedTrackerAi();
    let sends, uploads, rows;
    const db = table => ({ insert: row => ({ returning: async () => { rows.push({ table, ...row }); return [1]; } }) });
    before(addNativeModel);

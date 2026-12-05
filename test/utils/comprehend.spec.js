@@ -1,7 +1,21 @@
 const { detectAndRedact, _setClientForTest, _stringFallbackRedact } = require('../../src/utils/comprehend');
 
 describe('comprehend detectAndRedact', () => {
+   require('./trackerAiEnv').enableStubbedTrackerAi();
    afterEach(() => _setClientForTest(null));
+
+   it('denies the no-AWS profile and accounts outside the allowlist at the client boundary', async () => {
+      let sends = 0;
+      _setClientForTest({ send: async () => { sends++; return {}; } });
+      for (const [flag, profile] of [['on', 'ds2-sandbox-no-aws'], ['test', 'unit-test']]) {
+         const restore = require('./trackerAiEnv').setTrackerAiEnv(flag, profile, '42');
+         try {
+            const result = await detectAndRedact('Contact user@example.com', { accountId: 7 });
+            expect(result).to.include({ usedComprehend: false, redacted: 'Contact [REDACTED_EMAIL]' });
+         } finally { restore(); }
+      }
+      expect(sends).to.equal(0);
+   });
 
    it('redacts entities returned by Comprehend', async () => {
       const fakeClient = {

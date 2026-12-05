@@ -1,5 +1,7 @@
 const ExcelJS = require('exceljs');
 const JSZip = require('jszip');
+const XLSX = require('xlsx');
+const { describeHeaderProblems } = require('../timesheets/timesheetProcessingLogic/validations/csvHeaderPropertyConfig');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -316,7 +318,7 @@ const _addLookupSheet = (workbook, sheetName, header, items) => {
 // by anything ExcelJS's own loader silently drops or normalizes away on
 // load. A thrown error here propagates straight out of buildTemplate — its
 // caller (the /template/latest route) already turns any builder failure
-// into a 503 for non-owner accounts rather than ever falling back to
+// into a 503 rather than ever falling back to
 // raw/unscrubbed bytes (see timeTracking-router.js).
 const ALLOWED_SHEET_NAMES = new Set(['Time', 'Employee Names', 'Instructions', 'Categories', 'Entity', '__customers', '__employees', '__categories']);
 
@@ -740,8 +742,9 @@ const _neutralizeHeaderFooters = (workbook, plan) => {
 // A "template" should never carry populated entries. If the stored base
 // object ever does (a filled-in tracker mistakenly re-uploaded as a template
 // version, for instance), strip them so they can never ride along in someone
-// else's rebuild. Headers (rows 1-5), validations and formulas are untouched.
+// else's rebuild. Keep the header labels and validations. Clear employee, dates and all entry values.
 const _clearEntryRows = (sheet, headerRow = 5) => {
+   for (const address of ['B1', 'B2', 'B3']) sheet.getCell(address).value = null;
    sheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
       if (rowNumber <= headerRow) return;
       row.eachCell({ includeEmpty: false }, cell => {
@@ -749,6 +752,21 @@ const _clearEntryRows = (sheet, headerRow = 5) => {
       });
    });
 };
+
+// Inspect the serialized sheet, including cached formula results and cell comments.
+function assertBlankTemplate(buffer) {
+   const sheet = XLSX.read(buffer, { type: 'buffer', sheets: ['Time'], sheetStubs: true }).Sheets.Time;
+   if (!sheet) throw new Error('Template has no Time worksheet');
+   const headers = [];
+   for (const [address, cell] of Object.entries(sheet)) {
+      if (address.startsWith('!')) continue;
+      const { r, c } = XLSX.utils.decode_cell(address);
+      if (r === 4) headers[c] = cell.v;
+      if (r < 5 && !['B1', 'B2', 'B3'].includes(address)) continue;
+      if (cell.v != null || cell.f || cell.c || cell.l) throw new Error('Template contains completed tracker cells');
+   }
+   if (describeHeaderProblems(headers).length) throw new Error('Invalid time entry headers');
+}
 
 // docProps identity fields (dc:creator / cp:lastModifiedBy / dc:title /
 // dc:subject / dc:description / cp:keywords / cp:category /
@@ -1120,7 +1138,7 @@ const _buildFromOwnerBytes = async ({ baseTemplateBuffer, customers, employees, 
    // a dropdown is briefly less convenient), a failure here means we don't
    // know whether the buffer is clean. Let it throw; buildTemplate's caller
    // (the /template/latest route) already turns any builder failure into a
-   // 503 for non-owner accounts rather than falling back to raw/unscrubbed
+   // 503 rather than falling back to raw/unscrubbed
    // bytes — see timeTracking-router.js.
    const buffer = await _neutralizeXmlTextParts(withNames, neutralPlan);
 
@@ -1211,8 +1229,7 @@ const _buildFromNeutralAsset = async ({ customers, employees, categories, accoun
 // downloads must never be derived at runtime from the owner's uploaded
 // bytes, however thoroughly scrubbed. `isOwnerAccount` is the caller's own
 // determination of who is asking (timeTracking-router.js already computes
-// this — TEMPLATE_OWNER_ACCOUNT_ID — to decide whether to call buildTemplate
-// at all; it now just forwards that same boolean through). It is REQUIRED
+// this from TEMPLATE_OWNER_ACCOUNT_ID and forwards the boolean). It is REQUIRED
 // and must be a real boolean: a caller that omits it (or passes anything
 // else) gets a TypeError before any database read or buffer access, rather
 // than silently defaulting to the owner-bytes path (fail-closed; review
@@ -1257,6 +1274,7 @@ const buildTemplate = async ({ db, accountId, userId, baseTemplateBuffer, now = 
 const _resetCacheForTest = () => _cache.clear();
 
 module.exports = {
+   assertBlankTemplate,
    buildTemplate,
    _resetCacheForTest,
    _readCatalogs,

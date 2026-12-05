@@ -2,7 +2,7 @@ const assert = require('assert').strict;
 const { mock } = require('node:test');
 const { buildStubDb } = require('../billingReview/_stubDb');
 const ctx = require('../../../src/endpoints/billingEntities/entity-context');
-const { createPaymentCore, deletePaymentCore, reversePayment } = require('../../../src/endpoints/payments/payment-logic');
+const { createPaymentCore, updatePaymentCore, deletePaymentCore, reversePayment, getCurrentChainTargets } = require('../../../src/endpoints/payments/payment-logic');
 const legacy = require('../../../src/endpoints/payments/legacy-obligations');
 const ledger = require('../../../src/endpoints/payments/receipt-ledger');
 const { sync } = require('../../../src/endpoints/payments/compatibility-subledger');
@@ -23,7 +23,7 @@ function fixture(tables = {}) {
    const stub = buildStubDb({
       customers: [base], customer_payments: [original], customer_invoices: [issued, carrier],
       payment_receipts: [{ ...base, source_kind: 'legacy_derived', source_key: 'legacy-payment/7' }],
-      ar_derivations: [opening], ar_applications: [], ar_obligations: [], ar_obligation_carriers: [], ...tables
+      ar_derivations: [opening], client_credit_events: [], ar_applications: [], ar_obligations: [], ar_obligation_carriers: [], ...tables
    }, (sql, bindings) => {
       if (sql.includes('AS cutoff')) return { rows: [{ cutoff: new Date(Date.now() + 60000).toISOString() }] };
       if (sql.includes('ds2_locked_invoice') && bindings[0] === 'customer_invoices') return { rows: [{ number: 'INV-11' }] };
@@ -51,11 +51,11 @@ function fixture(tables = {}) {
          const insert = q.insert;
          q.insert = row => ({ onConflict: () => ({ ignore: () => insert(row) }) });
       }
-      const key = { ar_obligations: 'obligation_id', ar_applications: 'application_id', ar_obligation_carriers: 'carrier_id', client_credit_events: 'event_id', customer_payments: 'payment_id' }[table];
+      const key = { ar_obligations: 'obligation_id', ar_applications: 'application_id', ar_obligation_carriers: 'carrier_id', client_credit_events: 'event_id', client_credit_lots: 'credit_id', customer_payments: 'payment_id', customer_writeoffs: 'writeoff_id' }[table];
       if (key) {
          const insert = q.insert;
          const defaults = table === 'ar_applications' ? { direction: 1 } : {};
-         q.insert = row => insert({ ...base, ...defaults, created_at: new Date().toISOString(), [key]: 100 + store[table].length, ...row });
+         q.insert = row => insert({ ...base, ...defaults, created_at: new Date().toISOString(), [key]: 100 + (store[table]?.length || 0), ...row });
       }
       return q;
    }
@@ -81,9 +81,222 @@ function fixture(tables = {}) {
 
 const reverse = db => ctx.run(scope.entityId, () => reversePayment(db, { accountId: 1, userId: 4, paymentId: 7, reason: 'NSF' }));
 
+const debt = (id, invoiceId, amount) => ({ ...base, obligation_id: id, original_invoice_id: invoiceId,
+   source_kind: 'issued_charges', source_key: `issue/${invoiceId}`, amount, obligation_date: issued.invoice_date,
+   effective_date: issued.invoice_date, created_at: recorded });
+const receiptFields = { ...base, customer_invoice_id: 11, payment_date: '2026-10-30', payment_amount: -40,
+   form_of_payment: 'Check', created_by_user_id: 4 };
+
+async function assertBalances(db, expected) {
+   const targets = await getCurrentChainTargets(db, 1, 2);
+   assert.deepEqual(Object.fromEntries(targets.map(t => [t.parent.customer_invoice_id, t.remaining])), expected);
+   const state = await ledger.read(db, scope);
+   assert.equal(state.billedCents, Math.round(Object.values(expected).reduce((sum, n) => sum + n, 0) * 100));
+   return state;
+}
+
 describe('legacy check reversal and same-evening reconciliation', () => {
    beforeEach(() => mock.timers.enable({ apis: ['Date'], now: Date.parse(evening) }));
    afterEach(() => mock.timers.reset());
+
+   it('refuses amount and date changes after a $40 check bounces on a $100 invoice', async () => {
+      const db = fixture({ customer_invoices: [{ ...carrier, remaining_balance_on_invoice: 100 }],
+         customer_payments: [], ar_obligations: [debt(1, 11, '100.00')] });
+      const { payment } = await ctx.run(3, () => createPaymentCore(db, { paymentFields: receiptFields }));
+      await ctx.run(3, () => reversePayment(db, { accountId: 1, userId: 4, paymentId: payment.payment_id, reason: 'NSF' }));
+      for (const patch of [{ payment_date: '2026-10-31' }, { payment_amount: -41 }]) {
+         await assert.rejects(ctx.run(3, () => updatePaymentCore(db, { accountId: 1,
+            paymentFields: { ...payment, ...patch } })), /has been reversed/);
+      }
+      const saved = await db('customer_payments').where({ payment_id: payment.payment_id }).first();
+      assert.equal(saved.payment_date, receiptFields.payment_date);
+      const state = await assertBalances(db, { 11: 100 });
+      assert.deepEqual(state.applications.map(a => a.direction), [1, -1]);
+   });
+
+   for (const evidence of ['paymentSources', 'exactReductions']) it(`protects an opening payment identified by ${evidence} from balance edits and deletion`, async () => {
+      const snapshot = { ...carrier, customer_invoice_id: 12, parent_invoice_id: 11,
+         remaining_balance_on_invoice: 60, created_at: '2026-10-01T18:00:00Z' };
+      const payment = { ...receiptFields, payment_id: 7, customer_invoice_id: 12, payment_date: '2026-10-01', created_at: snapshot.created_at };
+      const manifest = evidence === 'paymentSources' ? { paymentSources: [payment] } :
+         { exactReductions: [{ paymentId: 7, invoiceId: 11, amountCents: 4000 }] };
+      const db = fixture({ customer_invoices: [{ ...carrier, remaining_balance_on_invoice: 60 }, snapshot],
+         customer_payments: [payment], ar_obligations: [debt(1, 11, '60.00')],
+         ar_derivations: [{ ...opening, manifest }] });
+      const edit = patch => ctx.run(3, () => updatePaymentCore(db, { accountId: 1, paymentFields: { ...payment, ...patch } }));
+      const refusal = { statusCode: 409, message: /Reconcile the opening/ };
+      await assert.rejects(edit({ payment_date: '2026-10-03' }), refusal);
+      await assert.rejects(edit({ payment_amount: -41 }), refusal);
+      await assert.rejects(ctx.run(3, () => deletePaymentCore(db, { accountId: 1, paymentId: 7 })), refusal);
+      const [saved] = await db('customer_payments');
+      assert.equal(saved.payment_date, payment.payment_date);
+      assert.equal(Number(saved.payment_amount), -40);
+      await edit({ note: 'Received at the office' });
+      assert.equal((await db('customer_payments').first()).note, 'Received at the office');
+      const state = await assertBalances(db, { 11: 60 });
+      assert.equal(state.obligations[0].openCents, 6000);
+      assert.equal(state.applications.length, 0);
+   });
+
+   it('reapplies the original $40 when a pre-conversion NSF is deleted', async () => {
+      const charge = { ...issued, total_charges: 100, remaining_balance_on_invoice: 100 };
+      const paid = { ...charge, customer_invoice_id: 12, parent_invoice_id: 10, remaining_balance_on_invoice: 60, created_at: '2026-09-01T18:00:00Z' };
+      const parent = { ...carrier, beginning_balance: 60, remaining_balance_on_invoice: 60 };
+      const bounced = { ...parent, customer_invoice_id: 13, parent_invoice_id: 11, remaining_balance_on_invoice: 100, created_at: '2026-10-02T12:00:00Z' };
+      const payment = { ...receiptFields, payment_id: 7, customer_invoice_id: 12, payment_date: '2026-09-01',
+         created_at: paid.created_at, note: '[reversed 2026-10-02: NSF]' };
+      const reversal = { ...payment, payment_id: 8, customer_invoice_id: 13, payment_date: '2026-10-02',
+         created_at: bounced.created_at, payment_amount: 40, form_of_payment: 'Reversal', note: '[reversal of payment #7] NSF' };
+      const sources = [charge, paid, parent, bounced], paymentSources = [payment, reversal];
+      const db = fixture({ customer_invoices: sources, customer_payments: paymentSources,
+         ar_derivations: [{ ...opening, manifest: { ...legacy.derive(sources, 10000, { asOf: opening.as_of, payments: paymentSources }), paymentSources } }],
+         ar_obligations: [{ ...debt(1, 10, '100.00'), source_kind: 'legacy_reconstructed', source_key: 'legacy/2/3/0' }] });
+      await assertBalances(db, { 11: 100 });
+      await ctx.run(3, () => deletePaymentCore(db, { accountId: 1, paymentId: 8, allowReversal: true }));
+      const state = await assertBalances(db, { 11: 60 });
+      assert.deepEqual(state.applications.map(a => [a.compatibility_payment_id, a.carrying_invoice_id, a.amount, a.effective_date]),
+         [[7, 11, '40.00', reversal.payment_date]]);
+      assert.deepEqual((await db('customer_payments')).map(p => p.payment_id), [7]);
+   });
+
+   it('allows deletion of an unbilled opening-listed payment without changing invoice or AR', async () => {
+      const payment = { ...receiptFields, payment_id: 7, customer_invoice_id: null, payment_date: opening.as_of };
+      const db = fixture({ customer_payments: [payment], customer_invoices: [{ ...carrier, remaining_balance_on_invoice: 100 }],
+         ar_derivations: [{ ...opening, manifest: { paymentSources: [payment] } }], ar_obligations: [debt(1, 11, '100.00')] });
+      await ctx.run(3, () => deletePaymentCore(db, { accountId: 1, paymentId: 7 }));
+      assert.equal((await db('customer_payments')).length, 0);
+      assert.equal((await assertBalances(db, { 11: 100 })).applications.length, 0);
+   });
+
+   it('reopens the replacement obligation when its rebill credit came from a bounced check', async () => {
+      const rebillDate = '2026-10-20';
+      const old = { ...issued, invoice_number: 'INV-10', notes: '[absorbed_by:INV-11@2026-10-20]' };
+      const paid = { ...base, obligation_id: 1, application_id: 2, compatibility_payment_id: 7,
+         source_kind: 'legacy_payment', direction: 1, amount: '100.00', carrying_invoice_id: 10,
+         effective_date: '2026-10-03', created_at: '2026-10-03T18:00:00Z' };
+      const db = fixture({ customer_invoices: [old, { ...carrier, invoice_date: rebillDate }],
+         ar_derivations: [{ ...opening, manifest: { paymentSources: [], sources: [old] } }],
+         customer_payments: [{ ...original, payment_amount: '-100.00', payment_date: paid.effective_date }],
+         ar_obligations: [debt(1, 10, '100.00'), debt(2, 11, '100.00')], ar_applications: [paid] });
+      const { release } = require('../../../src/endpoints/corrections/void-rebill');
+      const lot = await release(db, scope, paid, { date: rebillDate, why: 'Correct charges' }, 4, 8);
+      await ledger.application(db, scope, { obligation: debt(1, 10, '100.00'), amountCents: 10000,
+         date: rebillDate, sourceKind: 'invoice_void', compatibility: false });
+      await ledger.consumeCredit(db, scope, lot, debt(2, 11, '100.00'), 10000,
+         { date: rebillDate, actorId: 4, reason: 'Pay replacement', compatibility: false });
+      await assertBalances(db, { 11: 0 });
+      await reverse(db);
+      const state = await assertBalances(db, { 11: 100 });
+      assert.deepEqual(state.obligations.map(o => o.openCents), [0, 10000]);
+      assert.equal(state.credits[0].availableCents, 0);
+   });
+
+   for (const ambiguous of [false, true]) it(ambiguous ? 'refuses a receipt with two possible absorbers' :
+      'posts a receipt to the smaller same-day statement that absorbed its obligation', async () => {
+      const old = { ...issued, invoice_number: 'INV-10', notes: '[absorbed_by:INV-11@2026-10-01]' +
+         (ambiguous ? '[absorbed_by:INV-12@2026-10-01]' : '') };
+      const other = { ...carrier, customer_invoice_id: 12, invoice_number: 'INV-12', remaining_balance_on_invoice: 90 };
+      const db = fixture({ customer_invoices: [old, { ...carrier, remaining_balance_on_invoice: 50 }, other],
+         ar_obligations: [debt(1, 10, '50.00'), debt(2, 12, '90.00')] });
+      const [obligation] = (await ledger.read(db, scope)).obligations;
+      const post = ledger.application(db, scope, { obligation, amountCents: 3000, date: '2026-10-31', actorId: 4, receiptId: 9 });
+      if (ambiguous) await assert.rejects(post, { statusCode: 409, message: /absorption history/ });
+      else assert.equal((await post).carrying_invoice_id, 11);
+      const state = await assertBalances(db, { 11: ambiguous ? 50 : 20, 12: 90 });
+      assert.deepEqual(state.obligations.map(o => o.openCents), [ambiguous ? 5000 : 2000, 9000]);
+   });
+
+   it('keeps a write-off and its edits on the selected independent statement', async () => {
+      const { createWriteOffCore, updateWriteOffCore } = require('../../../src/endpoints/writeOffs/writeOffs-logic');
+      const other = { ...carrier, customer_invoice_id: 12, invoice_number: 'INV-12', remaining_balance_on_invoice: 90 };
+      const db = fixture({ customer_invoices: [{ ...carrier, remaining_balance_on_invoice: 50 }, other],
+         ar_obligations: [debt(1, 11, '50.00'), debt(2, 12, '90.00')] });
+      const { writeOff } = await ctx.run(3, () => createWriteOffCore(db, { accountId: 1, writeOffFields: {
+         ...base, customer_invoice_id: 12, writeoff_amount: -30, writeoff_date: '2026-10-31', writeoff_reason: 'Courtesy' } }));
+      assert.deepEqual((await assertBalances(db, { 11: 50, 12: 60 })).obligations.map(o => o.openCents), [5000, 6000]);
+      await ctx.run(3, () => updateWriteOffCore(db, { accountId: 1, writeOffFields: { ...writeOff, writeoff_amount: -40 } }));
+      const state = await assertBalances(db, { 11: 50, 12: 50 });
+      assert.deepEqual(state.obligations.map(o => o.openCents), [5000, 5000]);
+      assert.deepEqual(state.applications.map(a => a.obligation_id), [2, 2, 2]);
+   });
+
+   it('preserves the invoice and AR when editing or deleting a write-off included at conversion', async () => {
+      const { createWriteOffCore, updateWriteOffCore, deleteWriteOffCore } = require('../../../src/endpoints/writeOffs/writeOffs-logic');
+      const db = fixture({ ar_derivations: [], customer_payments: [], customer_invoices: [
+         { ...carrier, total_charges: 100, remaining_balance_on_invoice: 100 }
+      ] });
+      const { writeOff } = await ctx.run(3, () => createWriteOffCore(db, { accountId: 1, writeOffFields: {
+         ...base, customer_invoice_id: 11, writeoff_amount: -40, writeoff_date: '2026-10-30', writeoff_reason: 'Courtesy'
+      } }));
+      await legacy.ensure(db, scope);
+
+      const edit = patch => ctx.run(3, () => updateWriteOffCore(db, { accountId: 1, writeOffFields: { ...writeOff, ...patch } }));
+      const check = async () => {
+         const state = await assertBalances(db, { 11: 60 });
+         assert.deepEqual(state.obligations.map(o => o.openCents), [6000]);
+         assert.equal(state.applications.length, 0);
+      };
+      await edit({ note: 'Approved courtesy adjustment' });
+      assert.equal((await db('customer_writeoffs').first()).note, 'Approved courtesy adjustment');
+      await check();
+      const refusal = { statusCode: 409, message: /write-off is part of the conversion opening/ };
+      for (const patch of [{ writeoff_amount: -45 }, { writeoff_date: '2026-10-31' }]) {
+         await assert.rejects(edit(patch), refusal);
+         await check();
+      }
+      await assert.rejects(ctx.run(3, () => deleteWriteOffCore(db, { accountId: 1, writeoffId: writeOff.writeoff_id })), refusal);
+      const saved = await db('customer_writeoffs').where({ writeoff_id: writeOff.writeoff_id }).first();
+      assert.equal(saved.writeoff_date, writeOff.writeoff_date);
+      assert.equal(Number(saved.writeoff_amount), -40);
+      await check();
+   });
+
+   it('applies pending payments separately on their own effective dates with their source IDs', async () => {
+      const parent = { ...carrier, invoice_date: '2026-10-12', remaining_balance_on_invoice: 30 };
+      const records = [{ payment_id: 9, payment_amount: -30, payment_date: '2026-10-22' },
+         { payment_id: 8, payment_amount: -40, payment_date: '2026-10-10' }];
+      const db = fixture({ customer_invoices: [parent], customer_payments: records });
+      await finalize.append(db, scope, parent, { transactions: { transactionsTotal: 100 }, writeOffs: { writeOffTotal: 0 },
+         payments: { paymentTotal: -70, paymentRecords: records } }, 4);
+      const state = await assertBalances(db, { 11: 30 });
+      assert.deepEqual(state.applications.map(a => [a.compatibility_payment_id, a.effective_date, a.amount]),
+         [[8, '2026-10-12', '40.00'], [9, '2026-10-22', '30.00']]);
+      assert.equal((await ledger.read(db, scope, { asOf: '2026-10-21' })).billedCents, 6000);
+   });
+
+   it('removes only the bounced pending check’s share of the debt payments and surplus credit', async () => {
+      const parent = { ...carrier, invoice_date: '2026-10-12', remaining_balance_on_invoice: -30 };
+      const records = [{ ...receiptFields, payment_id: 8, payment_amount: -40, payment_date: '2026-10-12', customer_invoice_id: null },
+         { ...receiptFields, payment_id: 9, payment_amount: -90, payment_date: '2026-10-22', customer_invoice_id: null }];
+      const db = fixture({ customer_invoices: [parent], customer_payments: records.map(p => ({ ...p, customer_invoice_id: 11 })) });
+      await finalize.append(db, scope, parent, { transactions: { transactionsTotal: 100 }, writeOffs: { writeOffTotal: 0 },
+         payments: { paymentTotal: -130, paymentRecords: records } }, 4);
+      const before = await assertBalances(db, { 11: -30 });
+      assert.equal(before.credits[0].availableCents, 3000);
+      assert.equal(before.credits[0].effective_date, '2026-10-22');
+      await ctx.run(3, () => reversePayment(db, { accountId: 1, userId: 4, paymentId: 9, reason: 'NSF' }));
+      const after = await assertBalances(db, { 11: 60 });
+      assert.equal(after.obligations[0].openCents, 6000);
+      assert.equal(after.credits[0].availableCents, 0);
+   });
+
+   for (const [secondDate, message] of [
+      ['2026-10-22', /Client #2.*different effective dates.*No statements in this batch were finalized/],
+      ['2026-11-02', /Client #2.*payment #9.*2026-11-02.*No statements in this batch were finalized/]
+   ]) it(`rolls back issuance and identifies the client when the pending payment on ${secondDate} cannot be posted`, async () => {
+      const db = buildStubDb({ ar_derivations: [opening], ar_obligations: [debt(1, 11, '20.00')],
+         customer_invoices: [{ ...carrier, remaining_balance_on_invoice: 20 }] },
+      sql => sql.includes('AS cutoff') ? { rows: [{ cutoff: evening }] } : undefined);
+      const records = [{ payment_id: 8, payment_amount: -30, payment_date: '2026-10-12' },
+         { payment_id: 9, payment_amount: -15, payment_date: secondDate }];
+      await assert.rejects(db.transaction(async trx => {
+         const [parent] = await trx('customer_invoices').insert({ ...carrier, customer_invoice_id: 12,
+            invoice_date: '2026-10-12', remaining_balance_on_invoice: -25 }).returning('*');
+         await finalize.append(trx, scope, parent, { transactions: { transactionsTotal: 0 }, writeOffs: { writeOffTotal: 0 },
+            payments: { paymentTotal: -45, paymentRecords: records } }, 4);
+      }), { statusCode: 409, message });
+      assert.equal((await assertBalances(db, { 11: 20 })).applications.length, 0);
+   });
 
    it('keeps a self-parent statement and breaks same-date ties by timestamp before id', async () => {
       const newer = { ...carrier, customer_invoice_id: 5, parent_invoice_id: 5, created_at: '2026-10-02' };

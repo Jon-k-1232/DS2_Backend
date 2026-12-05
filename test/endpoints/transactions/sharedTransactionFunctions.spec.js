@@ -839,6 +839,19 @@ describe('sharedTransactionFunctions.updateTransactionCore / deleteTransactionCo
    const txnRow = (db, id) => db._store.customer_transactions.find(t => t.transaction_id === id);
    const paymentFor = (db, drawId) => db._store.customer_payments.find(p => p.note === shared.retainerDrawMarker(drawId));
 
+   it('applies the locked transaction’s business rules when an edit omits the business', async () => {
+      const db = fixture();
+      const row = await create(db, { selectedRetainerID: null });
+      txnRow(db, row.transaction_id).billing_entity_id = 2;
+      db._store.billing_entities = [
+         { account_id: 1, billing_entity_id: 1, is_default: true, bill_unlisted_work: true },
+         { account_id: 1, billing_entity_id: 2, is_default: false, bill_unlisted_work: false }
+      ];
+      const result = await update(db, row);
+      expect(result.transaction.is_transaction_billable).to.equal(false);
+      expect(result.billableBlockedBy[0].kind).to.equal('unlisted_work');
+   });
+
    it('billable → non-billable gives back exactly its own draw and deletes its own payment; later draws keep their size', async () => {
       const db = fixture();
       const first = await create(db, { totalTransaction: 100 });
@@ -1204,6 +1217,39 @@ describe('sharedTransactionFunctions.updateTransactionCore / deleteTransactionCo
          db._store[SUGGESTIONS] = [{ account_id: 1, timesheet_entry_id: 700, status: 'applied' }];
          return db;
       };
+
+      const legacyFixture = () => {
+         const db = trackerFixture({ source_timesheet_entry_id: null });
+         db._store.ai_category_training_examples = [{ account_id: 1, transaction_id: 90, timesheet_entry_id: 700 }];
+         return db;
+      };
+
+      it('refuses a manual posting of a tracker row with only a legacy link', async () => {
+         const db = legacyFixture();
+         const err = await rejection(create(db, { timesheetEntryID: 700, selectedRetainerID: null }));
+         expect(err).to.include({ statusCode: 409 });
+         expect(err.message).to.match(/already been posted/);
+         expect(db._store.customer_transactions).to.have.length(1);
+      });
+
+      it('reopens a legacy source and its suggestion after the last live posting is deleted', async () => {
+         const db = legacyFixture();
+         await remove(db, txnRow(db, 90));
+         expect(db._store[ENTRIES][0]).to.include({ is_processed: false, hold_reason: 'transaction_deleted' });
+         expect(db._store[SUGGESTIONS][0].status).to.equal('pending_review');
+      });
+
+      for (const link of ['direct', 'legacy']) {
+         it('preserves the tracker row when another live ' + link + ' posting exists', async () => {
+            const db = legacyFixture();
+            db._store.customer_transactions.push({ ...txnRow(db, 90), transaction_id: 91,
+               source_timesheet_entry_id: link === 'direct' ? 700 : null });
+            if (link === 'legacy') db._store.ai_category_training_examples.push({ account_id: 1, transaction_id: 91, timesheet_entry_id: 700 });
+            await remove(db, txnRow(db, 90));
+            expect(db._store[ENTRIES][0].is_processed).to.equal(true);
+            expect(db._store[SUGGESTIONS][0].status).to.equal('applied');
+         });
+      }
 
       it('deleting an unbilled tracker-sourced transaction returns the row to review and re-opens its suggestion', async () => {
          const db = trackerFixture();

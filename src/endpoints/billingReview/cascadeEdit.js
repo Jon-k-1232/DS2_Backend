@@ -483,11 +483,11 @@ const _validateReferences = async (db, { accountId, original, requested, diff, c
    }
 };
 
-const _sanitizeNotes = async rawNotes => {
+const _sanitizeNotes = async (rawNotes, accountId) => {
    if (!rawNotes) return null;
    try {
-      const { redacted } = await detectAndRedact(rawNotes, { knownNames: [] });
-      return redacted;
+      const { redacted, usedComprehend } = await detectAndRedact(rawNotes, { accountId });
+      return usedComprehend ? redacted : null;
    } catch (redactErr) {
       // Comprehend failed — skip notes rather than leak raw text
       return null;
@@ -824,7 +824,7 @@ const applyTransactionEdit = async ({ db, accountId, transactionId, updates = {}
    }
 
    const previewNotes = preview.detailed_work_description;
-   const sanitizedPreviewNotes = await _sanitizeNotes(previewNotes);
+   const sanitizedPreviewNotes = await _sanitizeNotes(previewNotes, accountId);
 
    let lockIds = _ledgerCustomers(preview, requested);
    for (let attempt = 1; ; attempt += 1) {

@@ -57,7 +57,8 @@ const PK_COLUMN_BY_TABLE = {
 const JOB_FAMILY_PREDICATE = 'COALESCE(parent_job_id, customer_job_id) = ?';
 
 // Schema-qualified names that are the SAME physical table as the plain key.
-const TABLE_ALIASES = { 'public.customer_jobs': 'customer_jobs' };
+const TABLE_ALIASES = { 'public.customer_jobs': 'customer_jobs', 'public.customer_transactions': 'customer_transactions',
+   'public.ai_category_training_examples': 'ai_category_training_examples' };
 const physical = table => TABLE_ALIASES[table] || table;
 
 // Business-scope read views (migrations/028.billing_entities.sql:162, 049),

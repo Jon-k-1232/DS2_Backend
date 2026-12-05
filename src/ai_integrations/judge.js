@@ -46,7 +46,7 @@ async function review({ input, knownNames, ordinaryWords, models, context, bedro
    const cache = new Map();
    const clean = value => {
       if (!value) return value;
-      if (!cache.has(value)) cache.set(value, Promise.resolve(redact(value, { knownNames, ordinaryWords })).then(result => {
+      if (!cache.has(value)) cache.set(value, Promise.resolve(redact(value, { accountId: context?.accountId, knownNames, ordinaryWords })).then(result => {
          if (result.error) throw new Error('redaction_failed');
          return result.redacted;
       }));

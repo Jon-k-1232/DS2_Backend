@@ -2,6 +2,8 @@ const { refuseCustomerMove } = require('../../utils/relatedAccount');
 const dayjs = require('dayjs');
 const { validateWriteOffDate } = require('../../utils/ledgerInput');
 const writeOffsService = require('./writeOffs-service');
+const { assertOpeningWriteOffMutable, sync } = require('../payments/compatibility-subledger');
+const { toISODateString } = require('../invoice/billingDate');
 const invoiceService = require('../invoice/invoice-service');
 const {
    getCurrentChainTargets,
@@ -92,6 +94,7 @@ const createWriteOffCore = (db, { accountId, writeOffFields }) =>
       await assertJobBelongsToCustomer(trx, accountId, fields.customer_id, fields.customer_job_id);
 
       let message = 'Successfully created write-off.';
+      let carrierId = null;
 
       if (fields.customer_invoice_id) {
          const requestedInvoice = await getInvoiceRow(trx, accountId, fields.customer_invoice_id);
@@ -113,6 +116,7 @@ const createWriteOffCore = (db, { accountId, writeOffFields }) =>
             fields.note = appendNoteMarker(fields.note, `[applied to ${target.parent.invoice_number}; referenced ${requestedInvoice.invoice_number}]`);
             message = `${message} Applied to current invoice ${target.parent.invoice_number} — the referenced invoice ${requestedInvoice.invoice_number} was already rolled into it.`;
          }
+         carrierId = target.parent.customer_invoice_id;
 
          const remaining = round2(target.remaining);
          if (amount > remaining) {
@@ -134,7 +138,7 @@ const createWriteOffCore = (db, { accountId, writeOffFields }) =>
       }
 
       const writeOff = await writeOffsService.createWriteOff(trx, { ...fields, created_at: ledgerNow(trx) });
-      await require('../payments/compatibility-subledger').sync(trx,'writeoff',writeOff);
+      await sync(trx, 'writeoff', writeOff, { carrierId });
       return { message, writeOff };
    });
 
@@ -161,6 +165,9 @@ const updateWriteOffCore = (db, { accountId, writeOffFields }) =>
       const newAmount = round2(Math.abs(Number(writeOffFields.writeoff_amount)));
       if (!(newAmount > 0)) throw ruleError('Write-off amount must be greater than $0.00.', 400);
       const delta = round2(newAmount - Math.abs(Number(stored.writeoff_amount)));
+      const date = writeOffFields.writeoff_date && dayjs(writeOffFields.writeoff_date).isValid() ? writeOffFields.writeoff_date : undefined;
+      const balanceChanged = delta !== 0 || (date !== undefined && toISODateString(date) !== toISODateString(stored.writeoff_date));
+      if (balanceChanged) await assertOpeningWriteOffMutable(trx, stored);
 
       if (delta !== 0 && linkedRow) {
          if (!linkedRow.parent_invoice_id) {
@@ -188,11 +195,14 @@ const updateWriteOffCore = (db, { accountId, writeOffFields }) =>
          writeoff_amount: -newAmount,
          writeoff_reason: writeOffFields.writeoff_reason || undefined,
          customer_job_id: jobChange,
-         writeoff_date: writeOffFields.writeoff_date && dayjs(writeOffFields.writeoff_date).isValid() ? writeOffFields.writeoff_date : undefined,
+         writeoff_date: date,
          note: writeOffFields.note === undefined ? undefined : preserveSystemMarkers(stored.note, writeOffFields.note)
       };
       await writeOffsService.updateWriteOff(trx, { writeoff_id: stored.writeoff_id, ...patch }, accountId);
-      await require('../payments/compatibility-subledger').sync(trx,'writeoff',{...stored,...Object.fromEntries(Object.entries(patch).filter(([,value])=>value!==undefined))});
+      if (balanceChanged) {
+         await sync(trx, 'writeoff', { ...stored, writeoff_amount: -newAmount, writeoff_date: date ?? stored.writeoff_date },
+            { carrierId: linkedRow?.parent_invoice_id || linkedRow?.customer_invoice_id });
+      }
 
       return { message: 'Successfully updated write-off.', stored };
    });
@@ -205,6 +215,7 @@ const updateWriteOffCore = (db, { accountId, writeOffFields }) =>
 const deleteWriteOffCore = (db, { accountId, writeoffId }) =>
    withTransaction(db, async trx => {
       const { stored, linkedRow } = await loadUnbilledWriteOff(trx, accountId, writeoffId);
+      await assertOpeningWriteOffMutable(trx, stored);
 
       if (linkedRow && linkedRow.parent_invoice_id) {
          await assertLatestOnChain(trx, accountId, linkedRow, 'Delete');
@@ -218,7 +229,7 @@ const deleteWriteOffCore = (db, { accountId, writeoffId }) =>
          await invoiceService.deleteInvoice(trx, linkedRow.customer_invoice_id, accountId);
       }
 
-      await require('../payments/compatibility-subledger').sync(trx,'writeoff',stored,{removed:true});
+      await sync(trx, 'writeoff', stored, { removed: true });
       await writeOffsService.deleteWriteOff(trx, stored.writeoff_id, accountId);
       return { message: 'Successfully deleted write-off.', stored };
    });

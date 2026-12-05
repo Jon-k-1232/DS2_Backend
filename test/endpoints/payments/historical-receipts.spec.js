@@ -1,5 +1,7 @@
 'use strict';
 const assert=require('assert').strict;
+const { DatabaseSync } = require('node:sqlite');
+const report = require('../../../src/endpoints/payments/receivables-report');
 const {buildStubDb}=require('../billingReview/_stubDb');
 const ledger=require('../../../src/endpoints/payments/receipt-ledger');
 const {readMany}=require('../../../src/endpoints/payments/receipt-balances');
@@ -83,5 +85,67 @@ describe('historical AR from both receipt readers',()=>{
          assert.equal(state.billedCents,6000);
          assert.equal(state.credits[0].availableCents,1500);
       }
+   });
+});
+
+describe('standalone legacy cash on the customer statement', () => {
+   it('lists the payment once alongside converted receipts, until its NSF is effective and recorded', async () => {
+      const base = { account_id: 1, customer_id: 2, billing_entity_id: 3 };
+      const date = '2025-01-10', bounced = '2025-01-15', recorded = '2025-01-16T10:00:00Z';
+      const payment = { ...base, payment_id: 8, payment_amount: -40, payment_date: date, created_at: date, form_of_payment: 'Cash' };
+      const app = { ...base, obligation_id: 1, application_id: 1, compatibility_payment_id: 8, amount: 40,
+         direction: 1, effective_date: date, created_at: date };
+      const tables = {
+         'public.billing_entities': [base],
+         ar_derivations: [{ ...base, as_of: '2025-01-01', created_at: '2025-01-01' }],
+         ar_obligations: [{ ...base, obligation_id: 1, original_invoice_id: 4, effective_date: date, created_at: date,
+            obligation_date: date, amount: 100, source_kind: 'legacy_reconstructed' }],
+         ar_applications: [app, { ...app, application_id: 2, reversal_of: 1, direction: -1, effective_date: bounced, created_at: recorded }],
+         customer_invoices: [{ ...base, customer_invoice_id: 4, invoice_number: 'INV-4', invoice_date: date,
+            remaining_balance_on_invoice: 60, created_at: date }, { ...base, customer_invoice_id: 5, parent_invoice_id: 4,
+            remaining_balance_on_invoice: 100, invoice_date: date, created_at: recorded }],
+         customer_payments: [payment, { ...payment, payment_id: 7, payment_amount: -20 },
+            { ...payment, payment_id: 9, payment_amount: 40, payment_date: bounced, created_at: recorded, note: '[reversal of payment #8] NSF' },
+            { ...payment, payment_id: 10, retainer_id: 12 }, { ...payment, payment_id: 11, form_of_payment: 'Receipt application' }],
+         payment_receipts: [{ ...base, receipt_id: 3, amount: 20, receipt_date: date, method: 'cash', created_at: date,
+            source_key: 'legacy-payment/7', source_kind: 'legacy_derived' }],
+         receipt_events: []
+      };
+      // Execute the report's cash query against the same fixture as the AR reader.
+      // UTC timestamps in this in-memory SQL database already compare as ISO strings.
+      const sql = new DatabaseSync(':memory:');
+      try {
+         sql.function('split_part', (value, separator, index) => value?.split(separator)[index - 1] ?? null);
+         const columns = {
+            payment_receipts: 'receipt_id account_id customer_id billing_entity_id amount receipt_date method reference source_kind source_key reason created_by created_at',
+            ar_applications: 'account_id compatibility_payment_id receipt_id credit_id',
+            customer_payments: 'payment_id account_id customer_id billing_entity_id payment_amount payment_date created_at form_of_payment payment_reference_number created_by_user_id retainer_id note',
+            receipt_events: 'account_id receipt_id kind effective_date created_at'
+         };
+         for (const [table, names] of Object.entries(columns)) {
+            const fields = names.split(' ');
+            sql.exec(`CREATE TABLE ${table} (${fields.map(f => f.endsWith('_id') ? f + ' INTEGER' : f).join(',')})`);
+            const insert = sql.prepare(`INSERT INTO ${table} VALUES (${fields.map(() => '?').join(',')})`);
+            for (const row of tables[table]) insert.run(...fields.map(f => row[f] ?? null));
+         }
+         const db = buildStubDb(tables, (query, bindings) => {
+            if (!query.includes('FROM payment_receipts')) return;
+            const compatible = query.replaceAll('::timestamptz', '').replaceAll('::text', '').replaceAll(' AS timestamptz)', ' AS text)');
+            return { rows: sql.prepare(compatible).all(bindings) };
+         });
+         for (const [asOf, recordedThrough, snapshotId, ids] of [
+            [date, recorded, 4, ['legacy-payment/7', 'legacy-payment/8']],
+            [bounced, '2025-01-16T09:59:59Z', 4, ['legacy-payment/7', 'legacy-payment/8']],
+            [bounced, recorded, 5, ['legacy-payment/7']]
+         ]) {
+            const { sections: [section] } = await report.read(db, 1, 2, { start: date, asOf, recordedThrough });
+            assert.deepEqual(section.receipts.map(r => r.source_key).sort(), ids);
+            const standalone = section.receipts.find(r => r.source_key === 'legacy-payment/8');
+            if (standalone) assert.deepEqual([standalone.method, Number(standalone.amount)], ['cash', 40]);
+            const invoice = await db('customer_invoices').where({ customer_invoice_id: snapshotId }).first();
+            assert.equal(section.billed_balance, invoice.remaining_balance_on_invoice);
+            assert.equal(section.obligations[0].openCents, invoice.remaining_balance_on_invoice * 100);
+         }
+      } finally { sql.close(); }
    });
 });
