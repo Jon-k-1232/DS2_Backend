@@ -1,6 +1,8 @@
 const { withTransaction, lockCustomerLedger, ruleError } = require('../payments/ledger-helpers');
 const { id, reason, actionContext } = require('../../utils/ledgerAction');
 const { assertUnlocked, lockNumber } = require('../invoice/sentInvoiceLocks');
+const { billingDateToday } = require('../invoice/billingDate');
+const entityContext = require('../billingEntities/entity-context');
 const KINDS = Object.freeze({
    transaction:['customer_transactions','transaction_id','total_transaction','transaction_date'],
    payment:['customer_payments','payment_id','payment_amount','payment_date'],
@@ -31,9 +33,33 @@ function matches(kind,a,b) {
    return a[key] !== b[key] && a.account_id === b.account_id && a.customer_id === b.customer_id && a.billing_entity_id === b.billing_entity_id && eligible(kind,a) && eligible(kind,b) &&
       Number(a[amount]) === Number(b[amount]) && Math.abs(Date.parse(date(a[day]))-Date.parse(date(b[day]))) <= 3*86400000 && ea && eb && JSON.stringify(ea) === JSON.stringify(eb);
 }
+// The explicit financial scan can flag same-day cash entries even when the
+// operator supplied no label or reference. Creation keeps its existing rules.
+function financialScanEvidence(kind,row) {
+   const [, , , day] = KINDS[kind];
+   if (row.billing_entity_id == null || !row[day]) return null;
+   if (kind === 'payment' && ['receipt application','receipt credit','retainer','prepayment'].includes(norm(row.form_of_payment))) return null;
+   if (kind === 'retainer' && norm(row.form_of_payment) === 'transfer') return null;
+   const calendarDay = kind === 'retainer' ? billingDateToday(row[day]) : date(row[day]);
+   const reference = kind === 'payment_receipt' ? row.reference : row.payment_reference_number;
+   return [calendarDay,norm(reference)];
+}
 async function candidates(trx,accountId,customerId,kind) {
    const [table] = kindInfo(kind);
    const q=trx(table).where({account_id:accountId,customer_id:customerId});
+   if (kind === 'payment_receipt') {
+      // Receipt headers have no billing_scope view.
+      if (entityContext.current()!=null) q.where({billing_entity_id:entityContext.current()});
+      q.whereNotExists(trx('receipt_events as e').select(trx.raw('1'))
+         .whereRaw('e.account_id = payment_receipts.account_id AND e.receipt_id = payment_receipts.receipt_id')
+         .where('e.kind', 'reversed'));
+   }
+   if (kind === 'payment') {
+      q.whereNotExists(trx('customer_payments as reversal').select(trx.raw('1'))
+         .whereRaw('reversal.account_id = customer_payments.account_id AND reversal.customer_id = customer_payments.customer_id')
+         .where('reversal.payment_amount', '>', 0)
+         .whereRaw("reversal.note LIKE '[reversal of payment #' || customer_payments.payment_id || ']%'"));
+   }
    if(kind==='transaction') q.whereNotExists(trx('ai_category_training_examples as s').select(trx.raw('1')).whereNotNull('s.timesheet_entry_id').whereRaw('s.transaction_id=customer_transactions.transaction_id AND s.account_id=customer_transactions.account_id'));
    return (await q).filter(row=>eligible(kind,row));
 }
@@ -113,12 +139,18 @@ async function scan(db,{accountId,actorId,body}) {
          await lockCustomerLedger(trx,accountId,customer.customer_id);
          for(const kind of Object.keys(KINDS)) {
             const rows=await candidates(trx,accountId,customer.customer_id,kind);
+            const financial = ['retainer','payment','payment_receipt'].includes(kind);
             const [,key,amount]=KINDS[kind]; const groups=new Map();
             rows.sort((a,b)=>a[key]-b[key]);
             for(const row of rows) {
-               const ev=evidence(kind,row); if(!ev) continue;
-               const bucket=JSON.stringify([Number(row[amount]),ev]); const previous=groups.get(bucket)||[];
-               for(const canonical of previous) if(matches(kind,row,canonical)) {
+               const ev=financial ? financialScanEvidence(kind,row) : evidence(kind,row);
+               if(!ev) continue;
+               const bucket=JSON.stringify([row.billing_entity_id,Number(row[amount]),ev]); const previous=groups.get(bucket)||[];
+               for(const canonical of previous) {
+                  if(!financial && !matches(kind,row,canonical)) continue;
+                  // Legacy receipt headers mirror the original retainers or
+                  // payments. Review that pair once, under its source kind.
+                  if(kind==='payment_receipt' && ['legacy_retainer','legacy_derived'].includes(row.source_kind) && row.source_kind===canonical.source_kind) continue;
                   if(await insertFlag(trx,{accountId,actorId,kind,row,canonical,why,automatic:true})) created++;
                }
                previous.push(row); groups.set(bucket,previous);
