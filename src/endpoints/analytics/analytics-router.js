@@ -3,7 +3,7 @@ const { sendDatabaseError } = require('../../serverResponses/errors');
 const express = require('express');
 const { id } = require('../../utils/ledgerAction');
 const { getPaginationParams, getPaginationMetadata } = require('../../utils/pagination');
-const { cents } = require('../payments/receipt-values');
+const { cents, today } = require('../payments/receipt-values');
 const { ruleError } = require('../payments/ledger-helpers');
 const dayjs = require('dayjs');
 const { enforceAccountId } = require('../auth/account-scope');
@@ -377,18 +377,21 @@ analyticsRouter.route('/yearEndPacket/:accountID/:userID').get(readHandler(async
       res.status(err.statusCode || 500).type('application/json').send({ message: err.message || 'An error occurred while building the year-end packet.', status: err.statusCode || 500 });
    };
    try {
-      const year = req.query.year == null ? new Date().getFullYear() - 1 : Number(req.query.year);
-      const opts = reporting.options({ ...reportOptions(req), year, asOf: req.query.asOf || (`${year}-12-31` < require('../invoice/billingDate').billingDateToday() ? `${year}-12-31` : require('../invoice/billingDate').billingDateToday()) });
-      const [clientRates, timeAllocation, wipRows, , performance] = await db.transaction(async trx => {
+      const billingDay = today();
+      const year = req.query.year == null ? Number(billingDay.slice(0, 4)) - 1 : Number(req.query.year);
+      const yearEnd = `${year}-12-31`;
+      const asOf = req.query.asOf || (yearEnd < billingDay ? yearEnd : billingDay);
+      const {clientRates, timeAllocation, wipRows, performance, opts} = await db.transaction(async trx => {
          await trx.raw('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
          // All worksheets use the requested year/end cutoff and one knowledge boundary.
-         const prepared = await reporting.load(trx, accountID, opts);
+         const prepared = await reporting.load(trx, accountID, { ...reportOptions(req), year, asOf });
+         const opts = prepared.options;
          const clientRates = await analyticsService.getClientRates(trx, accountID, { ...opts, yearsBack: 6 }, prepared);
          const timeAllocation = await analyticsService.getTimeAllocation(trx, accountID, opts, prepared);
          const wipRows = await analyticsService.getWipAging(trx, accountID, opts, prepared);
          const performance = await analyticsService.getBillingPerformance(trx, accountID, opts, prepared);
          // AR owns its independent reconciliation snapshot at the same cutoffs.
-         return [clientRates, timeAllocation, wipRows, null, performance];
+         return {clientRates, timeAllocation, wipRows, performance, opts};
       });
       const aging = await accountsReceivableService.getAging(db, accountID, { ...opts, limit: 10000, offset: 0 });
       const performancePdfBytes = await performancePdf(performance);

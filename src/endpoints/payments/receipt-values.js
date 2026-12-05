@@ -26,9 +26,12 @@ function cutoffs(options={}){
  return {asOf,recordedThrough};
 }
 function fifo(obligations,amount){let left=amount;return obligations.flatMap(o=>{const applied=Math.min(left,o.openCents);left-=applied;return applied>0?[{obligationId:o.obligation_id,amount:dollars(applied)}]:[];});}
+async function databaseRecordedThrough(db){
+ return (await db.raw(`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cutoff`)).rows[0].cutoff;
+}
 async function databaseCutoffs(db,options={}){
  const result=cutoffs(options);
- if(!options.recordedThrough)result.recordedThrough=(await db.raw(`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cutoff`)).rows[0].cutoff;
+ if(!options.recordedThrough)result.recordedThrough=await databaseRecordedThrough(db);
  return result;
 }
-module.exports={cents,dollars,date,day,today,utcTimestamp,cutoffs,databaseCutoffs,fifo};
+module.exports={cents,dollars,date,day,today,utcTimestamp,cutoffs,databaseCutoffs,databaseRecordedThrough,fifo};

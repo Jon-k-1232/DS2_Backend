@@ -6,7 +6,7 @@ const { billedHours } = require('../../utils/timeAmounts');
 const context = require('../billingEntities/entity-context');
 const { ruleError, parseReversalOf } = require('../payments/ledger-helpers');
 const { openingAt } = require('../payments/legacy-obligations');
-const { day, date, today, utcTimestamp } = require('../payments/receipt-values');
+const { day, date, today, utcTimestamp, databaseRecordedThrough } = require('../payments/receipt-values');
 const { billingDateToday } = require('../invoice/billingDate');
 const round = n => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const cents = n => Math.round(Number(n || 0) * 100);
@@ -46,11 +46,12 @@ const instant = value => Date.parse(typeof value === 'string' && /^\d{4}-\d\d-\d
 // date-only evidence as a date. Knowledge cutoffs still compare UTC instants.
 const depositDay = value => typeof value==='string' && /^\d{4}-\d\d-\d\d$/.test(value) ? value : billingDateToday(new Date(instant(value)));
 function options(input = {}) {
- const year = input.year == null || input.year === '' ? Number(today().slice(0,4)) : Number(input.year);
+ const billingDay = today();
+ const year = input.year == null || input.year === '' ? Number(billingDay.slice(0,4)) : Number(input.year);
  if (!Number.isInteger(year) || year < 1900 || year > 2100) throw ruleError('Year must be between 1900 and 2100.',400);
  const start = date(input.start || `${year}-01-01`, {future:true});
  const end = date(input.end || `${year}-12-31`, {future:true});
- const asOf = date(input.asOf || input.billingDate || (end < today() ? end : today()), {future:true});
+ const asOf = date(input.asOf || input.billingDate || (end < billingDay ? end : billingDay), {future:true});
  if (start > end) throw ruleError('Start date must be on or before end date.',400);
  const recordedThrough = utcTimestamp(input.recordedThrough || new Date().toISOString());
  const selected = input.entityId === 'all' ? null : input.entityId ?? context.current();
@@ -131,11 +132,7 @@ async function load(db, accountId, input = {}, {periodEvents = false, heldTracke
   const d={options:o,accountId:Number(accountId)};
   const names = reportName ? reportTables[reportName] : Object.keys(TABLES);
   for (const name of Object.keys(TABLES)) d[name] = [];
-  const knowledge=Date.parse(o.recordedThrough);
-  // instant() compares whole milliseconds. Include every PostgreSQL microsecond
-  // in the cutoff millisecond, for both UTC wall-time and zoned created_at columns.
-  const createdThrough=new Date(knowledge).toISOString().replace('Z','999Z');
-  const readTable = async (trx, name) => {
+  const readTable = async (trx, name, knowledge, createdThrough) => {
    const [table,key]=TABLES[name];
    const bounds=['account_id=?'], bindings=[`public.${table}`,d.accountId];
    if(PROJECTIONS[name].split(',').includes('created_at')){
@@ -199,8 +196,15 @@ async function load(db, accountId, input = {}, {periodEvents = false, heldTracke
    d[name] = await runBatches(filterRows(rows, r => !r.created_at || instant(r.created_at) <= knowledge));
   };
   const read = async trx => {
+   // Issuance is stamped by PostgreSQL. Use that clock for a live snapshot
+   // so a slower application clock cannot hide an already committed statement.
+   if (!input.recordedThrough) o.recordedThrough = await databaseRecordedThrough(trx);
+   const knowledge=Date.parse(o.recordedThrough);
+   // instant() compares whole milliseconds. Include every PostgreSQL microsecond
+   // in the cutoff millisecond, for both UTC wall-time and zoned created_at columns.
+   const createdThrough=new Date(knowledge).toISOString().replace('Z','999Z');
    // Keep every selected table in this snapshot on its owning connection.
-   for (const name of names) await readTable(trx, name);
+   for (const name of names) await readTable(trx, name, knowledge, createdThrough);
    // Before-images contain historical tracker fields. Price only unsnapshotted
    // held estimates, using those fields with the trigger's current business rules.
    const legacyTrackerIds = new Set(d.estimates.filter(e => e.table_name === 'timesheet_entries').map(e => Number(e.record_id)));
