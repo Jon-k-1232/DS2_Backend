@@ -10,6 +10,7 @@
  *
  *   DS2_ENV_FILE=.env.local npx mocha --require test/setup.js test/integration/orchestrator.integration.spec.js --exit --timeout 120000
  */
+const { allowStubbedTrackerAccount } = require('../utils/trackerAiEnv');
 const path = require('path');
 const fs = require('fs');
 const ExcelJS = require('exceljs');
@@ -58,6 +59,7 @@ const expectConsistentAmounts = (txn, minutes, rate) => {
 describe('integration: auto-ingest orchestrator (prod-layout trackers, stubbed Bedrock + Comprehend)', function () {
    this.timeout(120_000);
    let db;
+   let restoreAiEnv;
    let aws;
    let local;
    let cleanUpload;
@@ -70,11 +72,13 @@ describe('integration: auto-ingest orchestrator (prod-layout trackers, stubbed B
       db = await requireDb.call(this);
       await cleanupTestData(db);
       aws = installStubbedAws();
+      restoreAiEnv = allowStubbedTrackerAccount(TEST_ACCOUNT_ID);
       local = installStubbedLocalLlm();
       removeMonthlyJob = await ensureMonthlyClientJob(db, { accountId: TEST_ACCOUNT_ID, userId: TEST_ADMIN_USER_ID });
    });
 
    after(async () => {
+      restoreAiEnv?.();
       installFailClosedAws();
       if (local) local.restore();
       if (db) await cleanupTestData(db);

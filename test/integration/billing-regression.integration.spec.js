@@ -6,37 +6,28 @@
  *
  * Skipped when the dev DB isn't reachable.
  */
+const { allowStubbedTrackerAccount } = require('../utils/trackerAiEnv');
 const { requireDb, closeDb, cleanupTestData, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('./_setup');
+const { installStubbedAws, installFailClosedAws } = require('../fixtures/integrationHelpers');
 const { processEntries } = require('../../src/endpoints/timesheets/auto-ingest-orchestrator');
 const { applyTransactionEdit } = require('../../src/endpoints/billingReview/cascadeEdit');
 
 describe('integration: billing-correctness regression', function () {
    this.timeout(60_000);
    let db;
+   let restoreAiEnv;
 
    before(async function () {
       db = await requireDb.call(this);
       await cleanupTestData(db);
 
-      // Stub Bedrock so the orchestrator returns a known auto-inserting result.
-      const bedrockMod = require('../../src/ai_integrations/bedrock');
-      bedrockMod._setClientsForTest({
-         bedrockClient: {
-            send: async () => {
-               const text = JSON.stringify({ suggested_general_work_description_id: 90031, suggested_job_category_id: 90001, suggested_job_type_id: 900201, suggested_category_label: 'Tax Return Preparation', category_confidence: 0.95, ai_reason: 'stub' });
-               const body = JSON.stringify({
-                  content: [{ type: 'text', text }],
-                  usage: { input_tokens: 500, output_tokens: 50 }
-               });
-               // Answers both request paths: Converse reads output/usage, InvokeModel reads body.
-               return { body: Buffer.from(body), output: { message: { content: [{ text }] } }, usage: { inputTokens: 500, outputTokens: 50 } };
-            }
-         },
-         s3Client: null
-      });
+      installStubbedAws({ categoryConfidence: 0.95 });
+      restoreAiEnv = allowStubbedTrackerAccount(TEST_ACCOUNT_ID);
    });
 
    after(async () => {
+      restoreAiEnv?.();
+      installFailClosedAws();
       if (db) {
          // The spec's fixture statement is not covered by cleanupTestData; a
          // leftover non-conforming invoice_number used to break every later

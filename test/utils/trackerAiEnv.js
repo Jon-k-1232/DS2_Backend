@@ -17,4 +17,8 @@ function enableStubbedTrackerAi() {
    afterEach(() => restore());
 }
 
-module.exports = { setTrackerAiEnv, enableStubbedTrackerAi };
+function allowStubbedTrackerAccount(accountId) {
+   return setTrackerAiEnv('test', 'integration-test', String(accountId));
+}
+
+module.exports = { setTrackerAiEnv, enableStubbedTrackerAi, allowStubbedTrackerAccount };

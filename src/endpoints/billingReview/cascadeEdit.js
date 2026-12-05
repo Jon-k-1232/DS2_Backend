@@ -1,6 +1,7 @@
 const aiCategoryTrainingService = require('../aiIntegration/ai-category-training-service');
 const aiReviewerCorrectionsService = require('../aiIntegration/ai-reviewer-corrections-service');
 const { detectAndRedact } = require('../../utils/comprehend');
+const { loadAccountKnownNames } = require('../../utils/piiRedactor');
 const { ledgerNow, lockCustomerLedger, round2 } = require('../payments/ledger-helpers');
 
 const jobService = require('../job/job-service');
@@ -483,13 +484,15 @@ const _validateReferences = async (db, { accountId, original, requested, diff, c
    }
 };
 
-const _sanitizeNotes = async (rawNotes, accountId) => {
+const _sanitizeNotes = async (db, rawNotes, accountId) => {
    if (!rawNotes) return null;
    try {
-      const { redacted, usedComprehend } = await detectAndRedact(rawNotes, { accountId });
-      return usedComprehend ? redacted : null;
+      const knownNames = await loadAccountKnownNames(db, accountId);
+      const { redacted, usedComprehend } = await detectAndRedact(rawNotes, { accountId, knownNames });
+      // Without entity detection, never copy an untouched note into training data.
+      return usedComprehend || redacted !== rawNotes ? redacted : null;
    } catch (redactErr) {
-      // Comprehend failed — skip notes rather than leak raw text
+      // A catalog or redaction failure must still allow the ledger edit.
       return null;
    }
 };
@@ -824,7 +827,7 @@ const applyTransactionEdit = async ({ db, accountId, transactionId, updates = {}
    }
 
    const previewNotes = preview.detailed_work_description;
-   const sanitizedPreviewNotes = await _sanitizeNotes(previewNotes, accountId);
+   const sanitizedPreviewNotes = await _sanitizeNotes(db, previewNotes, accountId);
 
    let lockIds = _ledgerCustomers(preview, requested);
    for (let attempt = 1; ; attempt += 1) {

@@ -133,7 +133,7 @@ const installStubbedAws = ({ categoryConfidence = 0.92, vagueConfidence = 0.5 } 
             };
          }
       },
-      s3Client: null
+      s3Client: { send: async () => ({}) }
    });
    comprehend._setClientForTest({ send: async command => ({ Entities: _fakeComprehendEntities(command.input.Text || '') }) });
    return {
@@ -166,7 +166,7 @@ const installFailClosedAws = () => {
             throw new Error('AccessDeniedException: live Bedrock is disabled in tests');
          }
       },
-      s3Client: null
+      s3Client: { send: async () => { throw new Error('live S3 audit is disabled in tests'); } }
    });
    comprehend._setClientForTest({
       send: async () => {

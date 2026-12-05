@@ -17,13 +17,14 @@
  * Bedrock and Comprehend are stubbed (no AWS). Skipped when the DB is unreachable.
  *   DS2_ENV_FILE=.env.local npx mocha --require test/setup.js test/integration/pii-leak.integration.spec.js --exit --timeout 120000
  */
+const { allowStubbedTrackerAccount } = require('../utils/trackerAiEnv');
 const path = require('path');
 const fs = require('fs');
 const { requireDb, closeDb, cleanupTestData, TEST_ACCOUNT_ID, TEST_ADMIN_USER_ID } = require('./_setup');
 const { processEntries, HOLD_REASONS } = require('../../src/endpoints/timesheets/auto-ingest-orchestrator');
 const { containsAnyName, _knownNamesFromCatalogs } = require('../../src/utils/piiRedactor');
 const { buildSheet } = require('../fixtures/buildTrackerFixtures');
-const { uploadTrackerBuffer, installStubbedAws, installFailClosedAws, ensureMonthlyClientJob } = require('../fixtures/integrationHelpers');
+const { uploadTrackerBuffer, installStubbedAws, installStubbedLocalLlm, installFailClosedAws, ensureMonthlyClientJob } = require('../fixtures/integrationHelpers');
 
 const ELIZA = 90011;
 const RAW_PII = [
@@ -40,6 +41,9 @@ const RAW_PII = [
 describe('integration: PII-leak invariant', function () {
    this.timeout(120_000);
    let db;
+   let restoreAiEnv;
+   let aws;
+   let local;
    let knownNames;
    let leakIn;
    let removeMonthlyJob = async () => {};
@@ -47,6 +51,9 @@ describe('integration: PII-leak invariant', function () {
    before(async function () {
       db = await requireDb.call(this);
       await cleanupTestData(db);
+      aws = installStubbedAws();
+      local = installStubbedLocalLlm();
+      restoreAiEnv = allowStubbedTrackerAccount(TEST_ACCOUNT_ID);
       removeMonthlyJob = await ensureMonthlyClientJob(db, { accountId: TEST_ACCOUNT_ID, userId: TEST_ADMIN_USER_ID });
       const customers = await db('customers').where({ account_id: TEST_ACCOUNT_ID }).select('display_name', 'business_name', 'customer_name');
       const employees = await db('users').where({ account_id: TEST_ACCOUNT_ID }).select('display_name');
@@ -60,6 +67,8 @@ describe('integration: PII-leak invariant', function () {
    });
 
    after(async () => {
+      restoreAiEnv?.();
+      local?.restore();
       installFailClosedAws();
       if (db) await cleanupTestData(db);
       if (db) await removeMonthlyJob();
@@ -67,7 +76,6 @@ describe('integration: PII-leak invariant', function () {
    });
 
    it('auto-inserts the adversarial tracker without leaking names / PII into prompts or persisted AI artifacts', async () => {
-      const aws = installStubbedAws();
       const upload = await uploadTrackerBuffer(db, {
          accountId: TEST_ACCOUNT_ID,
          ownerUserId: ELIZA,
@@ -112,7 +120,6 @@ describe('integration: PII-leak invariant', function () {
    });
 
    it('held rows (ambiguous / unmatched / no job) persist only IDs, scores and reason codes', async () => {
-      installStubbedAws();
       const rows = [
          { date: '2026-04-29', category: 'Phone Call', customer: { company: 'Smith' }, duration: 15, notes: 'Called John Smith at (555) 123-4567 about the Smith, Jane return' },
          { date: '2026-04-29', category: 'Phone Call', customer: { company: 'Acmme Corp' }, duration: 15, notes: 'emailed cfo@globex.com re Acme Corp invoice' },

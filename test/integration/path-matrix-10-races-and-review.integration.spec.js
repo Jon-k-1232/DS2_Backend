@@ -1,7 +1,8 @@
 'use strict';
+const { allowStubbedTrackerAccount } = require('../utils/trackerAiEnv');
 const {PathScenario,expect,ok}=require('./_path-matrix');
 const {today}=require('./_scenario');
-const {ComprehendClient}=require('@aws-sdk/client-comprehend');
+const comprehend = require('../../src/utils/comprehend');
 const recurring=require('../../src/endpoints/recurringCustomer/recurringCustomer-service');
 const staff=require('../../src/endpoints/timeTrackerStaff/timeTrackerStaff-service');
 
@@ -22,7 +23,22 @@ describe('Path matrix: concurrent edits and review degradation',function(){
   await s.queryFault(/select \* from "recurring_customers" where/i,()=>s.refused(()=>operation==='update'?s.put('/recurringCustomer/updateRecurringCustomer',{recurringCustomer:{...payload,recurringCustomerID:r.recurring_customer_id,recurringAmount:75}}):s.del(`/recurringCustomer/deleteRecurringCustomer/1/${r.recurring_customer_id}`),500,undefined,'Recurring client not found.'),{empty:true,after:1});
  });
  it('PUT recurring | conditional update loses its row: 500 with complete rollback',async()=>{await s.queryFault(/update "recurring_customers" set/i,()=>s.refused(()=>s.put('/recurringCustomer/updateRecurringCustomer',{recurringCustomer:{accountID:1,userID:1,recurringCustomerID:1,subscriptionFrequency:'Monthly',billingCycle:1,recurringAmount:75,startDate:'2026-01-01',isActive:true}}),500,undefined,'Recurring client changed; refresh before saving.'),{empty:true});});
- it('PUT cascade edit | Comprehend failure uses deterministic email redaction and preserves the ledger edit',async()=>{await s.db('customer_transactions').where({transaction_id:w.transaction_id}).update({detailed_work_description:'Contact private@scenario.test'});const r=await s.fail(ComprehendClient.prototype,'send',()=>s.put(`/billing-review/transaction/${w.transaction_id}/1/1`,{updates:{note:'Local private edit',general_work_description_id:2}}));ok(r);const saved=await s.db('customer_transactions').where({transaction_id:w.transaction_id}).first();expect(saved.note).eq('Local private edit');const training=await s.db('ai_category_training_examples').where({transaction_id:w.transaction_id,ai_source:'reviewer_edit'});expect(training).length(1);expect(training[0].sanitized_notes).eq('Contact [REDACTED_EMAIL]');expect(training[0].original_notes).eq(null);});
+ it('PUT cascade edit | Comprehend failure uses deterministic email redaction and preserves the ledger edit', async () => {
+  await s.db('customer_transactions').where({transaction_id:w.transaction_id}).update({detailed_work_description:'Contact private@scenario.test'});
+  let sends = 0;
+  comprehend._setClientForTest({ send: async () => { sends++; throw Error('Comprehend unavailable'); } });
+  const restore = allowStubbedTrackerAccount(1);
+  try {
+   ok(await s.put(`/billing-review/transaction/${w.transaction_id}/1/1`, {updates:{note:'Local private edit',general_work_description_id:2}}));
+  } finally { restore(); comprehend._setClientForTest(null); }
+  expect(sends).eq(1);
+  const saved = await s.db('customer_transactions').where({transaction_id:w.transaction_id}).first();
+  expect(saved.note).eq('Local private edit');
+  const training = await s.db('ai_category_training_examples').where({transaction_id:w.transaction_id,ai_source:'reviewer_edit'});
+  expect(training).length(1);
+  expect(training[0].sanitized_notes).eq('Contact [REDACTED_EMAIL]');
+  expect(training[0].original_notes).eq(null);
+ });
  it('PUT cascade edit | optional training savepoint failure preserves the requested ledger edit',async()=>{const r=await s.queryFault(/insert into "ai_category_training_examples"/i,()=>s.put(`/billing-review/transaction/${w.transaction_id}/1/1`,{updates:{note:'Local training failure',general_work_description_id:1}}));ok(r);expect((await s.db('customer_transactions').where({transaction_id:w.transaction_id}).first()).general_work_description_id).eq(1);});
  it('PUT cascade edit | optional label lookup failure preserves requested customer move',async()=>{const other=await s.customer('PM label lookup'),job=await s.job(other);const r=await s.queryFault(/select "display_name" from "customers"/i,()=>s.put(`/billing-review/transaction/${w.transaction_id}/1/1`,{updates:{customer_id:other.id,customer_job_id:job.customer_job_id},confirmCustomerChange:true}));ok(r);expect((await s.db('customer_transactions').where({transaction_id:w.transaction_id}).first()).customer_id).eq(other.id);});
  it('POST account | nested account insert failure rolls back both account and address',async()=>{await s.queryFault(/insert into "accounts"/i,()=>s.refused(()=>s.post('/account/createAccount',{account:{account_name:'PM failed account',account_type:'business',is_account_active:true,account_street:'10 Test',account_city:'Phoenix',account_state:'AZ',account_zip:'85001',account_email:'dummy@scenario.test',account_phone:'602-555-0199',is_this_address_active:true,is_account_physical_address:true,is_account_billing_address:true,is_account_mailing_address:true}}),500,undefined,'Server error'));});

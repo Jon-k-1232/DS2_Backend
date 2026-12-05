@@ -1,4 +1,5 @@
 'use strict';
+const { allowStubbedTrackerAccount } = require('../utils/trackerAiEnv');
 const {PathScenario,expect,ok,bedrockReply}=require('./_path-matrix');
 const {today}=require('./_scenario');
 const ingest=require('../../src/endpoints/timesheets/auto-ingest-orchestrator');
@@ -25,7 +26,30 @@ describe('Path matrix: optional ingestion services fail without corrupting billi
   expect(Number((await s.db('customer_transactions').count('* as n').first()).n)).eq(before);expect((await s.db('timesheet_entries').where({timesheet_entry_id:e.timesheet_entry_id}).first()).is_processed).eq(false);
  });
  it('background ingestion fatal query failure is logged, never a financial write',async()=>{const e=await entry(),before=await s.allState();const flag=process.env.TIME_TRACKER_AI_FEATURE_FLAG;process.env.TIME_TRACKER_AI_FEATURE_FLAG='on';let logged=false;const original=console.error;console.error=(...args)=>{if(String(args[0]).includes('[auto-ingest] fatal'))logged=true;original(...args);};try{await s.queryFault(/select \* from "timesheet_entries" where/i,async()=>{runner.kickOffAutoIngestForEntryIds({db:s.db,accountId:1,userId:1,entryIds:[e.timesheet_entry_id]});for(let n=0;n<200&&!logged;n++)await new Promise(r=>setTimeout(r,5));expect(logged).eq(true);});}finally{console.error=original;process.env.TIME_TRACKER_AI_FEATURE_FLAG=flag;}expect(await s.allState()).deep.eq(before);});
- it('AI response with malformed embedded JSON is rejected without any database writes',async()=>{const before=await s.allState();bedrock._setClientsForTest({bedrockClient:{send:async()=>bedrockReply('{malformed}')}});let error;try{await bedrock.invokeBedrockClaude({modelId:'local-stub',messages:[],feature:'path-matrix',accountId:1,piiFree:true});}catch(e){error=e;}finally{bedrock._setClientsForTest();}expect(error?.message).eq('no_json_object_in_response');expect(await s.allState()).deep.eq(before);});
- it('AI audit-log database failure does not discard the stubbed valid inference',async()=>{const before=await s.allState();bedrock._setClientsForTest({bedrockClient:{send:async()=>bedrockReply('{"ok":true}')}});try{const result=await s.queryFault(/insert into "ai_call_log"/i,()=>bedrock.invokeBedrockClaude({modelId:'local-stub',messages:[],feature:'path-matrix',accountId:1,db:s.db,piiFree:true}));expect(result.json).deep.eq({ok:true});}finally{bedrock._setClientsForTest();}expect(await s.allState()).deep.eq(before);});
+ async function withStubbedInference(reply, action) {
+  bedrock._setClientsForTest({
+   bedrockClient: {send: async () => bedrockReply(reply)},
+   s3Client: {send: async () => ({})}
+  });
+  const restore = allowStubbedTrackerAccount(1);
+  try { return await action(); }
+  finally { restore(); bedrock._setClientsForTest(); }
+ }
+ it('AI response with malformed embedded JSON is rejected without any database writes', async () => {
+  const before = await s.allState();
+  let error;
+  try {
+   await withStubbedInference('{malformed}', () => bedrock.invokeBedrockClaude({modelId:'local-stub',messages:[],feature:'path-matrix',accountId:1,piiFree:true}));
+  } catch (e) { error = e; }
+  expect(error?.message).eq('no_json_object_in_response');
+  expect(await s.allState()).deep.eq(before);
+ });
+ it('AI audit-log database failure does not discard the stubbed valid inference', async () => {
+  const before = await s.allState();
+  const result = await withStubbedInference('{"ok":true}', () => s.queryFault(/insert into "ai_call_log"/i,
+   () => bedrock.invokeBedrockClaude({modelId:'local-stub',messages:[],feature:'path-matrix',accountId:1,db:s.db,piiFree:true})));
+  expect(result.json).deep.eq({ok:true});
+  expect(await s.allState()).deep.eq(before);
+ });
  it('invoice draft PDF renderer failure refuses 500 with no ledger or audit writes',async()=>{const c=await s.customer('PM PDF render fail'),j=await s.job(c);await s.work(c,j,100);await s.stub(PDFDocument.prototype,'text',()=>{throw Error('path-matrix PDF failure');},()=>s.refused(()=>s.post('/invoices/createInvoice/1/1',s.configuration([c],{isRoughDraft:true})),500,500,/path-matrix/));});
 });

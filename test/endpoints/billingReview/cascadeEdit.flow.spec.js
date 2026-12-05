@@ -121,6 +121,30 @@ describe('cascadeEdit applyTransactionEdit (flow)', () => {
    });
 
    describe('no-op and non-financial edits', () => {
+      for (const [flag, profile, expectedSends] of [
+         ['off', 'unit-test', 0], ['on', 'ds2-sandbox-no-aws', 0], ['on', 'unit-test', 1]
+      ]) {
+         it(`keeps the ledger edit and locally redacts training notes (${flag}, ${profile})`, async () => {
+            const comprehend = require('../../../src/utils/comprehend');
+            const restore = require('../../utils/trackerAiEnv').setTrackerAiEnv(flag, profile);
+            let sends = 0;
+            comprehend._setClientForTest({ send: async () => { sends++; throw Error('Comprehend unavailable'); } });
+            try {
+               const db = makeDb({ txn: { detailed_work_description: 'Contact Acme at private@example.test' } });
+               await edit(db, { note: 'Ledger edit', general_work_description_id: 51 });
+               expect(db._store.customer_transactions[0].note).to.equal('Ledger edit');
+               expect(db._store.ai_category_training_examples).to.have.lengthOf(1);
+               expect(db._store.ai_category_training_examples[0]).to.include({
+                  original_notes: null, sanitized_notes: 'Contact [REDACTED_NAME] at [REDACTED_EMAIL]'
+               });
+               expect(sends).to.equal(expectedSends);
+            } finally {
+               comprehend._setClientForTest(null);
+               restore();
+            }
+         });
+      }
+
       it('returns no-op when nothing actually changes', async () => {
          const db = makeDb();
          const result = await edit(db, { customer_id: 100, note: '' });
