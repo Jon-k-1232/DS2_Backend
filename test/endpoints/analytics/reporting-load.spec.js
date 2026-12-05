@@ -24,7 +24,8 @@ function mockDatabase(respond, max = 6) {
     // Deliver callbacks in submission order, as pg does for one connection.
     setImmediate(() => {
      try {
-      const rows = respond?.(sql, values, connection) || [];
+      const rows = respond?.(sql, values, connection) ||
+       (sql.includes(' AS cutoff') ? [{cutoff:new Date().toISOString()}] : []);
       // PostgreSQL reports SELECT for reads beginning with WITH as well.
       done(null, {command:'SELECT', rows});
      } catch (error) { done(error); }
@@ -39,6 +40,48 @@ describe('analytics snapshot loader', () => {
  let db, calls;
  function setup(respond, max) { ({db, calls} = mockDatabase(respond, max)); }
  afterEach(async () => { if (db) await db.destroy(); });
+
+ it('includes a statement issued today at 23:30 Phoenix using the database recording clock', async () => {
+  const timers = require('node:test').mock.timers;
+  const {billingDateToday} = require('../../../src/endpoints/invoice/billingDate');
+  const appNow = '2026-12-05T06:30:00.000Z';
+  const dbNow = '2026-12-05T06:30:00.500000Z';
+  timers.enable({apis:['Date'], now:Date.parse(appNow)});
+  try {
+   const billingDay = billingDateToday();
+   const parent = {customer_id:4, billing_entity_id:2, customer_invoice_id:5, invoice_date:billingDay,
+    created_at:'2026-12-05T06:30:00.100000', total_charges:200, total_write_offs:0};
+   const work = {customer_id:4, billing_entity_id:2, transaction_id:7, customer_invoice_id:5,
+    created_at:'2026-12-05T06:29:00', transaction_date:billingDay, is_transaction_billable:true,
+    transaction_type:'Time', quantity:2, unit_cost:100, total_transaction:200};
+   setup(sql => {
+    if (sql.includes(' AS cutoff')) return [{cutoff:dbNow}];
+    switch (sql.match(tableRead)?.[2]) {
+     case 'customer_transactions': return [{row:work}];
+     case 'customer_invoices': return [{row:parent}];
+     case 'invoice_issues': return [{row:{invoice_id:5, issued_at:'2026-12-05T06:30:00.200000',
+      payload:{transactions:{allTransactionRecords:[work]}}}}];
+    }
+   });
+   const report = await service.getBillingPerformance(db, 1);
+   expect(report.period.asOf).to.equal('2026-12-04');
+   const issueRead = calls.find(c => c.sql.match(tableRead)?.[2] === 'invoice_issues');
+   expect(issueRead.values.at(-1)).to.equal('2026-12-04');
+   expect(report.totals).to.include({work_entered_value:200, gross_billed:200, net_billed:200, issued_statements:1});
+   expect(report.cohorts[0].issue_date).to.equal('2026-12-04');
+   expect(report.period.recordedThrough).to.equal(dbNow);
+
+   const snapshot = await model.load(db, 1);
+   const packetReport = await service.getBillingPerformance(db, 1, {}, snapshot);
+   expect(packetReport.period).to.deep.equal(report.period);
+   expect(packetReport.totals).to.deep.equal(report.totals);
+
+   const earlier = await service.getBillingPerformance(db, 1, {recordedThrough:appNow});
+   expect(earlier.totals).to.include({work_entered_value:200, gross_billed:0, issued_statements:0});
+  } finally {
+   timers.reset();
+  }
+ });
 
  it('reads every table on one repeatable-read connection even with spare pool slots', async () => {
   setup();

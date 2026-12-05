@@ -8,7 +8,7 @@ const {round,sum}=model;
 // A packet may pass its one prepared repeatable-read snapshot. This is an
 // explicit in-request value, never a cross-request cache or client parameter.
 function load(db,accountId,input,prepared,reportName) {
- if(prepared)return Promise.resolve({...prepared,options:model.options(input)});
+ if(prepared)return Promise.resolve({...prepared,options:model.options({...input,recordedThrough:input.recordedThrough || prepared.options.recordedThrough})});
  return model.load(db,accountId,input,{periodEvents:true,heldTrackersOnly:reportName!=='timeAllocation',reportName});
 }
 const median=values=>{if(!values.length)return null;const s=[...values].sort((a,b)=>a-b),i=Math.floor(s.length/2);return s.length%2?s[i]:round((s[i-1]+s[i])/2);};

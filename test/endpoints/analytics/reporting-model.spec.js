@@ -494,6 +494,7 @@ describe('H5 reporting identities and attribution',()=>{
   const tracker={timesheet_entry_id:1,entity:'Advisory',billing_entity_id:null,date:'2025-04-01',duration:7};
   const estimate={table_name:'timesheet_entries',record_id:1,actual_duration_minutes:7,billing_rate_snapshot:137.50};
   const db={isTransaction:true,raw:async(sql,bindings=[])=>{
+   if(sql.includes(' AS cutoff'))return {rows:[{cutoff:'2026-09-26T12:00:00Z'}]};
    if(bindings[0]==='public.timesheet_entries')return {rows:[{row:rewind?{...tracker,entity:'Tax',is_processed:true}:tracker}]};
    if(bindings[0]==='public.legacy_work_cost_estimates')return {rows:[{row:estimate}]};
    if(sql.includes('audit_events') && bindings[1]==='timesheet_entries')return {rows:[{entity_id:'1',before_value:tracker}]};

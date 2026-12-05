@@ -1,6 +1,7 @@
 'use strict';
 const {PathScenario,expect,ok}=require('./_path-matrix'),{today}=require('./_scenario'),{randomUUID}=require('crypto'),{performance}=require('perf_hooks');
 const ctx=require('../../src/endpoints/billingEntities/entity-context'),original=require('../helpers/h10-original'),{bytes,withoutStatementNumbers,withoutWriteOffSources}=require('../helpers/h10-equivalence'),{deferSeedPlan}=require('../helpers/recurring-seed');
+const {databaseCutoffs}=require('../../src/endpoints/payments/receipt-values');
 // The seeded monthly plan (bill_on_date 1) is due today when the run day is the 1st, and the bulk prepare below
 // would generate it as a ninth fee. deferSeedPlan starts its automation next month; the eight plans created
 // in the test are due today by construction (start = end = today, billDay = today's day).
@@ -11,7 +12,7 @@ describe('H10 unchanged balances through synthetic ledger writes',function(){
  before(async()=>{s=await new PathScenario().boot();await deferSeedPlan(s.db,today());a=(await s.db('billing_entities').where({account_id:1,is_default:true}).first()).billing_entity_id;b=ok(await req('post','/billing-entities',{name:'H10 Advisory',legal_name:'H10 Advisory',invoice_prefix:'HTEN',reason:'Synthetic isolation oracle'})).entity.billing_entity_id;c=await s.customer('H10 batch equivalence');j=await s.job(c);});
  after(async()=>{require('fs').writeFileSync('docs/decisions/evidence/run-H10/recurring-prepare.json',JSON.stringify(timings,null,2));if(s)await s.close();});
  async function compare(expected){
-  const cutoff={asOf:today(),recordedThrough:new Date().toISOString()},customers=await s.db('customers').where({account_id:1}),ids=customers.map(c=>c.customer_id);
+  const cutoff=await databaseCutoffs(s.db),customers=await s.db('customers').where({account_id:1}),ids=customers.map(c=>c.customer_id);
   const selection=Object.fromEntries(ids.map(customer_id=>[customer_id,{customer_id,showWriteOffs:false}]));
   const before=await s.allState();
   for(const [entity,B,N,H] of expected)await ctx.run(entity,async()=>{
@@ -41,7 +42,8 @@ describe('H10 unchanged balances through synthetic ledger writes',function(){
  });
  it('all analytics and a single prepared packet match their original readers after these events',async()=>{
   const p='src/endpoints/analytics/analytics-service.js',service=require('../../'+p),model=require('../../src/endpoints/analytics/reporting-model');
-  const options={year:Number(today().slice(0,4)),asOf:today(),recordedThrough:new Date().toISOString(),entityId:'all'},prepared=await model.load(s.db,1,options);
+  const cutoff=await databaseCutoffs(s.db);
+  const options={year:Number(cutoff.asOf.slice(0,4)),...cutoff,entityId:'all'},prepared=await model.load(s.db,1,options);
   for(const name of ['getBillingPerformance','getClientRates','getTimeAllocation','getWipAging','getJobBudgets','getTaxSeasonCapacity']){
    const expected=await original(p)[name](s.db,1,options);
    expect(JSON.stringify(await service[name](s.db,1,options))).eq(JSON.stringify(expected));
