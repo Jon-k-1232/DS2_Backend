@@ -138,7 +138,9 @@ describe('Bedrock PII guard', () => {
       expect(sends).to.equal(0);
    });
 
-   it('lets the static smoke test through', async () => {
+   it('lets the accountless boot probe through in tracker test mode', async () => {
+      process.env.TIME_TRACKER_AI_FEATURE_FLAG = 'test';
+      process.env.TIME_TRACKER_AI_TEST_ACCOUNT_IDS = '7';
       expect((await smokeTest()).status).to.equal('ok');
       expect(sends).to.equal(1);
    });

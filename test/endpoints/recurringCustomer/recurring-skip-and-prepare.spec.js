@@ -20,11 +20,10 @@ describe('Skipped recurring periods contribute nothing', () => {
       const db = buildStubDb({
          customers: [{ account_id: 1, customer_id: 7 }],
          customer_jobs: [{ account_id: 1, customer_id: 7, customer_job_id: 501, parent_job_id: null, current_job_total: 225, created_at: '2026-01-01' }],
-         'public.customer_transactions': [line(10, 125, true), line(11, 60, true), line(12, 40, false)],
+         customer_transactions: [line(10, 125, true), line(11, 60, true), line(12, 40, false)],
          recurring_charge_occurrences: [{ account_id: 1, customer_id: 7, billing_entity_id: 1, occurrence_id: 5, transaction_id: 10, state: 'generated', version: 1 }]
       });
       // One physical table under both of the names the code uses.
-      db._store.customer_transactions = db._store['public.customer_transactions'];
       db._store['public.recurring_charge_occurrences'] = db._store.recurring_charge_occurrences;
 
       const result = await recurring.changeOccurrence(db, { accountId: 1, actorId: 9, occurrenceId: 5, key: randomUUID(),
@@ -110,7 +109,7 @@ describe('Recurring preparation with a plan that cannot generate', () => {
          expect(noticeIds(result)).to.deep.equal([2]);
          expect(result.skippedPlans[0].notice).to.equal(`Recurring plan 2 was skipped: ${result.skippedPlans[0].reason}`);
          expect(result).to.include({ remaining: 1, catchUpRequired: true });
-         expect(db._store['public.customer_transactions']).to.have.length(2);
+         expect(db._store.customer_transactions).to.have.length(2);
 
          const again = await prepare(db);
          expect(again.generated).to.equal(0);

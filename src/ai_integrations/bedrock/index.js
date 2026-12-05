@@ -192,7 +192,7 @@ const invoke = async (send, {
    trustedSystem,
    piiFree = false
 }, requireJson = false) => {
-   if (!externalAiAllowed(accountId)) return { status: 'disabled', error: 'Tracker AI disabled', cost: 0 };
+   if (!externalAiAllowed(accountId, feature)) return { status: 'disabled', error: 'External AI disabled', cost: 0 };
    assertCurrentModel(modelId);
    const refusal = _piiRefusal({ system, trustedSystem, messages, knownNames, ordinaryWords, piiFree });
    if (refusal) return _refuse({ modelId, accountId, userId, feature, timesheetEntryId, db }, refusal);

@@ -104,8 +104,8 @@ const generateAuditNarrative = async ({ auditResult, accountId, userId, db }) =>
       const out = await attempt(primary);
       return shapeResponse(out, primary.modelId);
    } catch (firstErr) {
-      // The fallback would get the same prompt, so a PII refusal is final.
-      if (['pii_blocked', 'pii_unchecked'].includes(firstErr.status)) return null;
+      // The fallback uses the same policy and prompt.
+      if (['disabled', 'pii_blocked', 'pii_unchecked'].includes(firstErr.status)) return null;
       console.warn(`[audit-narrative] primary model failed (${primary.modelId}): ${firstErr.message}. Trying fallback.`);
       try {
          const out = await attempt(settingsForModel('audit_narrative', primary.fallbackModelId));

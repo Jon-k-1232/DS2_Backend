@@ -2,10 +2,11 @@
 const assert = require('assert').strict;
 const { buildPrompt, generateAuditNarrative } = require('../../../src/endpoints/accountAudit/account-audit-narrative');
 const bedrock = require('../../../src/ai_integrations/bedrock');
+const { setTrackerAiEnv } = require('../../utils/trackerAiEnv');
 
 // Real invoker, stubbed client and database. Names are invented.
 describe('account audit narrative PII check', () => {
-   let sends, rows;
+   let sends, rows, restoreEnv;
    const customer = { display_name: 'Raman, Priya', business_name: null, customer_name: 'Priya Raman', is_commercial_customer: false };
    const db = table => table === 'ai_call_log'
       ? { insert: row => ({ returning: async () => { rows.push(row); return [1]; } }) }
@@ -16,6 +17,7 @@ describe('account audit narrative PII check', () => {
       auditResult: { customer: { customer_id: 42 }, totals: {}, discrepancies: [{ detail }] }, accountId: 9, userId: 3, db: handle
    });
    beforeEach(() => {
+      restoreEnv = setTrackerAiEnv('off', 'unit-test');
       sends = 0;
       rows = [];
       bedrock._setClientsForTest({ bedrockClient: { send: async () => {
@@ -23,7 +25,17 @@ describe('account audit narrative PII check', () => {
          return { output: { message: { content: [{ text: '{"narrative":"Clean."}' }] } } };
       } }, s3Client: { send: async () => {} } });
    });
-   afterEach(() => bedrock._setClientsForTest());
+   afterEach(() => {
+      bedrock._setClientsForTest();
+      restoreEnv();
+   });
+
+   it('skips the narrative in the sandbox even when tracker AI is on', async () => {
+      process.env.AWS_PROFILE = 'ds2-sandbox-no-aws';
+      process.env.TIME_TRACKER_AI_FEATURE_FLAG = 'on';
+      assert.equal(await run('Invoice remaining differs'), null);
+      assert.equal(sends, 0);
+   });
 
    it('sends a prompt without the customer or staff names', async () => {
       assert.equal((await run('Invoice remaining differs')).narrative, 'Clean.');
