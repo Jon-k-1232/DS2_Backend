@@ -38,8 +38,9 @@ describe('Skipped recurring periods contribute nothing', () => {
    it('Create invoices eligibility leaves skipped charges out of its unbilled work', async () => {
       const { db, queries } = recordingDb();
       await findCustomersNeedingInvoices(db, 1, '2026-07-30');
-      const work = queries.find(q => q.sql.includes('from "customer_transactions"'));
-      expect(work.sql).to.match(SKIPPED);
+      const work = queries.find(q => q.sql.includes('from "customer_transactions" left join'));
+      expect(work.sql).to.include('left join "recurring_charge_occurrences" as "occurrence" on "occurrence"."transaction_id" = "customer_transactions"."transaction_id"');
+      expect(work.sql).to.include('("occurrence"."occurrence_id" is null or not "occurrence"."state" = ?)');
       expect(work.bindings).to.include('skipped');
    });
 

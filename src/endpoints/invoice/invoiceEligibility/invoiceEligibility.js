@@ -1,7 +1,7 @@
 const { runBatches, finish, mapRows } = require('../../../utils/cooperative');
+const { getUnbilledWorkQuery, paymentWorkPeriod } = require('../unbilledWork');
 const invoiceService = require('../invoice-service');
 const customerService = require('../../customer/customer-service');
-const transactionsService = require('../../transactions/transactions-service');
 const retainerService = require('../../retainer/retainer-service');
 const writeOffsService = require('../../writeOffs/writeOffs-service');
 const { groupByFunction } = require('../sharedInvoiceFunctions');
@@ -46,7 +46,7 @@ module.exports = { findCustomersNeedingInvoices };
 
 // Fetch all data needed for the invoice eligibility page
 const fetchData = async (db, accountID, period) => {
-   const { linkedCharges, inPeriodPayments, deferredCharges } = invoiceService.paymentWorkPeriod(db, accountID, [], period);
+   const { linkedCharges, inPeriodPayments, deferredCharges } = paymentWorkPeriod(db, accountID, [], period);
    // created_at_exact: the timestamp as text, with Postgres' microseconds (compareCreatedAt).
    const exact = table => db.raw('??::text AS created_at_exact', [`${table}.created_at`]);
    const activeRetainers = retainerService.getActiveRetainers(db, accountID).clearSelect().clearOrder()
@@ -66,20 +66,14 @@ const fetchData = async (db, accountID, period) => {
          'customer_invoices.customer_id', 'customer_invoices.customer_invoice_id', 'customer_invoices.parent_invoice_id',
          'customer_invoices.invoice_number', 'customer_invoices.invoice_date', 'customer_invoices.created_at',
          'customer_invoices.remaining_balance_on_invoice', 'customer_invoices.notes', exact('customer_invoices')),
-      // Eligibility only counts unbilled work and its stored amounts. Retain
-      // the existing owned-label joins, but avoid serializing the entire work
-      // history and resolving unused business/lock/catalog display columns.
-      transactionsService.getActiveTransactions(db, accountID)
-         .clearSelect().clearOrder().select('customer_transactions.customer_id')
+      // Aggregate the same rows pricing reads before sending them to the grid.
+      getUnbilledWorkQuery(db, accountID, period)
+         .select('customer_transactions.customer_id')
          .count('* as transaction_count')
          // Match the old ordered JS Number reduction, including its rounding before round2.
          .select(db.raw(`COALESCE(SUM(customer_transactions.total_transaction::double precision
             ORDER BY customer_transactions.created_at DESC) FILTER (WHERE customer_transactions.is_transaction_billable), 0) AS billable_total`))
-         .groupBy('customer_transactions.customer_id')
-         .whereNull('customer_transactions.customer_invoice_id')
-         // A skipped recurring period is never stamped, so it must not keep a client listed.
-         .modify(transactionsService.excludeSkippedRecurring, db)
-         .modify(require('../workPeriod').restrictWork, db, 'customer_transactions', period),
+         .groupBy('customer_transactions.customer_id'),
       db.from(activeRetainers.as('r')).fullOuterJoin(pendingEvents.as('e'), 'r.customer_id', 'e.customer_id')
          .select(db.raw('COALESCE(r.customer_id, e.customer_id) AS customer_id'), 'retainer_count', 'event_count'),
       writeOffsService.getActiveWriteOffs(db, accountID).clearSelect()

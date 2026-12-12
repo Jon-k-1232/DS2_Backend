@@ -109,14 +109,19 @@ describe('Billing period / approval', () => {
       expect(earlier.sql).to.include('or exists').and.not.include('period_end');
       expect(earlier.bindings).to.deep.equal([today, '2026-06-30']);
    });
-   it('retains the original eligibility membership when no through date is supplied', async () => {
+   it('counts pricing work in one grouped eligibility read without requiring labels or a client-owned job', async () => {
       const db = require('knex')({ client: 'pg' }), queries = [];
-      db.client.runner = q => ({ run: async () => { queries.push(q.toSQL().sql); return []; } });
-      await require(root + 'invoiceEligibility/invoiceEligibility').findCustomersNeedingInvoices(db, 1, today);
-      const sql = queries.find(s => s.includes('from "customer_transactions"'));
-      expect(sql).to.include('"customer_jobs"."customer_id" = "customer_transactions"."customer_id"')
-         .and.include('"users"."user_id" is not null').and.include('"customer_general_work_descriptions"."general_work_description_id" is not null');
-      expect(sql).not.to.include('"o"."period_end"');
+      db.client.runner = q => ({ run: async () => { queries.push(q.toSQL()); return []; } });
+      await require(root + 'invoiceEligibility/invoiceEligibility').findCustomersNeedingInvoices(db, 9001, today);
+      const reads = queries.filter(q => q.sql.includes('from "customer_transactions" left join'));
+      expect(reads).to.have.length(1);
+      const [{ sql, bindings }] = reads;
+      expect(sql).to.include('left join "customer_jobs"').and.include('left join "customer_job_types"')
+         .and.include('"customer_transactions"."customer_invoice_id" is null')
+         .and.include('count(*) as "transaction_count"').and.include('group by "customer_transactions"."customer_id"');
+      expect(sql).not.to.include('"customer_jobs"."customer_id"');
+      expect(sql).not.to.match(/"(users|customer_general_work_descriptions)"/);
+      expect(bindings).to.include('skipped').and.include(today);
    });
    const periodDb = () => buildStubDb({ customer_transactions: [june, earlyJuly, midJuly] });
    const selected = (db, date) => {

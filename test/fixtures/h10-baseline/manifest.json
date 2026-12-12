@@ -9,7 +9,11 @@
   },
   "src/endpoints/invoice/invoiceEligibility/invoiceEligibility.js": {
     "fixture": "test/fixtures/h10-baseline/invoice__invoiceEligibility__invoiceEligibility.js.txt",
-    "sha256": "d54c45fb3bebe9ed2aa6b312eb8175cfd33294fa0307d0c00a274d55bea31570"
+    "sha256": "d6687fbb0527a307e6c86aa05bf6e11d1a7ee837b46e6f25a1caf0ae52feceaf"
+  },
+  "src/endpoints/invoice/unbilledWork.js": {
+    "fixture": "test/fixtures/h10-baseline/invoice__unbilledWork.js.txt",
+    "sha256": "7bd694591fb9f2ac2e1cfea0e624f8ac879dec0e8e4200af15076f20d28d559e"
   },
   "src/endpoints/payments/receipt-ledger.js": {
     "fixture": "test/fixtures/h10-baseline/payments__receipt-ledger.js.txt",

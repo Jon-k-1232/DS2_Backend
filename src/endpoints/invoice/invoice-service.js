@@ -1,4 +1,5 @@
 const { billingDateToday, toISODateString } = require('./billingDate');
+const { getUnbilledWorkQuery, paymentWorkPeriod, unbilledLinkedCharges } = require('./unbilledWork');
 const { lastBillGate } = require('./lastBillGates');
 /**
  * Restrict a payments / write-offs sub-query to rows NOT yet reflected on the
@@ -36,52 +37,6 @@ const hasLastBillGate = marker =>
 // written later. Keep every parent on the last bill date and those without a gate.
 const rolledIntoLastBill = (parent, lastBillDate) =>
    lastBillDate && toISODateString(parent.invoice_date) < toISODateString(lastBillDate);
-
-/**
- * Match every literal draw marker in the batch's notes. Compare as text so a
- * padded or oversized number in a free-form note cannot alias an ID or throw.
- * Keep every matching charge: one outside the period vetoes the payment even
- * when another charge in the same note qualifies.
- */
-const unbilledLinkedCharges = (db, accountID, customerIDs) => {
-   const restrictCustomers = (q, column) => {
-      if (customerIDs.length) q.whereIn(column, customerIDs);
-   };
-   const drawMarkers = db('customer_payments as draw_payment')
-      .select('payment_id', 'account_id', 'customer_id')
-      .select(db.raw("(regexp_matches(draw_payment.note, ?, 'g'))[1] AS draw_id", [String.raw`\[retainer_draw:(-?[0-9]+)\]`]))
-      .where('draw_payment.account_id', accountID)
-      .modify(restrictCustomers, 'draw_payment.customer_id')
-      .whereRaw("strpos(draw_payment.note, '[retainer_draw:') > 0");
-
-   // Expand each filtered note once before joining work. Materializing only
-   // IDs prevents a join plan from rerunning the regex for each charge.
-   // An empty ID list means all customers in this account (eligibility grid).
-   return db('draw_markers as draw_payment')
-      .withMaterialized('draw_markers', drawMarkers)
-      .join('customer_transactions as linked_charge', function () {
-         this.on('linked_charge.account_id', 'draw_payment.account_id')
-            .on('linked_charge.customer_id', 'draw_payment.customer_id')
-            .on(db.raw('linked_charge.retainer_id::text = draw_payment.draw_id'));
-      })
-      .where('linked_charge.account_id', accountID)
-      .modify(restrictCustomers, 'linked_charge.customer_id')
-      .whereNull('linked_charge.customer_invoice_id')
-      .whereNotNull('linked_charge.retainer_id');
-};
-
-// Eligibility and pricing must test every still-unbilled charge linked to the payment.
-const paymentWorkPeriod = (db, accountID, customerIDs, options) => {
-   const work = { workThroughDate: options.billingDate || billingDateToday(), ...options };
-   const inPeriod = query => require('./workPeriod').restrictWork(query, db, 'linked_charge', work);
-   const paymentIDs = () => db('linked_charges as linked_charge').select('payment_id');
-   return {
-      linkedCharges: unbilledLinkedCharges(db, accountID, customerIDs)
-         .select('draw_payment.payment_id', 'linked_charge.transaction_id', 'linked_charge.transaction_date'),
-      inPeriodPayments: paymentIDs().where(inPeriod),
-      deferredCharges: paymentIDs().whereColumn('linked_charge.payment_id', 'customer_payments.payment_id').whereNot(inPeriod)
-   };
-};
 
 const buildActiveInvoicesQuery = (db, accountID) =>
    db
@@ -313,6 +268,8 @@ const invoiceService = {
       return data.reduce((result, { customer_id, ...info }) => ({ ...result, [customer_id]: info }), {});
    },
 
+   getUnbilledWorkQuery,
+
    // Fetch the unbilled transactions that should appear on the customer's next
    // invoice.  Previously this filtered to `created_at >= lastBillDate` for
    // customers with a prior invoice, which silently dropped stale missed
@@ -336,24 +293,14 @@ const invoiceService = {
       // drops out of the original customer's invoice.  Found while reconciling
       // Kimmel Financial Partners: 5 transactions totaling $179 of billable
       // work were vanishing because their jobs lived under JFK&A.
-      const data = await db('customer_transactions')
-         .leftJoin('customer_jobs', 'customer_jobs.customer_job_id', '=', 'customer_transactions.customer_job_id')
-         .leftJoin('customer_job_types', 'customer_job_types.job_type_id', '=', 'customer_jobs.job_type_id')
-         .leftJoin('recurring_charge_occurrences as occurrence', 'occurrence.transaction_id', 'customer_transactions.transaction_id')
-         .where(q => q.whereNull('occurrence.occurrence_id').orWhereNot('occurrence.state', 'skipped'))
-         .where(q => q.where(function(){this.whereNotNull('customer_jobs.customer_job_id').whereNotNull('customer_job_types.job_type_id');}).orWhereNotNull('occurrence.occurrence_id'))
+      const data = await invoiceService.getUnbilledWorkQuery(db, accountID, options)
+         .whereIn('customer_transactions.customer_id', customerIDs)
          .select(options.gridOnly ? [
             'customer_job_types.job_description', 'customer_transactions.customer_id', 'customer_transactions.customer_job_id',
             'customer_transactions.detailed_work_description', 'customer_transactions.is_transaction_billable',
             'customer_transactions.total_transaction', 'customer_transactions.retainer_id'
          ] : ['customer_jobs.*', 'customer_job_types.*', 'customer_transactions.*'])
          .select('occurrence.occurrence_id as recurring_occurrence_id')
-         .where('customer_transactions.account_id', accountID)
-         .whereIn('customer_transactions.customer_id', customerIDs)
-         .whereNull('customer_transactions.customer_invoice_id')
-         .modify(require('./workPeriod').restrictWork, db, 'customer_transactions', {
-            workThroughDate: options.billingDate || billingDateToday(), ...options
-         })
          .modify(query => {
             if (options.freezeHashes) query.select(db.raw(
                'md5(to_jsonb(customer_transactions)::text) as work_hash, md5(to_jsonb(occurrence)::text) as occurrence_hash'

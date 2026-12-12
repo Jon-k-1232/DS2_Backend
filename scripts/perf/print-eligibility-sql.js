@@ -9,9 +9,8 @@
 //
 // knex({client:'pg'}) has no connection config, so nothing can connect; the queries are only built and rendered.
 const knex = require('knex')({ client: 'pg' });
-const transactionsService = require('../../src/endpoints/transactions/transactions-service');
 const invoiceService = require('../../src/endpoints/invoice/invoice-service');
-const { workPeriod, restrictWork } = require('../../src/endpoints/invoice/workPeriod');
+const { workPeriod } = require('../../src/endpoints/invoice/workPeriod');
 const { billingDateToday } = require('../../src/endpoints/invoice/billingDate');
 
 const ACCOUNT_ID = 1;
@@ -19,15 +18,12 @@ const ACCOUNT_ID = 1;
 const period = workPeriod(undefined, billingDateToday());
 
 // 1. Same chain as invoiceEligibility.js, minus the Promise.all around it.
-const unbilledWork = transactionsService.getActiveTransactions(knex, ACCOUNT_ID)
-   .clearSelect().clearOrder().select('customer_transactions.customer_id')
+const unbilledWork = invoiceService.getUnbilledWorkQuery(knex, ACCOUNT_ID, period)
+   .select('customer_transactions.customer_id')
    .count('* as transaction_count')
    .select(knex.raw(`COALESCE(SUM(customer_transactions.total_transaction::double precision
             ORDER BY customer_transactions.created_at DESC) FILTER (WHERE customer_transactions.is_transaction_billable), 0) AS billable_total`))
-   .groupBy('customer_transactions.customer_id')
-   .whereNull('customer_transactions.customer_invoice_id')
-   .modify(transactionsService.excludeSkippedRecurring, knex)
-   .modify(restrictWork, knex, 'customer_transactions', period);
+   .groupBy('customer_transactions.customer_id');
 
 // 2. The service method awaits its query. Hand it a db whose builders capture themselves and resolve to [] when
 // awaited, so the statement is built by the real code and never sent. Example selected customers (101, 102) with
@@ -59,10 +55,7 @@ writeOffs.then(writeOffsSql => {
 --       (locates unbilled rows only; the joins still visit the heap for the other columns)
 --   customer_transactions (transaction_date)                                           -- period bound <= date
 --   recurring_charge_occurrences (transaction_id)                                      -- LEFT JOIN, restrictWork EXISTS
---   recurring_charge_occurrences (account_id, transaction_id) WHERE state = 'skipped'  -- excludeSkippedRecurring NOT EXISTS
---   customers (account_id, customer_id)                                                -- inner join
---   customer_jobs (customer_job_id, account_id, customer_id); customer_job_types (job_type_id, account_id)
---   users (user_id, account_id); customer_general_work_descriptions (general_work_description_id, account_id)
+--   customer_jobs (customer_job_id); customer_job_types (job_type_id)                  -- job/type joins (PKs)
 -- Query 2 (write-offs with chain root):
 --   customer_writeoffs (account_id, customer_id, created_at, writeoff_id)              -- WHERE + ORDER BY
 --   customer_invoices (customer_invoice_id)                                          -- linked_invoice, linked_chain_root (PK)

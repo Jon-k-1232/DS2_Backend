@@ -12,7 +12,7 @@ function workPeriod(value, billingDate = billingDateToday()) {
    return { workThroughDate: value, billingDate };
 }
 
-// All three queries (eligibility, pricing, fingerprint) retain their own joins.
+// Apply the same cutoff to unbilled work, linked payments and the ledger fingerprint.
 function restrictWork(query, db, alias, options) {
    const occurrences = () => db('recurring_charge_occurrences as o').select(db.raw('1'))
       .whereRaw('o.transaction_id = ??', [alias + '.transaction_id']);

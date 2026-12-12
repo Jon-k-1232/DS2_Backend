@@ -39,6 +39,10 @@ for all six H10 report comparisons.
 - `8e6ca3e` reconciles cash to collections using unused retainers and unapplied cash, including exclusions and rebill releases for surplus credit.
 - `e7a5733` removes reconciliation fields from Client rates and balances cross-business retainer draws within each business.
 
+## Invoice carry-forward update of 2026-12-11
+
+`invoice__invoiceEligibility__invoiceEligibility.js.txt` and `invoice__unbilledWork.js.txt` are byte copies from the carry-forward change based on `ccab0a5`. Eligibility and pricing share the unbilled-work and linked-payment queries. Keeping both copies together lets the frozen reader reproduce the grid’s work counts and totals.
+
 ## Procedure for a future re-baseline
 
 Only do this after a review shows the output changes are intended. A failing equivalence test is not by itself a

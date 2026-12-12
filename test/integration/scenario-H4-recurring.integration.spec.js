@@ -36,7 +36,33 @@ describe('H4 recurring financial scenarios', function () {
  it('concurrent opens and same-key retries create one occurrence per period',async()=>{const {c}=await create('H4 race');const key=randomUUID(),body={customerId:c.id,entityId:e,billingDate:'2026-03-31'};const responses=await Promise.all([req('post','/prepare',body,key),req('post','/prepare',body,key),req('post','/prepare',body)]);responses.forEach(ok);expect(await s.db('customer_transactions').where({customer_id:c.id})).to.have.length(3);expect(responses[0].body.generated).to.equal(responses[1].body.generated);});
  it('catch-up exposes exact remaining periods, caps at12 and records explicit skipped history',async()=>{const {c,p}=await create('H4 capped catchup',{startDate:'2024-01-01',endDate:'2025-02-28'});const out=await prepare(c,'2025-02-28');expect(out.generated).to.equal(12);expect(out.remaining).to.equal(2);expect(out.catchUpRequired).to.equal(true);const next=ok(await req('post',`/${p.recurring_customer_id}/catch-up`,{action:'skip',billingDate:'2025-02-28',reason:'Already manually billed',expectedVersion:1}));expect(next.skipped).to.equal(2);expect((await prepare(c,'2025-02-28')).generated).to.equal(0);});
  it('finalize prepares omitted due fees then returns refresh instructions; the refreshed request issues once',async()=>{const {c}=await create('H4 finalize fallback',{startDate:today(),endDate:today(),billDay:Number(today().slice(8))});const first=await s.post('/invoices/createInvoice/1/1',s.configuration([c],{entityId:e,isFinalized:true,isCsvOnly:false,isRoughDraft:false}));expect(first.status,JSON.stringify(first.body)).to.equal(409);expect(first.body.recurring.generated).to.equal(1);expect(await s.db('customer_invoices').where({customer_id:c.id})).to.have.length(0);await s.finalize([c],{entityId:e});await s.check(c,{n:125,b:125,r:0});});
- it('generated fees are charges with no fictional employee time and automation audit attribution',async()=>{const {c}=await create('H4 attribution');await prepare(c);const rows=await s.db('customer_transactions').where({customer_id:c.id});expect(rows.every(t=>t.transaction_type==='Charge' && t.logged_for_user_id===null && !t.is_excess_to_subscription && Number(t.quantity)===1)).to.equal(true);const events=await s.db('audit_events').where({customer_id:c.id,entity:'recurring_charge_occurrences'});expect(events).to.have.length(3);expect(events.every(ev=>ev.actor_user_id===null && ev.actor_name==='system' && ev.source==='automation/recurring/prepare')).to.equal(true);});
+ it('shows generated fees without staff or catalog descriptions in the grid and issued bill, with automation audit attribution',async()=>{
+  const {c}=await create('H4 attribution');
+  await prepare(c);
+  const rows=await s.db('customer_transactions').where({customer_id:c.id});
+  expect(rows).to.have.length(3);
+  for(const row of rows){
+   expect(row).to.include({transaction_type:'Charge',logged_for_user_id:null,general_work_description_id:null,is_excess_to_subscription:false});
+   expect(Number(row.quantity)).to.equal(1);
+  }
+  const events=await s.db('audit_events').where({customer_id:c.id,entity:'recurring_charge_occurrences'});
+  expect(events).to.have.length(3);
+  expect(events.every(ev=>ev.actor_user_id===null && ev.actor_name==='system' && ev.source==='automation/recurring/prepare')).to.equal(true);
+
+  const balances=ok(await s.get('/invoices/createInvoice/AccountsWithBalance/1/1')).outstandingBalanceList.activeOutstandingBalancesData.activeOutstandingBalances;
+  expect(balances.find(row=>row.customer_id===c.id && row.billing_entity_id===e))
+   .to.include({transaction_count:3,billable_transactions_total:375,invoice_total:375});
+  const ids=rows.map(row=>row.transaction_id);
+  const preview=await s.preview(c);
+  expect(preview.transactions.allTransactionRecords.map(row=>row.transaction_id)).to.have.members(ids);
+  const issued=await s.finalize([c],{entityId:e});
+  expect(issued.committedInvoices).to.have.length(1);
+  const [parent]=issued.committedInvoices;
+  expect(parent.transactionsStamped).to.equal(3);
+  expect(await s.db('customer_transactions').where({customer_id:c.id,customer_invoice_id:parent.customer_invoice_id}).pluck('transaction_id')).to.have.members(ids);
+  const invoice=await s.db('customer_invoices').where({customer_id:c.id,customer_invoice_id:parent.customer_invoice_id}).first();
+  expect(Number(invoice.total_charges)).to.equal(375);
+ });
  it('the optional backstop stays off locally and races safely with interactive preparation when enabled',async()=>{
    const scheduler=require('../../src/automations/automationScripts/recurringBilling');
    const {c}=await create('H4 scheduler',{startDate:today(),endDate:today(),billDay:Number(today().slice(8))});
