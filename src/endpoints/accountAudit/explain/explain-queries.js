@@ -136,12 +136,12 @@ async function loadLines(db, accountId, customerIds, { entityId = null, unbilled
          j.billing_entity_id AS job_entity_id, c.billing_entity_id AS category_entity_id, t.job_description AS job_label,
          ${rules.reasons} AS rule_reasons, array_remove(ARRAY[${TRACKER_REASON}], NULL) AS tracker_reasons,
          l.source_timesheet_entry_id, ${trackerEvidence ? `links.tracker_link_entry_ids,
-         CASE WHEN b.since IS NULL THEN true WHEN l.created_at IS NOT NULL THEN l.created_at >= b.since
-            ELSE ins.occurred_at >= b.since END` : 'NULL::integer[] AS tracker_link_entry_ids, NULL::boolean'} AS after_branch${priced ? ', l.in_period' : ''}
+         CASE WHEN bs.since IS NULL THEN true WHEN l.created_at IS NOT NULL THEN l.created_at >= bs.since
+            ELSE ins.occurred_at >= bs.since END` : 'NULL::integer[] AS tracker_link_entry_ids, NULL::boolean'} AS after_branch${priced ? ', l.in_period' : ''}
       FROM resolved l ${rules.joins} ${TRACKER_RULES}
       ${trackerEvidence ? `LEFT JOIN links ON links.transaction_id=l.transaction_id
          LEFT JOIN inserted ins ON ins.transaction_id=l.transaction_id AND ins.customer_id=l.customer_id
-         CROSS JOIN (SELECT ?::timestamp AS since) b` : ''}
+         CROSS JOIN (SELECT ?::timestamp AS since) bs` : ''}
       ORDER BY l.customer_id, l.transaction_date, l.transaction_id`,
    [...(priced ? priced.bindings : []), Number(accountId), list, ...eligible.bindings, ...(entityId == null ? [] : [Number(entityId)]),
       ...(activeOnly ? [trackerSince] : []), ...(trackerEvidence ? [list, trackerSince] : [])]);

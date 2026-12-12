@@ -422,7 +422,7 @@ describe('explainer detectors', () => {
             expect(lns).to.include("v.entity='customer_transactions' AND v.action='insert'");
             expect(stm).to.include('ELSE (SELECT bool_or(v.occurred_at >= b.since)');
             expect(lns).to.include('max(occurred_at) AS occurred_at');
-            expect(lns).to.include('ELSE ins.occurred_at >= b.since END');
+            expect(lns).to.include('ELSE ins.occurred_at >= bs.since END');
             expect(calls[0].bindings[0]).to.equal('2026-11-01 00:00:00');
          });
       });
@@ -945,8 +945,8 @@ describe('explainer loaders: what a statement for the period would include', () 
       const calls = [];
       await queries.loadLines({ raw: async (sql, bindings) => { calls.push({ sql, bindings }); return { rows: [] }; } }, 9001, [7], { trackerSince: '2026-11-01 00:00:00' });
       const { sql, bindings } = calls[0];
-      expect(sql).to.include('WHEN b.since IS NULL THEN true WHEN l.created_at IS NOT NULL THEN l.created_at >= b.since');
-      expect(sql).to.include('CROSS JOIN (SELECT ?::timestamp AS since) b');
+      expect(sql).to.include('WHEN bs.since IS NULL THEN true WHEN l.created_at IS NOT NULL THEN l.created_at >= bs.since');
+      expect(sql).to.include('CROSS JOIN (SELECT ?::timestamp AS since) bs');
       expect(sql).to.not.include('COALESCE(x.created_at >= ?::timestamp, true)'); // a NULL created_at is not "after the boundary"
       expect(sql).to.not.include('legacy_work_cost_estimates'); // migration 045 is not the boundary of this guard
       expect(bindings).to.include('2026-11-01 00:00:00');
@@ -955,7 +955,19 @@ describe('explainer loaders: what a statement for the period would include', () 
       expect(sql).to.include('UNION ALL SELECT transaction_id, entry_id FROM audited WHERE entry_id IS NOT NULL');
       expect(sql).to.include('GROUP BY e.transaction_id');
       expect(sql).to.include('LEFT JOIN links ON links.transaction_id=l.transaction_id');
-      expect(sql).to.include('ELSE ins.occurred_at >= b.since END');
+      expect(sql).to.include('ELSE ins.occurred_at >= bs.since END');
+   });
+
+   it('keeps aliases unique in the outer work-line query with an active tracker boundary', async () => {
+      let sql;
+      await queries.loadLines({ raw: async text => { sql = text; return { rows: [] }; } }, 9001, [7],
+         { period: 'any', entityId: 1, trackerEvidence: 'active', trackerSince: '2026-11-01 00:00:00' });
+      // The preceding CTEs have their own alias scopes.
+      const outer = sql.slice(sql.lastIndexOf('FROM resolved l'));
+      const relations = /\b(?:FROM|JOIN)\s+([\w.]+|\(SELECT [^)]+\))(?:\s+(?:AS\s+)?(?!ON\b)(\w+))?/gi;
+      const aliases = Array.from(outer.matchAll(relations), ([, table, alias]) => (alias || table).toLowerCase());
+      expect(aliases).to.include.members(['b', 'bs']);
+      expect(new Set(aliases).size).to.equal(aliases.length);
    });
 
    it('skips unused tracker provenance and bounds active evidence while keeping legacy lines of unknown age', async () => {
