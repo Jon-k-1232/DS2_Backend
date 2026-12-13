@@ -5,9 +5,10 @@
 #
 #   bash scripts/release/run-local-gate.sh
 #
-# Needs the sandbox env files .env.local, .env.scenarios and .env.clean (never committed), local
-# Postgres on :5433 and local MinIO on :9000. The same spec -> env file mapping CI uses lives in
+# Needs the sandbox env files .env.local, .env.scenarios and .env.clean (never committed), Docker
+# and a local seed. The same spec -> env file mapping CI uses lives in
 # scripts/release/run-integration.sh. See docs/platform/testing.md.
+set +x # Never trace sandbox credentials, even under bash -x.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
@@ -64,15 +65,31 @@ for key in DB_HOST DB_DEV_HOST DB_PROD_HOST; do
 done
 if [[ -n "${S3_ENDPOINT:-}" ]] && ! is_loopback_url "$S3_ENDPOINT"; then die "environment variable S3_ENDPOINT is not a loopback http(s) URL. Refusing to run."; fi
 
+unset DS2_GATE_EPHEMERAL
+if [[ "${GATE_USE_EXISTING_SERVICES:-}" != 1 ]]; then
+   source "$ROOT/scripts/release/gate-services.sh" || die "cannot load gate-services.sh"
+   # Signals must terminate the gate too. EXIT handles partial startup and preserves the status.
+   trap 'trap "" INT TERM HUP; gate_services_down' EXIT
+   trap 'exit 130' INT
+   trap 'exit 143' TERM
+   trap 'exit 129' HUP
+   gate_services_up || die "could not start gate services."
+fi
+
 # --- Preconditions ----------------------------------------------------------------------------
 # The DB-backed unit specs (test/scripts/migration-*.spec.js) skip themselves without these
 # databases, so check them unconditionally instead of letting the gate pass with skips.
 command -v psql >/dev/null 2>&1 || die "psql is not on PATH; the DB-backed specs would skip silently."
 PG_PORT="$(env_value .env.local DB_DEV_PORT)"
+if [[ "${DS2_GATE_EPHEMERAL:-}" == 1 ]]; then
+   PG_PORT=5433
+   export PGPASSWORD="$PGHARNESS_PASSWORD"
+fi
 for db in ds2_local ds2_clean; do
    PGCONNECT_TIMEOUT=5 psql -h 127.0.0.1 -p "${PG_PORT:-5433}" -U ds2 -d "$db" -Atqc 'SELECT 1' >/dev/null 2>&1 \
       || die "cannot query $db on 127.0.0.1:${PG_PORT:-5433}; the DB-backed specs would skip silently."
 done
+if [[ "${DS2_GATE_EPHEMERAL:-}" == 1 ]]; then unset PGPASSWORD; fi
 [[ -d node_modules ]] || die "node_modules is missing; run npm ci first."
 SHA="$(git rev-parse --verify HEAD)" || die "git rev-parse HEAD failed."
 BRANCH="$(git rev-parse --abbrev-ref HEAD)" || die "git rev-parse --abbrev-ref HEAD failed."

@@ -13,9 +13,10 @@ function assertScenarioEnvironment(env = process.env) {
    }
    let endpoint;
    try { endpoint = new URL(env.S3_ENDPOINT); } catch (_) { /* fail closed below */ }
-   if (!endpoint || endpoint.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(endpoint.hostname) || endpoint.port !== '9000' ||
+   const minioPort = env.DS2_GATE_EPHEMERAL === '1' ? '19000' : '9000';
+   if (!endpoint || endpoint.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(endpoint.hostname) || endpoint.port !== minioPort ||
        !['ds2-clean', 'ds2-scenarios'].includes(env.S3_BUCKET_NAME)) {
-      throw new Error('SCENARIO SAFETY: require local MinIO :9000 and ds2-clean/ds2-scenarios bucket.');
+      throw new Error(`SCENARIO SAFETY: require local MinIO :${minioPort} and ds2-clean/ds2-scenarios bucket.`);
    }
    if (env.DATABASE_USER !== 'ds2') throw new Error('SCENARIO SAFETY: require sandbox ds2 user.');
 }

@@ -16,13 +16,47 @@ The excluded specs need the production copy of account 1 (user 21, its storage k
 
 ## What runs in the local gate (`scripts/release/run-local-gate.sh`)
 
-Run it on the mac mini from a clean checkout of the commit to deploy. It:
+Run `bash scripts/release/run-local-gate.sh` on the mac mini from a clean checkout of the commit to deploy. Have Docker running locally, with AWS CLI v2, `psql`, `lsof` and `curl` on PATH. Keep the three sandbox env files in the checkout. **Free loopback ports 5433 and 19000 first**, including stopping any SSH tunnel holding 5433. The gate identifies listeners and exits without stopping them.
 
-- puts `/opt/homebrew/opt/node@24/bin` first on `PATH` and stops unless `node -v` is v24;
-- refuses to run if `.env.local`, `.env.scenarios` or `.env.clean` (or the shell environment) names a database host that is not loopback, or an S3 endpoint that is not loopback;
-- refuses to run with uncommitted changes, because the record is for one commit;
-- runs the unit suite, then **all** integration specs, including the CI-excluded ones, through the same `scripts/release/run-integration.sh` CI uses. The spec-to-env-file mapping is one rule in that script: `.env.scenarios` for specs that use `_scenario` or `_path-matrix`, `.env.clean` for `clean-room-regression`, `.env.local` for the rest;
-- writes `release-gate/<sha>.json` (gitignored) with per-spec passing, failing and pending counts and an overall `overall_pass`, and exits non-zero on any failure.
+The gate uses `cgr.dev/chainguard/minio:latest` by default. Set `GATE_MINIO_IMAGE` to override it. Both `postgres:17` and the selected MinIO image must already be available locally or allow anonymous pulls. If the Docker credential helper is locked over SSH, pull each missing image once with `DOCKER_CONFIG` pointing to a temporary directory whose only file is a `config.json` containing `{"auths":{}}`.
+
+Each run starts disposable Postgres 17 on `127.0.0.1:5433` and MinIO on `127.0.0.1:19000`. Both use the sandbox credentials from `.env.local`. The gate overrides the file's MinIO port for the suites. No NAS connection is needed. The gate removes both containers and their anonymous volumes on success, failure or interruption. Changes to the databases and objects disappear with them. The seed and gate record remain on disk.
+
+### Local seed
+
+Keep the private seed outside the checkout at `~/ds2-gate-seed`, or set `GATE_SEED_DIR` to another directory containing the dumps and `minio/`.
+
+```text
+~/ds2-gate-seed/
+  ds2_local.dump
+  ds2_clean.dump
+  ds2_scenarios.dump
+  minio/
+    James_F__Kimmel___Associates/
+      ...
+```
+
+To refresh the seed from a known-good **local sandbox**, pause writes and set `new_seed` to a new private directory. With PostgreSQL 17 client tools and sandbox credentials, dump each database and copy the local bucket (`S3_BUCKET_NAME`) from the sandbox MinIO.
+
+```bash
+mkdir -p "$new_seed/minio"
+for db in ds2_local ds2_clean ds2_scenarios; do
+   pg_dump -h 127.0.0.1 -p 5433 -U ds2 -Fc -f "$new_seed/$db.dump" "$db"
+done
+aws --endpoint-url http://127.0.0.1:9000 s3 sync "s3://$S3_BUCKET_NAME/" "$new_seed/minio/"
+```
+
+The local snapshot must have more than 39,000 rows in `customer_transactions`. Preserve object prefixes directly under `minio/`. The clean-room and scenario buckets start empty. Free port 5433 again and verify with `GATE_SEED_DIR="$new_seed" bash scripts/release/run-local-gate.sh` before replacing the old seed.
+
+For diagnosis only, `GATE_USE_EXISTING_SERVICES=1 bash scripts/release/run-local-gate.sh` uses the existing sandbox services and skips startup, seeding and teardown. Those services retain test changes. Both modes use the same checks, suites and record format.
+
+### Checks and results
+
+- The gate puts `/opt/homebrew/opt/node@24/bin` first on `PATH` and stops unless `node -v` is v24.
+- It refuses to run if `.env.local`, `.env.scenarios`, `.env.clean` or the shell environment names a non-loopback database host or S3 endpoint.
+- It refuses to run with uncommitted changes because the record is for one commit.
+- It runs the unit suite, then **all** integration specs, including the CI-excluded ones, through the same `scripts/release/run-integration.sh` CI uses. That script selects `.env.scenarios` for specs that use `_scenario` or `_path-matrix`, `.env.clean` for `clean-room-regression` and `.env.local` for the rest.
+- It writes `release-gate/<sha>.json` (gitignored) with per-spec passing, failing and pending counts and an overall `overall_pass`, and exits non-zero on any failure.
 
 A suite that ends with no passing test (everything skipped) counts as a failure in both CI and the gate.
 

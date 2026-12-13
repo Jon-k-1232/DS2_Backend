@@ -9,6 +9,11 @@ const parseReplyToEmails = value => {
    return addresses;
 };
 
+// Some integration specs reapply dotenv's parsed S3_ENDPOINT after test/setup.js.
+// Keep those clients on the throwaway MinIO even when the file names port 9000.
+const s3Endpoint = process.env.NODE_ENV === 'test' && process.env.DS2_GATE_EPHEMERAL === '1'
+   ? 'http://127.0.0.1:19000' : process.env.S3_ENDPOINT;
+
 const config = {
    NODE_PORT: process.env.NODE_ENV === 'production' ? process.env.NODE_PORT_PROD : process.env.NODE_PORT_DEV,
    NODE_ENV: process.env.NODE_ENV,
@@ -30,7 +35,7 @@ const config = {
    REPLY_TO_EMAIL: parseReplyToEmails(process.env.REPLY_TO_EMAIL),
    S3_BUCKET_NAME: process.env.S3_BUCKET_NAME,
    S3_REGION: process.env.S3_REGION,
-   S3_ENDPOINT: process.env.S3_ENDPOINT ? process.env.S3_ENDPOINT.replace(/\/+$/, '') : undefined,
+   S3_ENDPOINT: s3Endpoint ? s3Endpoint.replace(/\/+$/, '') : undefined,
    S3_ACCESS_KEY_ID: process.env.S3_ACCESS_KEY_ID,
    S3_SECRET_ACCESS_KEY: process.env.S3_SECRET_ACCESS_KEY,
    BEDROCK_REGION: process.env.BEDROCK_REGION || 'us-west-2',
