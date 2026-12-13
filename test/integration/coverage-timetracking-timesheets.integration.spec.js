@@ -42,6 +42,7 @@ const dayjs = require('dayjs');
 const { expect } = require('chai');
 const { SESClient } = require('@aws-sdk/client-ses');
 const { bootHttp, expectEnvelopeOk } = require('./_http');
+const { XLSX_MIME, latestTemplateKey, expectBlankTemplate } = require('./_tracker-template');
 const { buildTrackerFromTemplate } = require('../fixtures/buildTrackerFromTemplate');
 const { installStubbedAws, installFailClosedAws, SEED_GWD_ID } = require('../fixtures/integrationHelpers');
 const { getObject, putObject, deleteObject, listObjects } = require('../../src/utils/s3');
@@ -61,7 +62,6 @@ const SUPER_ADMIN = 21; // account 1 — only ever used for global template vers
 const NOT_FOUND_ID = 999999999;
 const JOB_TYPE_GENERAL_CONSULTING = 900204;
 const ENTITY_JKA = 'James F. Kimmel & Associates';
-const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const TIME_TRACKING_ROOT = 'James_F__Kimmel___Associates/time_tracking';
 const TRACKER_VERSIONS_ROOT = `${TIME_TRACKING_ROOT}/tracker_versions`;
 const PROCESSED_ROOT = `${TIME_TRACKING_ROOT}/processed`;
@@ -414,19 +414,12 @@ describe('time-tracking + timesheets routes: HTTP coverage (account 9001)', func
       maxNotificationId = Number((await db('notifications').max({ id: 'notification_id' }).first()).id || 0);
       maxTemplateDownloadId = Number((await db('template_downloads').max({ id: 'template_download_id' }).first()).id || 0);
 
-      // Fetched as the OWNER account (1), never A (9001): timeTracking-router.js
-      // now only ever passes through raw bytes to the template's owner — every
-      // other account always gets a rebuild instead (see the "template/latest"
-      // describe block below). Fetching as A here would (a) populate
-      // template-builder's in-memory cache for A/ADMIN before covCustomer below
-      // exists, making the later "flag on" test observe a stale pre-fixture
-      // snapshot within the 60s collapse window, and (b) hand this fixture a
-      // rebuilt buffer instead of the pristine original. Fetching as the owner
-      // sidesteps both and yields the exact same bytes this fixture always used.
+      // Download as the owner so A/ADMIN's catalog cache stays cold until covCustomer exists.
+      originalTemplateName = path.basename(await latestTemplateKey(TRACKER_VERSIONS_ROOT));
       const tpl = await getBinary('superAdmin', `/time-tracking/template/latest/${FOREIGN_ACCOUNT}/${SUPER_ADMIN}`);
       expect(tpl.status).to.equal(200);
       templateBuffer = tpl.body;
-      originalTemplateName = tpl.headers['x-tracker-filename'];
+      expect(tpl.headers['x-tracker-filename']).to.equal(originalTemplateName);
 
       covCustomer = await createCustomer(COV_NAME);
       expectEnvelopeOk(
@@ -804,19 +797,9 @@ describe('time-tracking + timesheets routes: HTTP coverage (account 9001)', func
    });
 
    describe('GET /time-tracking/template/latest/:accountID/:userID', () => {
-      // Byte-identical passthrough is reserved for the account that OWNS the
-      // template object (TEMPLATE_OWNER_ACCOUNT_ID in timeTracking-router.js
-      // — account 1, since the S3 key lives under its slug and no per-object
-      // owner is otherwise recorded). Account 9001 is not that owner, so its
-      // own "flag off (default)" behavior is covered separately below (it
-      // always gets a rebuild, never these raw bytes).
-      it('flag off (default), OWNER account: the stored latest template is served unchanged', async () => {
+      it('flag off (default), OWNER account receives a blank workbook rebuilt from the latest version', async () => {
          const res = await getBinary('superAdmin', `/time-tracking/template/latest/${FOREIGN_ACCOUNT}/${SUPER_ADMIN}`);
-         expect(res.status).to.equal(200);
-         expect(res.headers['x-tracker-filename']).to.equal(originalTemplateName);
-         const stored = await getObject(`${TRACKER_VERSIONS_ROOT}/${originalTemplateName}`);
-         expect(sha256(res.body)).to.equal(sha256(stored.body));
-         expect(res.headers['x-tracker-customers'], 'no dynamic re-stamp for the template’s own owner account').to.equal(undefined);
+         expectBlankTemplate(res, originalTemplateName);
       });
 
       it('flag on for the account: hidden lookup sheets are re-stamped from account 9001’s own catalogs; counts in headers; audit row written', async () => {
@@ -882,20 +865,7 @@ describe('time-tracking + timesheets routes: HTTP coverage (account 9001)', func
          expect(leaked(XLSX.read(dynamicRes.body, { type: 'buffer' }))).to.deep.equal({ customers: 0, staff: 0 });
       });
 
-      // FIXED (was DEFECT, flag-OFF half — left skipped above the flag-ON fix
-      // was made): the flag-ON fix scoped the rebuilt sheets to the
-      // requesting account, but the flag-OFF path was a pure passthrough of
-      // the single firm-wide tracker_versions/<latest> object — a captured
-      // prod snapshot with account 1's real client/staff names baked into
-      // its cells — so any OTHER account still received account 1's names
-      // whenever ITS OWN flag was off (the default). Resolved by scoping the
-      // passthrough itself: timeTracking-router.js now only ever serves the
-      // raw bytes to the object's OWNING account (TEMPLATE_OWNER_ACCOUNT_ID,
-      // account 1 — see the router). Every other account always receives a
-      // rebuild from its own catalogs instead, regardless of its own flag
-      // state, so the static object's real prod names never reach it. The
-      // "flag off (default), OWNER account" test above covers the (now
-      // legitimate) owner passthrough; this test covers every other account.
+      // With either flag setting, non-owners get their own catalogs on the neutral asset.
       //
       // STRENGTHENED (Astra finding 2, 2026-09-23): this used to check only
       // the three hidden lookup sheets + the visible 'Employee Names' list —
@@ -1032,14 +1002,8 @@ describe('time-tracking + timesheets routes: HTTP coverage (account 9001)', func
          expect(stored.metadata.contentType).to.equal(XLSX_MIME);
          expect(decodeURIComponent(stored.metadata.userMetadata['original-filename'])).to.equal(`coverage copy ${RUN}.xlsx`);
 
-         // Fetched as the OWNER account: this is checking that the upload
-         // changed which object "latest" resolves to, not tenant isolation
-         // (covered separately above) — account 9001 would get a rebuild
-         // (different bytes) regardless of which object is "latest".
          const latest = await getBinary('superAdmin', `/time-tracking/template/latest/${FOREIGN_ACCOUNT}/${SUPER_ADMIN}`);
-         expect(latest.status).to.equal(200);
-         expect(latest.headers['x-tracker-filename']).to.equal(res.body.fileName);
-         expect(sha256(latest.body)).to.equal(sha256(templateBuffer));
+         expectBlankTemplate(latest, path.basename(res.body.storedKey));
       });
 
       it('only a super admin may upload: account admin and employee -> 403; nothing is written', async () => {
@@ -1162,12 +1126,9 @@ describe('time-tracking + timesheets routes: HTTP coverage (account 9001)', func
          // coverage-downloads-authz.integration.spec.js for that behavior).
          const list = await h.as('superAdmin').get(`/time-tracking/template/list/${FOREIGN_ACCOUNT}/${SUPER_ADMIN}`);
          expect(list.body.templates.map(t => t.key)).to.not.include(uploadedTemplate.storedKey);
-         // Fetched as the OWNER account — see the comment on the same
-         // substitution in the upload test above.
+         expect(list.body.templates[0].fileName).to.equal(originalTemplateName);
          const latest = await getBinary('superAdmin', `/time-tracking/template/latest/${FOREIGN_ACCOUNT}/${SUPER_ADMIN}`);
-         expect(latest.headers['x-tracker-filename']).to.equal(originalTemplateName);
-         const original = await getObject(`${TRACKER_VERSIONS_ROOT}/${originalTemplateName}`);
-         expect(sha256(latest.body)).to.equal(sha256(original.body));
+         expectBlankTemplate(latest, originalTemplateName);
       });
 
       // FIXED (was DEFECT): upload of a firm-wide template version is super-admin

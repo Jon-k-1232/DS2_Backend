@@ -2,7 +2,7 @@
  * END-TO-END: the time-tracker Excel pipeline, driven through the real Express
  * app wherever a route exists.
  *
- *   (1) GET  /time-tracking/template/latest      — the REAL template (MinIO tracker_versions/)
+ *   (1) GET  /time-tracking/template/latest      — blank owner workbook rebuilt from MinIO tracker_versions/
  *   (2) fill THAT downloaded workbook for Eliza Smith (test/fixtures/buildTrackerFromTemplate.js)
  *   (3) POST /time-tracking/upload               — admin uploads on Eliza's behalf (raw body + x-file-name)
  *   (4) identical re-upload -> 409; cumulative re-upload -> only the new row
@@ -51,8 +51,10 @@ const unzipper = require('unzipper');
 const { expect } = require('chai');
 const { SESClient } = require('@aws-sdk/client-ses');
 const { bootHttp, expectEnvelopeOk } = require('./_http');
+const { XLSX_MIME, latestTemplateKey, expectBlankTemplate } = require('./_tracker-template');
 const { buildTrackerFromTemplate, readTrackerRows, HEADERS } = require('../fixtures/buildTrackerFromTemplate');
 const { installStubbedAws, installStubbedLocalLlm, installFailClosedAws, SEED_GWD_ID } = require('../fixtures/integrationHelpers');
+const { allowStubbedTrackerAccount } = require('../utils/trackerAiEnv');
 const { processEntries, HOLD_REASONS, _computeTimeAmounts } = require('../../src/endpoints/timesheets/auto-ingest-orchestrator');
 const { getObject, deleteObject, listObjects } = require('../../src/utils/s3');
 const { fetchInitialQueryItems } = require('../../src/endpoints/invoice/createInvoice/createInvoiceQueries');
@@ -69,13 +71,8 @@ const ADMIN = 90013;
 const ELIZA = 90011;
 const BOB = 90012;
 const INACTIVE_USER = 90014;
-// The tracker_versions/<latest> S3 object is a single firm-wide key with no
-// per-object owner recorded; timeTracking-router.js treats account 1 as its
-// owner (the key lives under its slug) and only ever passes its raw bytes
-// through to THAT account — every other account gets a rebuild instead. Used
-// only to fetch the REAL byte-for-byte template in step (1) below (read-only
-// against the account-1 production copy); the rest of this file's pipeline
-// still runs entirely as account 9001.
+// Account 1 downloads a blank rebuild of its latest upload. The remaining
+// pipeline runs as account 9001, which also tests its own neutral rebuild.
 const FOREIGN_ACCOUNT = 1;
 const SUPER_ADMIN = 21;
 const RATE = 75; // Eliza's billing_rate
@@ -84,7 +81,6 @@ const JOHN_SMITH_JOB = 9001003; // '1040 Individual Return' (year-less)
 const JOB_TYPE_GENERAL_CONSULTING = 900204; // 'General Consulting' (year-less)
 const CATEGORY_TAX_COMPLIANCE = 90001;
 const ENTITY_JKA = 'James F. Kimmel & Associates';
-const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 const TRACKER_VERSIONS_ROOT = 'James_F__Kimmel___Associates/time_tracking/tracker_versions';
 // Account-AND-OWNER-scoped processed prefix (timeTracking-router.js
 // buildProcessedPrefixes, C6): processed/<account_name_slug>_<accountID>/user_<ownerId>/
@@ -258,7 +254,6 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
    const customers = {}; // alpha / beta / internal -> customers row
    const jobs = {}; // A1 / A2 / B1 / I1 / JOHN -> customer_job_id
    let templateBuffer;
-   let templateFileName;
    let trackerBuffer;
    let firstUpload; // response body of step (3)
    let cumulativeUpload; // response body of step (4b)
@@ -292,6 +287,17 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
 
    const buildTracker = (rows, { employeeName = 'Eliza Smith', startDate = WEEK_START, endDate = WEEK_END } = {}) =>
       buildTrackerFromTemplate({ templateBuffer, employeeName, startDate, endDate, rows });
+
+   // Keep background ingestion off during uploads. Only explicit runs may
+   // reach the stubbed classifier, and only for this fixture account.
+   const processWithStubs = async entryIds => {
+      const restore = allowStubbedTrackerAccount(A);
+      try {
+         return await processEntries({ db, accountId: A, userId: ADMIN, entryIds });
+      } finally {
+         restore();
+      }
+   };
 
    const entriesFor = (userId, extra = {}) => db('timesheet_entries').where({ account_id: A, user_id: userId, ...extra });
 
@@ -512,32 +518,12 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
 
    // ─────────────────────────────────────────────────────────────────────────
    describe('GET /time-tracking/template/latest/:accountID/:userID', () => {
-      it('(1) returns the REAL template from tracker_versions/ byte-for-byte (xlsx with Time / Employee Names / Instructions / Categories / Entity sheets)', async () => {
-         // Fetched as the template's OWNING account (1) — byte-for-byte
-         // passthrough is reserved for that account (see FOREIGN_ACCOUNT
-         // above); account 9001 (A) would now get a per-tenant rebuild
-         // instead, which is exercised separately in
-         // coverage-timetracking-timesheets.integration.spec.js. The rest of
-         // this pipeline (fill -> upload -> auto-ingest -> invoice) still
-         // runs entirely as account 9001 below.
+      it('(1) returns a blank owner workbook rebuilt from the latest tracker_versions/ object', async () => {
          const res = await h.as('superAdmin').get(`/time-tracking/template/latest/${FOREIGN_ACCOUNT}/${SUPER_ADMIN}`).buffer(true).parse(binaryParser);
-         expect(res.status).to.equal(200);
-         templateFileName = res.headers['x-tracker-filename'];
-         expect(templateFileName).to.match(/^timeTracker_.*\.xlsx$/);
-         expect(res.headers['content-disposition']).to.equal(`attachment; filename="${templateFileName}"`);
-
-         // It is the newest template object in the bucket, and the bytes are that object's bytes.
-         const versions = (await listObjects(`${TRACKER_VERSIONS_ROOT}/`)).filter(o => /^timetracker_/i.test(path.basename(o.Key)));
-         versions.sort((a, b) => new Date(b.LastModified) - new Date(a.LastModified));
-         expect(path.basename(versions[0].Key)).to.equal(templateFileName);
-         const stored = await getObject(versions[0].Key);
          templateBuffer = res.body;
-         expect(templateBuffer.subarray(0, 2).toString()).to.equal('PK');
-         expect(sha256(templateBuffer)).to.equal(sha256(stored.body));
-
-         const wb = XLSX.read(templateBuffer, { type: 'buffer' });
-         expect(wb.SheetNames[0], 'the upload validator reads the FIRST sheet').to.equal('Time');
-         expect(wb.SheetNames).to.include.members(['Time', 'Employee Names', 'Instructions', 'Categories', 'Entity']);
+         const fileName = path.basename(await latestTemplateKey(TRACKER_VERSIONS_ROOT));
+         expect(fileName).to.match(/^timeTracker_.*\.xlsx$/);
+         const wb = expectBlankTemplate(res, fileName);
          const grid = XLSX.utils.sheet_to_json(wb.Sheets.Time, { header: 1, defval: '' });
          expect(grid[0][0]).to.equal('Employee Name');
          expect(grid[1][0]).to.equal('Time Tracker Start Date');
@@ -681,7 +667,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
          const entryIds = ALL_INGESTED.map(r => entryIdByKey[r.key]);
          const johnChildJobs = () => db('customer_jobs').where({ account_id: A, parent_job_id: JOHN_SMITH_JOB }).pluck('customer_job_id');
          const childJobsBefore = await johnChildJobs();
-         orchestratorResult = await processEntries({ db, accountId: A, userId: ADMIN, entryIds });
+         orchestratorResult = await processWithStubs(entryIds);
          created.sharedChildJobs.push(...(await johnChildJobs()).filter(id => !childJobsBefore.includes(id)));
          expect(created.sharedChildJobs.length, 'a rolling child row on the shared John Smith job').to.be.at.least(1);
          const autoInserted = ALL_INGESTED.filter(r => !r.expect.hold).length; // 9: 8 tracker work lines + the re-upload's new line
@@ -1255,19 +1241,8 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
    });
 
    // ─────────────────────────────────────────────────────────────────────────
-   // Astra finding 2 follow-up: step (1) above only ever proves the OWNER's
-   // byte-for-byte passthrough works end to end — it says nothing about the
-   // REBUILT workbook every other account actually downloads
-   // (template-builder.js buildTemplate; the tenant-isolation coverage in
-   // coverage-timetracking-timesheets.integration.spec.js checks that
-   // rebuilt buffer for leaked account-1 names but never fills, uploads, or
-   // bills off of it). This block drives that same rebuilt workbook through
-   // the complete fill -> upload -> auto-ingest -> finalize pipeline, on its
-   // own dedicated customer/job so it can't perturb the Alpha/Beta figures
-   // asserted earlier in this file. Kept self-contained (its own it()s) and
-   // cleaned up the same way everything else in this spec is: created.customers
-   // / created.entryIds / created.timesheetNames / created.s3Keys feed the
-   // existing generic after() above, so no new teardown code is needed here.
+   // Exercise the neutral-asset build separately, with its own customer and job
+   // so the round trip leaves the Alpha/Beta figures unchanged.
    describe('non-owner rebuilt template round trip (account 9001)', () => {
       const NON_OWNER_NAME = `Tracker E2E NonOwner ${RUN}`;
       const NON_OWNER_ROWS = [
@@ -1289,7 +1264,8 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
          const res = await h.as('admin').get(`/time-tracking/template/latest/${A}/${ADMIN}`).buffer(true).parse(binaryParser);
          expect(res.status).to.equal(200);
          expect(res.headers['x-tracker-customers'], 'a non-owner account always gets a rebuild').to.not.equal(undefined);
-         expect(sha256(res.body)).to.not.equal(sha256(templateBuffer), 'never the owner’s raw bytes');
+         const stored = await getObject(await latestTemplateKey(TRACKER_VERSIONS_ROOT));
+         expect(sha256(res.body)).to.not.equal(sha256(stored.body), 'never the owner’s raw bytes');
          nonOwnerTemplateBuffer = res.body;
 
          const wb = XLSX.read(nonOwnerTemplateBuffer, { type: 'buffer' });
@@ -1325,7 +1301,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
          const entryIds = rows.map(r => r.timesheet_entry_id);
          created.entryIds.push(...entryIds);
 
-         const result = await processEntries({ db, accountId: A, userId: ADMIN, entryIds });
+         const result = await processWithStubs(entryIds);
          expect(result).to.include({ processed: NON_OWNER_ROWS.length, autoInserted: NON_OWNER_ROWS.length, held: 0, skipped: 0 });
 
          const txns = await transactionsByEntry(entryIds);
@@ -1386,7 +1362,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
          const localBefore = local.calls.length;
          const bedrockBefore = aws.prompts.length;
 
-         const result = await processEntries({ db, accountId: A, userId: ADMIN, entryIds: [entryId] });
+         const result = await processWithStubs([entryId]);
          expect(result).to.include({ processed: 1, autoInserted: 0, held: 1, skipped: 0 });
 
          const calls = local.calls.slice(localBefore);

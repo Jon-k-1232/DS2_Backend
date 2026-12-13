@@ -14,66 +14,14 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 echo "target: gate (loopback 127.0.0.1:$(sed -nE 's/^[[:space:]]*(export[[:space:]]+)?DB_DEV_PORT=["'\'']?([0-9]+).*/\2/p' .env.local 2>/dev/null | tail -n1 | grep . || echo 5433))"
 
-die() { echo "release gate: $*" >&2; exit 2; }
-
+source "$ROOT/scripts/release/gate-services.sh" || { echo "release gate: cannot load gate-services.sh" >&2; exit 2; }
 # Nothing from the caller's shell may redirect the gate to other databases, env files or a subset.
-unset DS2_ENV_FILE DS2_TEST_ALLOW_REMOTE_DB DATABASE_URL PGHOST PGHARNESS_HOST SPEC_FILTER
-# The billing calendar (and production) is America/Phoenix.
-export TZ=America/Phoenix
-
+unset DS2_ENV_FILE
 # --- Node 24 first on PATH (Node 26 makes template-versions.spec.js flake with ECONNRESET) ---
 export PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
-NODE_V="$(node -v 2>/dev/null || true)"
-[[ "$NODE_V" == v24.* ]] || die "needs Node 24 but 'node -v' is '${NODE_V:-not found}'. Install node@24 (brew install node@24)."
-echo "node $NODE_V"
-
-# --- Refuse any env file that points at a non-local database (or S3) host ---------------------
-# Never prints a value, only which key in which file is wrong.
-env_value() { # $1 = file, $2 = key: the last assignment, quotes and inline comment removed
-   local line v sq="'" dq='"'
-   line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$2=" "$1" | tail -n1)" || true
-   v="${line#*=}"
-   v="${v%%[[:space:]]#*}"
-   v="${v#"${v%%[![:space:]]*}"}"
-   v="${v%"${v##*[![:space:]]}"}"
-   v="${v#[$sq$dq]}"
-   v="${v%[$sq$dq]}"
-   printf '%s' "$v"
-}
-is_loopback() { [[ "$1" == "127.0.0.1" || "$1" == "localhost" || "$1" == "::1" || "$1" == "[::1]" ]]; }
-# True only for an http(s) URL whose host is exactly loopback (Node's URL parser, so userinfo
-# like http://127.0.0.1:9000@elsewhere resolves to the real host).
-is_loopback_url() {
-   node -e 'try { const u = new URL(process.argv[1]); process.exit(["http:","https:"].includes(u.protocol) && ["127.0.0.1","localhost","[::1]"].includes(u.hostname) ? 0 : 1) } catch (e) { process.exit(1) }' "$1"
-}
-
-for f in .env.local .env.scenarios .env.clean; do
-   [[ -f "$f" ]] || die "missing $f (the local sandbox env file for this gate)."
-   [[ -n "$(env_value "$f" DB_DEV_HOST)" ]] || die "$f does not set DB_DEV_HOST."
-   for key in DB_HOST DB_DEV_HOST DB_PROD_HOST; do
-      value="$(env_value "$f" "$key")"
-      if [[ -n "$value" ]] && ! is_loopback "$value"; then die "$f: $key is not a loopback host. Refusing to run."; fi
-   done
-   endpoint="$(env_value "$f" S3_ENDPOINT)"
-   [[ -n "$endpoint" ]] || die "$f does not set S3_ENDPOINT."
-   is_loopback_url "$endpoint" || die "$f: S3_ENDPOINT is not a loopback http(s) URL. Refusing to run."
-done
-# The shell environment overrides env files (dotenv never overwrites), so check it too.
-for key in DB_HOST DB_DEV_HOST DB_PROD_HOST; do
-   value="${!key:-}"
-   if [[ -n "$value" ]] && ! is_loopback "$value"; then die "environment variable $key is not a loopback host. Refusing to run."; fi
-done
-if [[ -n "${S3_ENDPOINT:-}" ]] && ! is_loopback_url "$S3_ENDPOINT"; then die "environment variable S3_ENDPOINT is not a loopback http(s) URL. Refusing to run."; fi
-
-unset DS2_GATE_EPHEMERAL
+gate_prepare_environment
 if [[ "${GATE_USE_EXISTING_SERVICES:-}" != 1 ]]; then
-   source "$ROOT/scripts/release/gate-services.sh" || die "cannot load gate-services.sh"
-   # Signals must terminate the gate too. EXIT handles partial startup and preserves the status.
-   trap 'trap "" INT TERM HUP; gate_services_down' EXIT
-   trap 'exit 130' INT
-   trap 'exit 143' TERM
-   trap 'exit 129' HUP
-   gate_services_up || die "could not start gate services."
+   gate_start_disposable_services
 fi
 
 # --- Preconditions ----------------------------------------------------------------------------

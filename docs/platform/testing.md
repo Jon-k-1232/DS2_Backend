@@ -22,6 +22,8 @@ The gate uses `cgr.dev/chainguard/minio:latest` by default. Set `GATE_MINIO_IMAG
 
 Each run starts disposable Postgres 17 on `127.0.0.1:5433` and MinIO on `127.0.0.1:19000`. Both use the sandbox credentials from `.env.local`. The gate overrides the file's MinIO port for the suites. No NAS connection is needed. The gate removes both containers and their anonymous volumes on success, failure or interruption. Changes to the databases and objects disappear with them. The seed and gate record remain on disk.
 
+To run one command with the same disposable services and loopback checks, use `scripts/release/with-gate-services.sh ./node_modules/.bin/mocha --require test/setup.js test/integration/tracker-excel-end-to-end.integration.spec.js --exit`. The helper defaults `DS2_ENV_FILE` to `.env.local` and validates any override. It tears down both services on exit and returns the command’s status without writing a gate record.
+
 ### Local seed
 
 Keep the private seed outside the checkout at `~/ds2-gate-seed`, or set `GATE_SEED_DIR` to another directory containing the dumps and `minio/`.
