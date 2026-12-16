@@ -219,6 +219,9 @@ class Scenario {
       for (const entry of zip.files) files[entry.path] = await entry.buffer();
       return files;
    }
+   pdfName(c) {
+      return `${c.display_name.replace(/ /g, '_').replace(/[^\p{L}\p{N}.'&_-]+/gu, '_')}.pdf`;
+   }
    pdf(buffer) {
       const file = path.join(this.scratch, 'statement.pdf'); fs.writeFileSync(file, buffer);
       return execFileSync(process.env.PDFTOTEXT_BIN || '/opt/homebrew/bin/pdftotext', ['-layout', file, '-'], { encoding: 'utf8' }).replace(/\s+/g, ' ');
@@ -231,8 +234,8 @@ class Scenario {
       expect(money(row.remaining_balance_on_invoice)).to.equal(tuple[5]);
       expect(row.is_invoice_paid_in_full).to.equal(tuple[5] === 0);
       const files = await this.files(body.fileLocation || row.invoice_file_location);
-      const pdfKey = Object.keys(files).find(key => key.endsWith(`_customer_${c.id}.pdf`));
-      expect(pdfKey, Object.keys(files).join(',')).to.exist;
+      const pdfKey = this.pdfName(c);
+      expect(files[pdfKey], Object.keys(files).join(',')).to.exist;
       const text = this.pdf(files[pdfKey]);
       for (const line of [no(number), `Bill To: ${c.name}`, `Beginning Balance: ${fmt(tuple[0])}`, `Total New Charges: ${fmt(tuple[1])}`, tuple[5] < 0 ? `Credit balance: ${fmt(tuple[5])}` : `Balance Due: ${fmt(tuple[5])}`, tuple[5] < 0 ? 'No payment due' : `Payment Due Date: ${dayjs(today()).add(16, 'day').format('MM/DD/YYYY')}`, ...extras]) expect(text).to.include(line);
       // Linked receipts are informational on the next statement: their literal

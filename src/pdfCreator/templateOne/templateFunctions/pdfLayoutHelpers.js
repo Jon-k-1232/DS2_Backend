@@ -61,14 +61,13 @@ const startContinuationPage = (doc, invoiceDetails, preferenceSettings) => {
 const measureRowHeight = (doc, columns, row, { normalFont, lineHeight }) => {
    doc.font(normalFont).fontSize(12);
    const tallest = columns.reduce((max, column) => Math.max(max, doc.heightOfString(column.cell(row), { width: column.width })), 0);
-   return Math.max(lineHeight, tallest) + 4;
+   return Math.max(lineHeight, tallest + 4);
 };
 
 /**
  * Renders one "title / column headers / rule / rows / rule / subtotal"
- * section, paginating as needed. Mutates preferenceSettings.endOfGroupingHeight
- * to the y position below the printed subtotal so the next section can start
- * there, exactly like the legacy per-section code did.
+ * section, paginating as needed. The next section measures its gap from
+ * the final subtotal's y coordinate, as in the legacy per-section code.
  *
  * @param {object} config
  * @param {string} config.title - bold section heading (e.g. "Payments")
@@ -85,7 +84,8 @@ const renderTableSection = (doc, invoiceDetails, preferenceSettings, config) => 
    const bottom = doc.page.height - doc.page.margins.bottom;
    // Title line + column header line + gap before the rule's gap — same shape as the legacy fixed layout.
    const headingHeight = lineHeight * 2 + 10;
-   const subtotalBlockHeight = 10 + subtotalLines.length * lineHeight;
+   const emptyRowHeight = rows.length ? 0 : 10;
+   const subtotalBlockHeight = emptyRowHeight + 10 + subtotalLines.length * lineHeight;
    // How much room a lone row gets below its own heading on a fresh page.
    // Every "fresh page" a row can actually land on is produced by
    // startContinuationPage, which itself prints a short header and returns a
@@ -145,6 +145,7 @@ const renderTableSection = (doc, invoiceDetails, preferenceSettings, config) => 
    // The last row's required[] already reserved room for this rule + the
    // subtotal below, so by construction it always fits here — no separate
    // "does the subtotal fit" check (and possible orphaning) needed.
+   y += emptyRowHeight;
    doc.lineCap('butt').lineWidth(1).moveTo(leftMargin, y).lineTo(right, y).stroke();
    y += 10;
 
@@ -154,7 +155,9 @@ const renderTableSection = (doc, invoiceDetails, preferenceSettings, config) => 
       y += lineHeight;
    });
 
-   preferenceSettings.endOfGroupingHeight = y;
+   // June layout measures the next 25pt gap from the last subtotal's
+   // origin. The fit check above still reserves its full printed height.
+   preferenceSettings.endOfGroupingHeight = subtotalLines.length ? y - lineHeight : y;
 };
 
-module.exports = { startContinuationPage, measureRowHeight, renderTableSection };
+module.exports = { CONTINUATION_GAP, startContinuationPage, measureRowHeight, renderTableSection };

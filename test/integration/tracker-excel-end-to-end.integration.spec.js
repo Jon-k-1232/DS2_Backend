@@ -866,7 +866,7 @@ describe('tracker Excel end-to-end: template → upload → auto-ingest → invo
          ];
          const asserted = [];
          for (const st of statements) {
-            const pdfName = `${st.customer.display_name.replace(/[^\p{L}\p{N}._-]+/gu, '_')}_customer_${st.customer.customer_id}.pdf`;
+            const pdfName = `${st.customer.display_name.replace(/ /g, '_').replace(/[^\p{L}\p{N}.'&_-]+/gu, '_')}.pdf`;
             expect(files[pdfName], `${pdfName} in the zip (${Object.keys(files).join(', ')})`).to.exist;
             const text = pdfText(files[pdfName]);
             const invoiceNumber = invoiceByCustomer[st.customer.customer_id].invoice_number;

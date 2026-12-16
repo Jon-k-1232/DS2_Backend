@@ -79,6 +79,33 @@ const fetchInitialQueryItems = async (db, invoicesToCreateMap, accountID, option
 // Resolve display dates for the exact parents used by the payment/write-off gates.
 async function fetchStatementInputs(db, selected, accountID, options) {
    const invoiceQueryData = await fetchInitialQueryItems(db, selected, accountID, options);
+   // A payment snapshot names the carrying statement. For the PDF, look up the
+   // actual obligation and method by posting ID (references can be reused).
+   // Keep this separate from the pricing queries so no join can multiply money.
+   const postingIds = Object.values(invoiceQueryData.customerPayments).flat()
+      .filter(p => p.form_of_payment === 'Receipt application').map(p => p.payment_id);
+   if (postingIds.length) {
+      const applications = await db('ar_applications as a')
+         .join('ar_obligations as o', 'o.obligation_id', 'a.obligation_id')
+         .leftJoin('customer_invoices as i', function () {
+            this.on('i.customer_invoice_id', 'o.original_invoice_id')
+               .andOn('i.account_id', 'a.account_id').andOn('i.customer_id', 'a.customer_id');
+         })
+         .leftJoin('client_credit_lots as c', 'c.credit_id', 'a.credit_id')
+         .leftJoin('payment_receipts as r', function () {
+            this.on('r.receipt_id', db.raw('coalesce(a.receipt_id, c.origin_receipt_id)'))
+               .andOn('r.account_id', 'a.account_id').andOn('r.customer_id', 'a.customer_id');
+         })
+         .where('a.account_id', accountID).whereIn('a.compatibility_payment_id', postingIds)
+         .modify(q => {
+            if (invoiceQueryData.billingEntity) q.where('a.billing_entity_id', invoiceQueryData.billingEntity.billing_entity_id);
+         })
+         .select('a.customer_id', 'a.compatibility_payment_id', 'i.invoice_number', 'r.method', 'r.reference');
+      invoiceQueryData.paymentDisplay = {};
+      for (const { customer_id, compatibility_payment_id, ...display } of applications) {
+         (invoiceQueryData.paymentDisplay[customer_id] ??= {})[compatibility_payment_id] = display;
+      }
+   }
    const ids = Object.values(invoiceQueryData.lastInvoiceMarkerByCustomerID).map(m => m.customer_invoice_id);
    const rows = ids.length ? await db('customer_invoices').select('customer_id', 'end_date')
       .where({ account_id: accountID }).whereIn('customer_invoice_id', ids) : [];

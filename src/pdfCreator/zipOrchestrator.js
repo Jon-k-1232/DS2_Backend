@@ -56,10 +56,8 @@ const createAndSaveZip = async (pdfBuffersWithMetadata, accountBillingInformatio
       const usedNames = new Set();
       pdfBuffersWithMetadata.forEach(({ buffer, metadata }) => {
          if (Buffer.isBuffer(buffer) && metadata?.displayName && metadata?.type) {
-            const safe = value => String(value).replace(/[^\p{L}\p{N}._-]+/gu, '_');
-            const customer = metadata.customerID != null ? `_customer_${safe(metadata.customerID)}` : '';
-            const base = `${safe(metadata.displayName)}${customer}`;
-            const extension = safe(metadata.type);
+            const base = String(metadata.displayName).replace(/[^\p{L}\p{N}.'&_-]+/gu, '_').replace(/^\.+/, '_');
+            const extension = String(metadata.type).replace(/[^\p{L}\p{N}_-]+/gu, '_');
             let fileName = `${base}.${extension}`;
             for (let n = 2; usedNames.has(fileName.toLowerCase()); n++) fileName = `${base}_${n}.${extension}`;
             usedNames.add(fileName.toLowerCase());

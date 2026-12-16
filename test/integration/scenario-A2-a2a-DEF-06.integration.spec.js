@@ -93,8 +93,8 @@ describe('A2 a2a-DEF-06 retainer draw payment relabelled by a metadata-only edit
          const body = await s.finalize([c]);
          const parent = await s.newestParent(c);
          const files = await s.files(body.fileLocation || parent.invoice_file_location);
-         const pdfKey = Object.keys(files).find(key => key.endsWith(`_customer_${c.id}.pdf`));
-         expect(pdfKey, `${method}: ${Object.keys(files).join(',')}`).to.exist;
+         const pdfKey = s.pdfName(c);
+         expect(files[pdfKey], `${method}: ${Object.keys(files).join(',')}`).to.exist;
          const text = s.pdf(files[pdfKey]);
          expect(text, `printed retainer summary after the edit to "${method}" (${outcome})`).to.include('Retainer/ Pre-Payment Applied to Invoice: -200.00');
       }

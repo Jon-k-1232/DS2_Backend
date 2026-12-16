@@ -1,4 +1,5 @@
-const { startContinuationPage } = require('./pdfLayoutHelpers');
+const { CONTINUATION_GAP, startContinuationPage } = require('./pdfLayoutHelpers');
+const { notesHeight } = require('./templateOneNotes');
 
 const createTotalsSection = (doc, invoiceDetails, preferenceSettings) => {
    const { retainerAppliedToInvoice, remainingRetainer, invoiceTotal, preRetainerInvoiceTotal, retainers } = invoiceDetails;
@@ -11,14 +12,16 @@ const createTotalsSection = (doc, invoiceDetails, preferenceSettings) => {
    const showRetainerSummary = retainers.retainerRecords.length > 0 || Number(retainerAppliedToInvoice) !== 0;
 
    // 3 retainer lines + rule, or nothing, then the Balance Due line.
-   const hasCredit=Number(invoiceDetails.heldCreditAvailable || 0)>0;
    // Receipt credit applied comes off after the retainer (Balance Due is net of
    // both), so the summary prints it as its own line to keep the lines above the
    // rule adding up to Balance Due.
    const creditApplied = Number(invoiceDetails.heldCreditApplied || 0);
-   const showCreditLine = showRetainerSummary && creditApplied !== 0;
+   const hasCredit = creditApplied !== 0;
+   const showCreditLine = showRetainerSummary && hasCredit;
    const summaryLines = showCreditLine ? 4 : 3;
-   const blockHeight = (showRetainerSummary ? lineHeight * (summaryLines + 1.5) : lineHeight * 2)+(hasCredit?lineHeight*3:0);
+   const blockHeight = lineHeight * ((showRetainerSummary ? summaryLines + 1.5 : 2) + (hasCredit ? 3 : 0));
+   const withNotes = blockHeight + notesHeight(doc, invoiceDetails, preferenceSettings);
+   const fitsOnFreshPage = preferenceSettings.topMargin + CONTINUATION_GAP + withNotes <= bottom;
 
    let y = preferenceSettings.endOfGroupingHeight + 25;
 
@@ -26,7 +29,7 @@ const createTotalsSection = (doc, invoiceDetails, preferenceSettings) => {
    // from the Balance Due line below it, and never let either get stranded
    // mid-page. If it doesn't fit where the previous section left off, the
    // entire block moves to a fresh page.
-   if (y + blockHeight > bottom) y = startContinuationPage(doc, invoiceDetails, preferenceSettings);
+   if (y + (fitsOnFreshPage ? withNotes : blockHeight) > bottom) y = startContinuationPage(doc, invoiceDetails, preferenceSettings);
    if(hasCredit){
       doc.font(normalFont).fontSize(12)
        .text(`Receipt credit available: ${Number(invoiceDetails.heldCreditAvailable).toFixed(2)}`,leftMargin,y,{width:right-leftMargin,align:'right'})

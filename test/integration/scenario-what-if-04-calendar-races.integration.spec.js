@@ -26,7 +26,7 @@ describe('what-if T: Phoenix midnight, calendar limits and overlapping billing',
       await s.work(c, j, 100, { transactionDate: date }); const result = await s.finalize([c]);
       const row = await s.db('customer_invoices').select('*', s.db.raw('invoice_date::text AS issued, due_date::text AS due')).where({ customer_id: c.id }).whereNull('parent_invoice_id').first();
       expect([row.issued, row.invoice_number, row.due, row.total_amount_due]).to.deep.equal([date, number, due, '100.00']);
-      const files = await s.files(result.fileLocation), pdf = s.pdf(files[Object.keys(files).find(n => n.endsWith(`_customer_${c.id}.pdf`))]);
+      const files = await s.files(result.fileLocation), pdf = s.pdf(files[s.pdfName(c)]);
       expect(pdf).to.include(number); expect(pdf).to.include(`Payment Due Date: ${due.slice(5, 7)}/${due.slice(8, 10)}/${due.slice(0, 4)}`); expect(pdf).to.include('Balance Due: 100.00');
       const before = await s.state(); const retry = await s.finalize([c]); expect(retry.skippedCustomers).to.have.lengthOf(1); expect(await s.state()).to.deep.equal(before);
    });

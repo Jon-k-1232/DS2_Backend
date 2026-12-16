@@ -14,9 +14,10 @@ describe('F39 accurately labeled beginning balance', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ds2-f39-'));
       try {
          const text = extractPdfText(await createPDF(invoice), dir);
-         expect(text).not.to.include('Original Amount');
+         expect(text).to.include('Original Amount');
          const row = text.split('\n').find(line => line.includes('INV-OLD'));
          expect(row).to.exist;
+         expect(row.trim().replace(/\s+/g, ' ')).to.equal(`08/01/2026 INV-OLD ${total}.00 ${remaining}.00`);
          expect(row.match(new RegExp(`${remaining}\\.00`, 'g'))).to.have.length(1);
       } finally { fs.rmSync(dir, { recursive: true, force: true }); }
    });

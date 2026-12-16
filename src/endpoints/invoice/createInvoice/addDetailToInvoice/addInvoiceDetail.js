@@ -133,7 +133,16 @@ const addInvoiceDetails = async (calculatedInvoices, invoiceQueryData, invoicesT
          .filter(t => t.is_transaction_billable && Number.isSafeInteger(Number(t.transaction_id)) && Number(t.transaction_id) > 0 &&
             t.transaction_date && dayjs(t.transaction_date).isValid() && dayjs(t.transaction_date).format('YYYY-MM-DD') <= dayjs(lastWorkThrough).format('YYYY-MM-DD'))
          .map(t => ({ date: dayjs(t.transaction_date).format('YYYY-MM-DD'), description: t.detailed_work_description || t.job_description || '', amount: t.total_transaction })) : [];
-      return { ...(options.lastWorkThrough && { lastWorkThrough, workThroughDate: invoiceQueryData.workThroughDate, lateEntries }), billing_entity_id:invoiceQueryData.billingEntity?.billing_entity_id, letterhead:invoiceQueryData.billingEntity, logo_sha256:require('crypto').createHash('sha256').update(companyLogo).digest('hex'), includeCreditStatement, issueReason, invoiceNumber, dueDate, billingDate: statementDate.format('YYYY-MM-DD'), globalInvoiceNote, invoiceNote, accountBillingInformation, customerContactInformation, companyLogo, ...invoiceCalculation };
+      const paymentDisplay = invoiceQueryData.paymentDisplay?.[customer_id];
+      const heldOrigins = new Set((invoiceQueryData.customerCreditLots?.[customer_id] || [])
+         .filter(lot => lot.kind === 'held_receipt' && !lot.receiptBlocked && lot.availableCents > 0)
+         .map(lot => lot.origin_receipt_id));
+      // Only identify an aggregate credit row when it belongs to one receipt.
+      const heldReceiptId = heldOrigins.size === 1 ? [...heldOrigins][0] : null;
+      return {
+         ...(paymentDisplay && { paymentDisplay }),
+         ...(heldOrigins.size && { heldReceiptId }),
+         ...(options.lastWorkThrough && { lastWorkThrough, workThroughDate: invoiceQueryData.workThroughDate, lateEntries }), billing_entity_id:invoiceQueryData.billingEntity?.billing_entity_id, letterhead:invoiceQueryData.billingEntity, logo_sha256:require('crypto').createHash('sha256').update(companyLogo).digest('hex'), includeCreditStatement, issueReason, invoiceNumber, dueDate, billingDate: statementDate.format('YYYY-MM-DD'), globalInvoiceNote, invoiceNote, accountBillingInformation, customerContactInformation, companyLogo, ...invoiceCalculation };
    }, 1);
 };
 

@@ -25,19 +25,11 @@ const { createChargesSection } = require('../../src/pdfCreator/templateOne/templ
 const PDFDocument = require('../../src/pdfCreator/pdfkit-tables');
 const { PDFTOTEXT, flat, pagesOf, extractPdfText, baseFixture } = require('./_pdfFixtures');
 
-// Captured from a fixture invoice rendered with the PRE-FIX
-// templateOneOutstandingCharges/Payments/Transactions/WriteOffs/Retainers/
-// Totals/Notes code (a working copy of the unmodified files, run through the
-// same createPDF -> pdftotext -layout -> whitespace-collapse pipeline used
-// below) and confirmed byte-for-byte equal, word for word, to what the fixed
-// code below now produces for the same single-page invoice. If this ever
-// fails, either a real regression was introduced, or the statement's visible
-// text legitimately changed and this baseline needs to be re-captured.
-// F39 removes the redundant Original Amount column; all other printed values remain.
+// Single-page statement in the June layout, after whitespace normalization.
 const GOLDEN_SINGLE_PAGE_TEXT =
    'Review Fixture Firm INVOICE 1 Main Street Mesa, AZ 85201 INV-2026-00001 Phone: 555-0100 Email: fixture@example.test Bill To: Review Fixture Customer ' +
    'Statement Date: 09/23/2026 2 Main Street Payment Due Date: 10/09/2026 Mesa, AZ 85201 555-0101 Beginning Balance Invoice Date Invoice ' +
-   'Outstanding Beginning Balance: 0.00 Payments Date Invoice Type Reference Amount 08/15/2026 INV-2026-00090 Check 4521 -150.50 Total Payments Received: ' +
+   'Original Amount Outstanding Beginning Balance: 0.00 Payments Date Invoice Type Reference Amount 08/15/2026 INV-2026-00090 Check 4521 -150.50 Total Payments Received: ' +
    '-150.50 Professional Services Job Job Description Charge J-1 Bookkeeping services 150.00 J-2 Tax prep consultation 250.00 Total New Charges: 400.00 ' +
    'Balance Due: 249.50 Payment due as indicated. Notes Thank you for choosing us this quarter. Balances unpaid for 30 days accrue interest at the rate of 18% per annum.';
 
@@ -53,6 +45,72 @@ describe('templateOne statement PDF — pagination', function () {
 
    after(() => {
       if (scratchDir) fs.rmSync(scratchDir, { recursive: true, force: true });
+   });
+
+   it('prints one check application and includes late work only in the job total', async () => {
+      const fixture = baseFixture({
+         outstandingInvoices: {
+            outstandingInvoiceRecords: [{ invoice_date: '2026-08-01', invoice_number: 'INV-OLD', total_amount_due: '500.00', remaining_balance_on_invoice: '117.00' }],
+            outstandingInvoiceTotal: 117
+         },
+         receiptSummary: [{ receipt_id: 7, receipt_date: '2026-09-01', method: 'check', reference: '4521', amount: '383.00' }],
+         payments: {
+            paymentRecords: [{ payment_id: 5, payment_date: '2026-09-01', invoice_number: 'INV-OLD', form_of_payment: 'Receipt application', payment_reference_number: '4521', payment_amount: '-383.00' }],
+            paymentTotal: 0, paymentsReceivedTotal: -383
+         },
+         transactions: { transactionRecords: [{ jobID: 'J-1', jobDescription: 'Bookkeeping', jobTotal: 125 }], transactionsTotal: 125 },
+         lateEntries: [{ date: '2026-07-31', description: 'Prior month entry', amount: 25 }],
+         invoiceTotal: 242
+      });
+      fixture.accountBillingInformation.account_statement = 'Please reference invoice number on payment.';
+      const text = flat(extractPdfText(await createPDF(fixture), scratchDir));
+      expect(text).to.include('Review Fixture Firm INVOICE').and.include('Bill To: Review Fixture Customer');
+      expect(text).to.include('Statement Date: 09/23/2026').and.include('Payment Due Date: 10/09/2026');
+      expect(text).to.include([
+         'Beginning Balance Invoice Date Invoice Original Amount Outstanding',
+         '08/01/2026 INV-OLD 500.00 117.00 Beginning Balance: 117.00',
+         'Payments Date Invoice Type Reference Amount',
+         '09/01/2026 INV-OLD Check 4521 -383.00',
+         'Total Payments Received: -383.00 (reflected in Beginning Balance above)',
+         'Professional Services Job Job Description Charge J-1 Bookkeeping 125.00',
+         'Total New Charges: 125.00 Balance Due: 242.00',
+         'Please reference invoice number on payment.',
+         'Balances unpaid for 30 days accrue interest at the rate of 18% per annum.'
+      ].join(' '));
+      expect(text).not.to.match(/each receipt once|Payment applications|Receipt application|Cash received|Late entries|Prior month entry|Held credit|No payment due/i);
+   });
+
+   it('keeps held money outside the subtotal and uses the original invoices for a split receipt', async () => {
+      const fixture = baseFixture({
+         payments: {
+            paymentRecords: [1, 2].map(id => ({
+               payment_id: id, payment_date: '2026-09-02', invoice_number: 'INV-CARRIER',
+               form_of_payment: 'Receipt application', payment_amount: -50
+            })),
+            paymentTotal: 0, paymentsReceivedTotal: -100
+         },
+         paymentDisplay: {
+            1: { invoice_number: 'INV-A', method: 'ach', reference: 'REF1' },
+            2: { invoice_number: 'INV-B', method: 'ach', reference: 'REF1' }
+         },
+         receiptSummary: [{ receipt_id: 9, receipt_date: '2026-09-02', method: 'ach', reference: 'REF1', amount: 130 }],
+         heldReceiptId: 9, heldCreditAvailable: 30, heldCreditApplied: 0
+      });
+      const text = flat(extractPdfText(await createPDF(fixture), scratchDir));
+      expect(text).to.include('INV-A ACH REF1 -50.00').and.include('INV-B ACH REF1 -50.00');
+      expect(text).to.include('Held credit ACH REF1 -30.00 Total Payments Received: -100.00 (reflected in Beginning Balance above)');
+      expect(text).to.include('Balance Due: 0.00').and.include('Payment Due Date:');
+      expect(text).not.to.match(/INV-CARRIER|Receipt application|credit applied|CREDIT STATEMENT|No payment due/i);
+   });
+
+   it('retains an empty Payments table on a credit statement', async () => {
+      const fixture = baseFixture({ invoiceTotal: -10, transactions: {
+         transactionRecords: [{ jobID: 'J-1', jobDescription: 'Adjustment', jobTotal: -10 }], transactionsTotal: -10
+      } });
+      const text = flat(extractPdfText(await createPDF(fixture), scratchDir));
+      expect(text).to.include('Payments Date Invoice Type Reference Amount Total Payments Received: 0.00 Professional Services');
+      expect(text).to.include('CREDIT STATEMENT').and.include('Credit balance: -10.00').and.include('No payment due');
+      expect(text).not.to.match(/Payment Due Date|Held credit|reflected in Beginning Balance/);
    });
 
    it('wraps a long job description without overlap: both jobs readable, the second job stays on one line', async () => {
@@ -179,7 +237,7 @@ describe('templateOne statement PDF — pagination', function () {
       expect(balanceDuePage, 'totals block is on the LAST page').to.equal(pages.length - 1);
    });
 
-   it('single-page statement: extracted text matches the baseline with the F39 column removed', async () => {
+   it('single-page statement: extracted text matches the June layout', async () => {
       const fixture = baseFixture({
          payments: {
             paymentRecords: [{ payment_id: 1, payment_date: '2026-08-15', invoice_number: 'INV-2026-00090', form_of_payment: 'Check', payment_reference_number: '4521', payment_amount: '-150.50' }],

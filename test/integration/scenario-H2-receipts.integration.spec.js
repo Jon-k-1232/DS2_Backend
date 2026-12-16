@@ -34,7 +34,13 @@ describe('H2 receipt and original-obligation lifecycle',function(){
   expect(archived.status).to.equal(200);expect(s.pdf(archived.body)).to.include('Held receipt credit: $350.00. Proposed next statement after credit: $150.00.');
   require('fs').mkdirSync('/tmp/ds2-h2-pdf',{recursive:true});require('fs').writeFileSync('/tmp/ds2-h2-pdf/held-credit-audit-record.pdf',archived.body);
   const invoice=await s.finalize([second],{entityId:entity,allowSameDayRebill:true});expect(invoice.invoicesWithDetail[0].heldCreditApplied).to.equal(350);expect(invoice.invoicesWithDetail[0].invoiceTotal).to.equal(150);
-  const files=await s.files(invoice.fileLocation),pdf=Object.values(files).find(buffer=>buffer.subarray(0,4).toString()==='%PDF');expect(s.pdf(pdf)).to.include('Payments received (each receipt once)').and.to.include('350.00').and.to.include('150.00');require('fs').mkdirSync('/tmp/ds2-h2-pdf',{recursive:true});require('fs').writeFileSync('/tmp/ds2-h2-pdf/receipt-credit-statement.pdf',pdf);
+  const files=await s.files(invoice.fileLocation),pdf=Object.values(files).find(buffer=>buffer.subarray(0,4).toString()==='%PDF');
+  const text=s.pdf(pdf);
+  expect(text).to.include('Payments Date Invoice Type Reference Amount').and.to.include('Total Payments Received: -1150.00 (reflected in Beginning Balance above)');
+  for(const o of state.obligations)expect(text).to.include(`${o.invoice_number} Check H2-1500 -${(o.openCents/100).toFixed(2)}`);
+  expect(text).to.include('Held credit Check H2-1500 -350.00').and.to.include('Receipt credit applied this statement: 350.00').and.to.include('Balance Due: 150.00');
+  expect(text).not.to.match(/each receipt once|Payment applications|Receipt application/);
+  require('fs').mkdirSync('/tmp/ds2-h2-pdf',{recursive:true});require('fs').writeFileSync('/tmp/ds2-h2-pdf/receipt-credit-statement.pdf',pdf);
   expect((await load(second)).billedCents).to.equal(15000);await s.check(second,{n:150,b:150,r:0});
   let detail=ok(await request('get',`/payments/receipts/${result.receipt.receipt_id}`));
   ok(await request('post',`/payments/receipts/${result.receipt.receipt_id}/exceptions`,{condition:'bounced_check',reason:'Returned check including used excess',ledgerFingerprint:detail.ledgerFingerprint}));

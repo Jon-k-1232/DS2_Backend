@@ -405,7 +405,7 @@ describe('clean-room regression: three statement cycles on ds2_clean', function 
          fs.unlinkSync(file);
       }
    };
-   const pdfNameFor = key => `${CUST[key].display.replace(/ /g, '_')}_customer_${CUST[key].id}.pdf`;
+   const pdfNameFor = key => `${CUST[key].display.replace(/ /g, '_')}.pdf`;
    const csvRowFor = (key, exp) => `${CUST[key].id},${CUST[key].display.replace(/,/g, '')},${exp.bb},${exp.payments},${exp.charges},${exp.writeoffs},${exp.retainers},${exp.total}`;
 
    // Record the newest parent statement of each customer under a slot name
@@ -439,7 +439,7 @@ describe('clean-room regression: three statement cycles on ds2_clean', function 
       expect(pdf, `${key}: ${pdfNameFor(key)} in the run zip (${Object.keys(files).join(', ')})`).to.exist;
       const text = pdfText(pdf);
       expect(text, `${key}: PDF invoice number`).to.include(number);
-      expect(text, `${key}: beginning balance has one outstanding column`).to.include('Beginning Balance Invoice Date Invoice Outstanding');
+      expect(text, `${key}: beginning balance columns`).to.include('Beginning Balance Invoice Date Invoice Original Amount Outstanding');
       expect(text, `${key}: PDF Bill To`).to.include(`Bill To: ${CUST[key].billTo}`);
       expect(text, `${key}: PDF beginning balance`).to.include(`Beginning Balance: ${fmt(exp.bb)}`);
       expect(text, `${key}: PDF new charges`).to.include(`Total New Charges: ${fmt(exp.charges)}`);
@@ -928,14 +928,14 @@ describe('clean-room regression: three statement cycles on ds2_clean', function 
       expect(csvLines).to.have.lengthOf(6);
 
       await expectStatement('A', M2.A, { number: invNo(5), files, csvLines, pdfExtras: ['Total Payments Received: -345.00 (reflected in Beginning Balance above)'] });
-      await expectStatement('B', M2.B, { number: invNo(6), files, csvLines, pdfExtras: [`${invoice.B1.invoice_number} 280.00`, 'Total Payments Received: -400.00 (reflected in Beginning Balance above)'] });
+      await expectStatement('B', M2.B, { number: invNo(6), files, csvLines, pdfExtras: [`${invoice.B1.invoice_number} 680.00 280.00`, 'Total Payments Received: -400.00 (reflected in Beginning Balance above)'] });
       await expectStatement('C', M2.C, {
          number: invNo(7),
          files,
          csvLines,
          pdfExtras: [`Retainer/ Pre-Payment Total: ${fmt(M2.C.retainers)}`, `Invoice Total Before Retainer/ Pre-Payment: ${fmt(M2.C.total)}`, 'Retainer/ Pre-Payment Applied to Invoice: 0.00', `Remaining Retainer/ Pre-Payment: ${fmt(M2.C.retainers)}`, 'Total Payments Received: -200.00 (reflected in Beginning Balance above)']
       });
-      await expectStatement('D', M2.D, { number: invNo(8), files, csvLines, pdfExtras: [`${invoice.D1.invoice_number} 300.00`, 'Total Revisions: -25.00 (reflected in invoice balance)'] });
+      await expectStatement('D', M2.D, { number: invNo(8), files, csvLines, pdfExtras: [`${invoice.D1.invoice_number} 325.00 300.00`, 'Total Revisions: -25.00 (reflected in invoice balance)'] });
       await expectStatement('E', M2.E, { number: invNo(9), files, csvLines });
       expect(ymd(invoice.B2.start_date), 'statement period starts at the prior statement').to.equal(ymd(invoice.B1.invoice_date));
       expect(ymd(invoice.E1.start_date), "E's first statement starts today").to.equal(todayBilling());
@@ -1031,10 +1031,10 @@ describe('clean-room regression: three statement cycles on ds2_clean', function 
       const csvLines = files['Monthly_CSV_Report.csv'].toString('utf8').split('\n');
       expect(csvLines).to.have.lengthOf(6);
 
-      await expectStatement('A', M3.A, { number: invNo(10), files, csvLines, pdfExtras: [`${invoice.A2.invoice_number} 200.00`] });
-      await expectStatement('B', M3.B, { number: invNo(11), files, csvLines, pdfExtras: [`${invoice.B2.invoice_number} 380.00`, 'Total Payments Received: -100.00 (reflected in Beginning Balance above)'] });
+      await expectStatement('A', M3.A, { number: invNo(10), files, csvLines, pdfExtras: [`${invoice.A2.invoice_number} 200.00 200.00`] });
+      await expectStatement('B', M3.B, { number: invNo(11), files, csvLines, pdfExtras: [`${invoice.B2.invoice_number} 480.00 380.00`, 'Total Payments Received: -100.00 (reflected in Beginning Balance above)'] });
       await expectStatement('C', M3.C, { number: invNo(12), files, csvLines, pdfExtras: [`Retainer/ Pre-Payment Total: ${fmt(M3.C.retainers)}`, `Invoice Total Before Retainer/ Pre-Payment: ${fmt(M3.C.total)}`, `Remaining Retainer/ Pre-Payment: ${fmt(M3.C.retainers)}`] });
-      await expectStatement('D', M3.D, { number: invNo(13), files, csvLines, pdfExtras: [`${invoice.D2.invoice_number} 350.00`, 'Total New Charges: 0.00'] });
+      await expectStatement('D', M3.D, { number: invNo(13), files, csvLines, pdfExtras: [`${invoice.D2.invoice_number} 350.00 350.00`, 'Total New Charges: 0.00'] });
       await expectStatement('F', M3.F, { number: invNo(14), files, csvLines });
       expect(await parentsFor(CUST.E.id).then(rows => rows.length), 'no month-3 statement for E').to.equal(1);
       expect((await txnRow(txn.e4)).customer_invoice_id, "E's work stays unbilled").to.equal(null);
@@ -1078,7 +1078,7 @@ describe('clean-room regression: three statement cycles on ds2_clean', function 
       const files = await downloadZip(rebill.fileLocation);
       const csvLines = files['Monthly_CSV_Report.csv'].toString('utf8').split('\n');
       const rebillExp = { bb: M3.B.total, charges: 0, payments: 0, writeoffs: 0, retainers: 0, total: M3.B.total };
-      await expectStatement('B', rebillExp, { number: invNo(15), files, csvLines, pdfExtras: [`${invoice.B3.invoice_number} 530.00`, 'Total New Charges: 0.00'] });
+      await expectStatement('B', rebillExp, { number: invNo(15), files, csvLines, pdfExtras: [`${invoice.B3.invoice_number} 530.00 530.00`, 'Total New Charges: 0.00'] });
       const b3 = await invoiceRow(invoice.B3.customer_invoice_id);
       expect(num(b3.remaining_balance_on_invoice), 'issued parent').to.equal(M3.B.total);
       expect(b3.notes).to.equal(null);

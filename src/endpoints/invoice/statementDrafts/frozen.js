@@ -14,9 +14,11 @@ function printable(d) {
          'account_name account_street account_city account_state account_zip account_phone account_email account_statement account_interest_statement'),
       customerContactInformation: pick(d.customerContactInformation, 'display_name business_name customer_name customer_street customer_city customer_state customer_zip customer_phone'),
       transactions: section(d.transactions, 'transactionsTotal', 'transactionRecords', 'jobID jobDescription jobTotal'),
-      payments: section(d.payments, 'paymentTotal paymentsReceivedTotal', 'paymentRecords', 'payment_date invoice_number form_of_payment payment_reference_number payment_amount'),
+      ...pick(d, 'paymentDisplay heldReceiptId'),
+      payments: section(d.payments, 'paymentTotal paymentsReceivedTotal', 'paymentRecords',
+         'payment_date invoice_number form_of_payment payment_reference_number payment_amount' + (d.paymentDisplay ? ' payment_id' : '')),
       writeOffs: section(d.writeOffs, 'writeOffTotal writeOffsListedTotal', 'writeOffRecords', 'transaction_type writeoff_reason writeoff_amount'),
-      outstandingInvoices: section(d.outstandingInvoices, 'outstandingInvoiceTotal', 'outstandingInvoiceRecords', 'invoice_date invoice_number remaining_balance_on_invoice'),
+      outstandingInvoices: section(d.outstandingInvoices, 'outstandingInvoiceTotal', 'outstandingInvoiceRecords', 'invoice_date invoice_number total_amount_due remaining_balance_on_invoice'),
       retainers: {
          ...section(d.retainers, 'retainerTotal', 'retainerRecords', 'type_of_hold starting_amount current_amount'),
          events: d.retainers.events.map(r => pick(r, 'event_date kind direction reason method reference amount available_after'))

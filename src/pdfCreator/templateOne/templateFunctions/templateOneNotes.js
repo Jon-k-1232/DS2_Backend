@@ -1,5 +1,18 @@
 const { startContinuationPage } = require('./pdfLayoutHelpers');
 
+// Reserve the notes with the totals when they can share a single page.
+const notesHeight = (doc, details, { normalFont, lineHeight, leftMargin, rightMargin, pageWidth }) => {
+   const { account_statement, account_interest_statement } = details.accountBillingInformation || {};
+   const width = pageWidth - leftMargin - rightMargin;
+   const height = text => text ? doc.font(normalFont).fontSize(12).heightOfString(String(text), { width: width - 10 }) : 0;
+   let total = height(account_statement);
+   if (details.globalInvoiceNote || details.invoiceNote) {
+      total += 2 * lineHeight + height(details.globalInvoiceNote) + height(details.invoiceNote);
+   }
+   if (account_interest_statement) total += 4 + doc.font(normalFont).fontSize(8).heightOfString(account_interest_statement, { width });
+   return total;
+};
+
 const createNotesSection = (doc, invoiceDetails, preferenceSettings) => {
    const { accountBillingInformation } = invoiceDetails;
    const invoiceNote = String(invoiceDetails.invoiceNote ?? '');
@@ -95,8 +108,8 @@ const createNotesSection = (doc, invoiceDetails, preferenceSettings) => {
       if (y + footerHeight + 4 > bottom) nextPage();
       doc.font(normalFont)
          .fontSize(8)
-         .text(account_interest_statement, leftMargin, bottom - footerHeight, { width: footerWidth, align: 'center' });
+         .text(account_interest_statement, leftMargin, Math.max(y + 4, bottom - Math.max(lineHeight, footerHeight)), { width: footerWidth, align: 'center' });
    }
 };
 
-module.exports = { createNotesSection };
+module.exports = { createNotesSection, notesHeight };
