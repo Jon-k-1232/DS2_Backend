@@ -17,6 +17,7 @@ const groups=(rows,key)=>{const m=new Map();for(const r of rows){const k=key(r);
 const indexBy=(rows,key)=>new Map(rows.map(row=>[row[key],row]));
 const DEFAULT_EXCLUDE_NAME_PATTERNS=['LTDFH%','James F%Kimmel%Associate%','Kimmel Financial Partner%','Jim Kimmel Insurance Agenc%'];
 const service={
+ getClientWork:require('./client-work').getClientWork,
  async getBillingPerformance(db,accountId,input={},prepared){return model.readReport(await load(db,accountId,input,prepared,'billingPerformance'));},
  async getClientRates(db,accountId,input={},prepared) {
   const currentYear=Number(input.year || billingDateToday().slice(0,4));
@@ -146,10 +147,10 @@ const service={
   const season=year=>groups(d.work.filter(w=>selected(d,w) && w.isTime && w.date>=`${year}-01-01` && w.date<=`${year}-04-15` && w.date<=d.options.asOf),w=>`${w.logged_for_user_id}/${week(w.date)}`).map(([key,rows])=>({user_id:rows[0].logged_for_user_id,employee:rows[0].employee,is_active:rows[0].staff_active,week:Number(key.split('/')[1]),hours:round(sum(rows,w=>w.hours))})).sort((a,b)=>a.employee.localeCompare(b.employee)||a.user_id-b.user_id||a.week-b.week);
   return {version:2,year:y,current:season(y),prior:season(y-1),basis:'Actual service hours; inactive staff retained; quantity-only records estimated'};
  },
- async getExcludableCustomers(db,accountId){
+ async getExcludableCustomers(db,accountId,{includeInactive=false}={}){
   const like=DEFAULT_EXCLUDE_NAME_PATTERNS.map(()=> 'display_name ILIKE ?').join(' OR ');
   const all=await db.raw(`SELECT customer_id,display_name,is_customer_active,(${like}) AS default_excluded FROM public.customers WHERE account_id=? ORDER BY display_name`,[...DEFAULT_EXCLUDE_NAME_PATTERNS,accountId]);
-  return {customers:all.rows.filter(r=>r.is_customer_active || r.default_excluded).map(({customer_id,display_name})=>({customer_id,display_name})),defaultExcludedIds:all.rows.filter(r=>r.default_excluded).map(r=>r.customer_id)};
+  return {customers:all.rows.filter(r=>includeInactive || r.is_customer_active || r.default_excluded).map(({customer_id,display_name})=>({customer_id,display_name})),defaultExcludedIds:all.rows.filter(r=>r.default_excluded).map(r=>r.customer_id)};
  }
 };
 module.exports=service;

@@ -528,6 +528,36 @@
   },
   {
     "method": "GET",
+    "path": "/analytics/clientWork/:accountID/:userID",
+    "file": "src/endpoints/analytics/analytics-router.js",
+    "line": 460,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
+    "path": "/analytics/clientWork/:accountID/:userID/export",
+    "file": "src/endpoints/analytics/analytics-router.js",
+    "line": 460,
+    "auth": [
+      "requireAuth",
+      "requireSuperAdmin",
+      "enforceAccountId"
+    ],
+    "validation": [
+      "express.json"
+    ],
+    "delegates": true
+  },
+  {
+    "method": "GET",
     "path": "/analytics/exclusions/:accountID/:userID",
     "file": "src/endpoints/analytics/analytics-router.js",
     "line": 391,

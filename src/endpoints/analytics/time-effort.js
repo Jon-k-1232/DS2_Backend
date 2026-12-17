@@ -151,6 +151,19 @@ const breakdown = (rows, targets, keyOf, identify, compare) => {
    }));
 };
 
+const clientBreakdown = (rows, targets, customerName) => breakdown(
+   rows,
+   targets,
+   r => r.customerId,
+   r => ({ customer_id: r.customerId, customer: r.customerId == null ? 'Unassigned tracker work' : customerName(r.customerId) }),
+   byDuration('customer', 'customer_id')
+);
+
+const clientEffort = ({ posted = [], unposted = [], customerName }) => {
+   const rows = [...posted.map(postedRow), ...unposted.map(unpostedRow)];
+   return clientBreakdown(rows, hourTargets(rows), customerName);
+};
+
 const buildEffort = ({ posted, unposted, customerName }) => {
    const rows = [...posted.map(postedRow), ...unposted.map(unpostedRow)];
    const targets = hourTargets(rows);
@@ -164,13 +177,7 @@ const buildEffort = ({ posted, unposted, customerName }) => {
       r => ({ user_id: r.userId, staff: r.staff, is_active: r.staffActive }),
       byDuration('staff', 'user_id')
    );
-   const byClient = breakdown(
-      rows,
-      targets,
-      r => r.customerId,
-      r => ({ customer_id: r.customerId, customer: r.customerId == null ? 'Unassigned tracker work' : customerName(r.customerId) }),
-      byDuration('customer', 'customer_id')
-   );
+   const byClient = clientBreakdown(rows, targets, customerName);
    const byMonth = breakdown(rows, targets, r => r.date.slice(0, 7), r => ({ year: Number(r.date.slice(0, 4)), month: Number(r.date.slice(5, 7)) }), chronologically);
 
    return {
@@ -187,4 +194,4 @@ const buildEffort = ({ posted, unposted, customerName }) => {
    };
 };
 
-module.exports = { buildEffort, apportion, DEFINITIONS, TOP_LIMIT };
+module.exports = { buildEffort, clientEffort, apportion, DEFINITIONS, TOP_LIMIT };

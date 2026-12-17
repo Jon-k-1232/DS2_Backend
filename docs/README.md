@@ -71,7 +71,7 @@ The [workspace route index](platform/workspace-navigation.md#navigation) lists a
 | [work/work-descriptions.md](work/work-descriptions.md) | General work-description catalog and create/update/delete rules. | 4 |
 | [invoicing/account-audit.md](invoicing/account-audit.md) | Independent ledger reconciliation, saved audit jobs, narrative and PDFs. | 7 |
 | [invoicing/accounts-receivable.md](invoicing/accounts-receivable.md) | Current statement balances, aging buckets, open-charge estimates and CSV. | 2 |
-| [invoicing/analytics.md](invoicing/analytics.md) | Issued revenue, work/WIP, applied receipts, cost snapshots, realization, margin and entity reporting. | 12 |
+| [invoicing/analytics.md](invoicing/analytics.md) | Issued revenue, work/WIP, applied receipts, cost snapshots, realization, margin and entity reporting. | 14 |
 | [invoicing/billing-review.md](invoicing/billing-review.md) | Held work, weekly/pre-invoice review, reprocessing and guarded corrections. | 10 |
 | [invoicing/create-invoice-engine.md](invoicing/create-invoice-engine.md) | Signed customer eligibility, credit selection, snapshot inputs and invoice calculations. | 1 |
 | [invoicing/invoices.md](invoicing/invoices.md) | Invoice register, frozen detail, exceptions, revisions, history and guarded deletion. | 8 |
@@ -107,7 +107,7 @@ The [workspace route index](platform/workspace-navigation.md#navigation) lists a
 
 ## Coverage and ownership
 
-The source contains **221 route contracts** across **37 mounts and 32 router modules**. They include all **135** method/path entries in `test/COVERAGE_MATRIX.md`, plus the twenty-five below, H1’s seventeen entity routes H2’s fifteen routes and H3’s fifteen correction routes, H4’s nine recurring routes and H5’s two reporting routes and H9’s three bounded lookup/register reads. Aliases count separately. The retired ALL-method catch-all counts once; implicit Express HEAD/OPTIONS behavior does not add contracts. The health root routes accept both trailing-slash and slashless forms under the current non-strict router settings.
+The source contains **223 route contracts** across **37 mounts and 32 router modules**. They include all **135** method/path entries in `test/COVERAGE_MATRIX.md`, plus the twenty-five below, H1’s seventeen entity routes H2’s fifteen routes and H3’s fifteen correction routes, H4’s nine recurring routes and H5’s two reporting routes, H9’s three bounded lookup/register reads and the two Client Work Report routes. Aliases count separately. The retired ALL-method catch-all counts once; implicit Express HEAD/OPTIONS behavior does not add contracts. The health root routes accept both trailing-slash and slashless forms under the current non-strict router settings.
 
 The matrix is a route-reference inventory, not proof that every branch was tested. Its omissions are retained here without editing the matrix or application code. Mount evidence: `src/app.js:124` through the analytics mount at `src/app.js:176`; each owning guide cites its router handlers.
 
@@ -219,6 +219,8 @@ Account parameters must match the session account; Super Admin is not a cross-ac
 | GET | `/analytics/billingPerformance/:accountID/:userID/export` | S | [analytics.md](invoicing/analytics.md#3-api-reference) |
 | GET | `/analytics/clientRates/:accountID/:userID` | S | [analytics.md](invoicing/analytics.md#3-api-reference) |
 | GET | `/analytics/clientRates/:accountID/:userID/export` | S | [analytics.md](invoicing/analytics.md#3-api-reference) |
+| GET | `/analytics/clientWork/:accountID/:userID` | S | [analytics.md](invoicing/analytics.md#3-api-reference) |
+| GET | `/analytics/clientWork/:accountID/:userID/export` | S | [analytics.md](invoicing/analytics.md#3-api-reference) |
 | GET | `/analytics/exclusions/:accountID/:userID` | S | [analytics.md](invoicing/analytics.md#3-api-reference) |
 | GET | `/analytics/jobBudgets/:accountID/:userID` | S | [analytics.md](invoicing/analytics.md#3-api-reference) |
 | POST | `/analytics/rateAgreement/:accountID/:userID` | S | [analytics.md](invoicing/analytics.md#3-api-reference) |
