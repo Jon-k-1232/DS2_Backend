@@ -35,6 +35,8 @@ All paths begin `/analytics`; `A=:accountID`, `U=:userID`.
 | GET | `/billingPerformance/A/U/export` | CSV by default; `format=pdf` for PDF. Other formats 400. |
 | GET | `/clientRates/A/U` | `{clientRates:{version:2,definitions,clients,years,firm},status:200}`; `yearsBack=1..15`, default 6 |
 | GET | `/clientRates/A/U/export` | Customer/year CSV, including net issued, cohort hours, work entered, margin, cost basis and unknown-cost count |
+| GET | `/clientWork/A/U` | `{status:200,clientWork:{version:1,period,definitions,clients,totals,detail,writeoffs,billing,unposted}}` |
+| GET | `/clientWork/A/U/export` | Same filters, CSV by default or `format=pdf`. Other formats return 400. |
 | GET | `/timeAllocation/A/U` | `{timeAllocation:{version:2,definitions,year,availableYears,summary,byWorkDescription,byCustomer,monthly,trackerByCategory,effort},status:200}`; [`effort` shape](#time-allocation-effort-and-labor-cost) |
 | GET | `/timeAllocation/A/U/export` | Matching sections (existing customer section: top 20 by actual hours), followed by every `effort` section with hour, share, labor cost and cost basis columns |
 | GET | `/wipAging/A/U` | `{wipAging:[customer due/future/held amounts, hours, aging buckets],status:200}` |
@@ -53,6 +55,12 @@ Billing Performance defaults to the requested/current calendar year, with As of 
 The existing rate-agreement POST retains its legacy JSON status envelope. It validates positive integer customer, year 2000–2100, positive finite two-decimal rate at most 99,999,999.99 and same-account customer ownership. Upsert preserves original creator/time; omission of notes clears them. It has no delete/history endpoint and makes no billing or cash change.
 
 The customer-exclusion help tooltip is informational and does not capture pointer events, so an open hint cannot block customer options. The selection stays scoped to the current account across all analytics pages.
+
+### Client Work Report
+
+Pass `customers=1,2,3` (1–200 distinct positive IDs) and inclusive `start` and `end` dates in YYYY-MM-DD format. Invalid selections or dates return 400. An unknown or foreign client returns 404. Every selected client appears, including internal clients and clients with no activity. The report ignores `exclude`. Optional `entityId`, `asOf` and `recordedThrough` follow Billing Performance. The cutoff is the earlier of end and As of.
+
+Entries count posted Time and Charge rows by service date. Hours use Time Allocation’s posted effort, including tracker-backed flat Charges. Work value includes billable and nonbillable standard value. Suggested tracker assignments appear separately in unposted hours and CSV detail. Posted and unposted hours are rounded independently to hundredths and apportioned across clients. Write-offs never reduce hours or work value. Written off sums prebill concessions and bad debt by write-off date, positive for reductions. Billed uses net issued charges and effective corrections, with concessions already reflected. Business selection applies to worked-for work and billed-by financial events. Both exports include client totals, posted detail, financial events and definitions.
 
 ## 4. Definitions and reconciliation
 
@@ -182,7 +190,7 @@ Reporting components use one repeatable-read snapshot. AR deliberately uses its 
 
 [H5 hand oracles](../scenarios/H5-honest-analytics.md) and `scenario-H5-analytics`, `path-matrix-H5-analytics`, `migration-H5`, reporting-model and existing analytics/identity/path-matrix specs establish definitions, refusal atomicity, cost capture, attribution and export parity. Every changed analytics screen has Jest and real-server Playwright coverage, including empty/inactive business filters and invalid/failed requests. Existing coverage is updated to assert unissued work is not billed, rather than removed. See [H5 results](../decisions/2026-09-26-run-H5-results.md) for exact acceptance counts and limitations.
 
-Source owners: `src/endpoints/analytics/{analytics-router,analytics-service,reporting-model,reporting-export,time-effort}.js`; `src/endpoints/transactions/sharedTransactionFunctions.js`; migrations045/046; the six frontend analytics pages. **12 owned endpoint contracts**. No interest, banking, online-payment, collections, period-close or approval feature is added.
+Source owners: `src/endpoints/analytics/{analytics-router,analytics-service,reporting-model,reporting-export,time-effort,client-work}.js`; `src/endpoints/transactions/sharedTransactionFunctions.js`; migrations045/046; the six frontend analytics pages. **14 owned endpoint contracts**. No interest, banking, online-payment, collections, period-close or approval feature is added.
 
 The final browser pass exposed and repaired transaction-editor initialization before shared reference lists arrived. The form waits for those lists, retains in-progress edits on later list refreshes, validates required selections and permits only one in-flight save. Jest covers delayed loading and repeat submit; Playwright covers actual employee reassignment and saved cost.
 

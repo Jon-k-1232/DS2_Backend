@@ -1,6 +1,6 @@
 # DS2 backend API inventory
 
-251 mounted method/path registrations. Aliases have separate rows. Source lines point to method registration.
+253 mounted method/path registrations. Aliases have separate rows. Source lines point to method registration.
 
 Auth includes recognizable mount, router, route and parameter guards. Validation lists visible parsers and handler checks. A dash means unknown. Some handlers delegate through closures, so even an unmarked row may have additional service validation.
 
@@ -79,6 +79,8 @@ On exit the launcher stops the fixture services and removes the temporary cluste
 | GET | `/analytics/billingPerformance/:accountID/:userID/export` | [src/endpoints/analytics/analytics-router.js:191](../../src/endpoints/analytics/analytics-router.js#L191) | requireAuth, requireSuperAdmin, enforceAccountId | express.json, inline input checks, service checks unknown |
 | GET | `/analytics/clientRates/:accountID/:userID` | [src/endpoints/analytics/analytics-router.js:210](../../src/endpoints/analytics/analytics-router.js#L210) | requireAuth, requireSuperAdmin, enforceAccountId | express.json, service checks unknown |
 | GET | `/analytics/clientRates/:accountID/:userID/export` | [src/endpoints/analytics/analytics-router.js:223](../../src/endpoints/analytics/analytics-router.js#L223) | requireAuth, requireSuperAdmin, enforceAccountId | express.json, service checks unknown |
+| GET | `/analytics/clientWork/:accountID/:userID` | [src/endpoints/analytics/analytics-router.js:460](../../src/endpoints/analytics/analytics-router.js#L460) | requireAuth, requireSuperAdmin, enforceAccountId | express.json, service checks unknown |
+| GET | `/analytics/clientWork/:accountID/:userID/export` | [src/endpoints/analytics/analytics-router.js:460](../../src/endpoints/analytics/analytics-router.js#L460) | requireAuth, requireSuperAdmin, enforceAccountId | express.json, service checks unknown |
 | GET | `/analytics/exclusions/:accountID/:userID` | [src/endpoints/analytics/analytics-router.js:391](../../src/endpoints/analytics/analytics-router.js#L391) | requireAuth, requireSuperAdmin, enforceAccountId | express.json, service checks unknown |
 | GET | `/analytics/jobBudgets/:accountID/:userID` | [src/endpoints/analytics/analytics-router.js:305](../../src/endpoints/analytics/analytics-router.js#L305) | requireAuth, requireSuperAdmin, enforceAccountId | express.json, service checks unknown |
 | POST | `/analytics/rateAgreement/:accountID/:userID` | [src/endpoints/analytics/analytics-router.js:263](../../src/endpoints/analytics/analytics-router.js#L263) | requireAuth, requireSuperAdmin, enforceAccountId | express.json, service checks unknown |

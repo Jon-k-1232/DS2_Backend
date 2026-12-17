@@ -232,6 +232,16 @@ Route: `/reports/billing-performance`
 - Who: Super admins can use these reports. Opening or exporting a report does not change the ledger.
 - Correcting mistakes: Changing filters changes only the report. Correct source records through their workflow; sent records require an admin correction and historical cost evidence is not overwritten by today’s rate.
 
+## Client Work Report
+
+Route: `/reports/client-work`
+
+- What: Review hours, work value, write-offs and billed amounts by client and in total.
+- Use: Search for one or more clients, choose a business and dates, then select Run. Dates default to the previous calendar year. This browser remembers your client selection for this account.
+- Business effect: Hours include written-off time. Unposted tracker hours appear separately. CSV and PDF downloads use the same reporting cutoff as the displayed results for your tax records.
+- Who: Super admins can use these reports. Opening or exporting a report does not change the ledger.
+- Correcting mistakes: Check the selected clients, dates and business. Correct source records through their usual workflow and run the report again.
+
 ## Client rates
 
 Route: `/reports/client-rates`

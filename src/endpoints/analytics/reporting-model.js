@@ -79,10 +79,12 @@ const TABLES = {
 const postedWork = ['work','invoices','issues','occurrences','estimates','legacyScopes','attributions'];
 const financial = Object.keys(TABLES).filter(name => name !== 'jobTypes');
 const workReports = new Set(['wipAging','jobBudgets','taxSeasonCapacity']);
+const allocationTables = [...postedWork,'trackers','users','customers','descriptions','rebills','memos','memoReversals','voids'];
 const reportTables = {
  billingPerformance: financial,
  clientRates: financial.filter(name => !['users','entities'].includes(name)),
- timeAllocation: [...postedWork,'trackers','users','customers','descriptions','rebills','memos','memoReversals','voids'],
+ timeAllocation: allocationTables,
+ clientWork: [...allocationTables,'writeoffs','entities','jobs'],
  wipAging: [...postedWork,'trackers','customers','jobs','descriptions'],
  jobBudgets: [...postedWork,'jobs','jobTypes','customers'],
  taxSeasonCapacity: [...postedWork,'users']
@@ -453,6 +455,8 @@ function* prepareSteps(d, reportName) {
  for(const m of d.memos)effect(m,cents(m.amount),'memos','credit memo');
  for(const r of d.memoReversals)effect(r,-cents(r.amount),'memos','credit memo reversal');
  for(const v of d.voids)effect(v,cents(v.amount),'voids','voided new charges');
+ d.writeoffEvents=d.writeoffs.filter(w=>visibleCustomer(w.customer_id)).map(w=>({date:day(w.writeoff_date),customer_id:w.customer_id,billing_entity_id:w.billing_entity_id,amount:-cents(w.writeoff_amount),invoice_id:rootFor(w.customer_invoice_id)?.customer_invoice_id,writeoff_id:w.writeoff_id,kind:w.customer_invoice_id?'bad debt write-off':'prebill concession'}));
+ if(reportName==='clientWork')return d;
  const owner=new Map();
  const voided=new Set(d.voids.filter(v=>day(v.effective_date)<=o.asOf).map(v=>v.original_invoice_id));
  const live=[...d.documents].sort((a,b)=>a.date.localeCompare(b.date)||a.id-b.id).filter(doc=>!voided.has(doc.id));
@@ -884,7 +888,6 @@ function* prepareCollections(d,docs,rootFor) {
    invoice_id:invoiceId,application_id:app.application_id,source:app.source_kind,unresolved,
    amount:0,cash,retainer,noncash:-cash,unattributed:doc?0:cash,kind:'pending credit funding adjustment'});
  }
- d.writeoffEvents=d.writeoffs.filter(valid).map(w=>({date:day(w.writeoff_date),customer_id:w.customer_id,billing_entity_id:w.billing_entity_id,amount:-cents(w.writeoff_amount),invoice_id:rootFor(w.customer_invoice_id)?.customer_invoice_id,writeoff_id:w.writeoff_id,kind:w.customer_invoice_id?'bad debt write-off':'prebill concession'}));
  for(const w of d.writeoffEvents){
   if(w.date>o.asOf || w.kind!=='bad debt write-off' || allocatedWriteoffs.has(w.writeoff_id))continue;
   const doc=docs.get(String(w.invoice_id));

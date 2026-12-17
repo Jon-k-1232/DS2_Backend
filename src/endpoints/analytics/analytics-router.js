@@ -446,7 +446,7 @@ analyticsRouter.route('/exclusions/:accountID/:userID').get(readHandler(async (r
    const db = req.app.get('db');
    const { accountID } = req.params;
    try {
-      const exclusions = await analyticsService.getExcludableCustomers(db, accountID);
+      const exclusions = await analyticsService.getExcludableCustomers(db, accountID, { includeInactive: req.query.includeInactive === 'true' });
       res.send({ exclusions, message: 'Successfully retrieved exclusion options.', status: 200 });
    } catch (err) {
       if (sendDatabaseError(err, req, res)) return;
@@ -454,6 +454,28 @@ analyticsRouter.route('/exclusions/:accountID/:userID').get(readHandler(async (r
       res.status(err.statusCode || 500).send({ message: err.message || 'An error occurred while retrieving exclusion options.', status: err.statusCode || 500 });
    }
 }));
+
+const { clientWorkCsv, clientWorkPdf } = require('./client-work');
+for (const suffix of ['', '/export']) {
+   analyticsRouter.get(`/clientWork/:accountID/:userID${suffix}`, readHandler(async (req, res) => {
+      try {
+         const { format = 'csv' } = req.query;
+         if (suffix && !['csv', 'pdf'].includes(format)) throw ruleError('Export format must be csv or pdf.', 400);
+         const clientWork = await analyticsService.getClientWork(req.app.get('db'), Number(req.params.accountID), req.query);
+         if (!suffix) return res.send({ status: 200, clientWork });
+         const { start, end } = clientWork.period;
+         const filename = `client_work_${start}_${end}.${format}`;
+         if (format === 'csv') return sendCsv(res, filename, clientWorkCsv(clientWork));
+         const bytes = await clientWorkPdf(clientWork);
+         checkCancelled();
+         return res.type('application/pdf').set('Content-Disposition', `attachment; filename="${filename}"`).send(bytes);
+      } catch (error) {
+         if (sendDatabaseError(error, req, res)) return;
+         const status = error.statusCode || 500;
+         return res.status(status).send({ status, message: status === 500 ? 'Unable to build client work report. Please retry.' : error.message });
+      }
+   }));
+}
 
 module.exports = analyticsRouter;
 // Exposed for unit tests of the CSV builders.

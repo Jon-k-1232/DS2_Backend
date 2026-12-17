@@ -36,6 +36,10 @@ describe('API matrix route inventory', function () {
       assert.ok(byKey.has('POST /invoices/drafts/:draftId/approve/:accountID/:userID'));
       assert.ok(byKey.has('POST /credits/:creditID/refunds'));
       assert.ok(byKey.has('GET /analytics/billingPerformance/:accountID/:userID/export'));
+      for (const suffix of ['', '/export']) {
+         const route = byKey.get('GET /analytics/clientWork/:accountID/:userID' + suffix);
+         for (const guard of ['requireAuth', 'requireSuperAdmin', 'enforceAccountId']) assert.ok(route.auth.includes(guard));
+      }
       assert.ok(byKey.has('ALL /ai-integration/*'));
    });
 

@@ -63,6 +63,7 @@ function requestFor(route, f) {
    if (p.includes('/deleteWorkDescription/')) params.workDescriptionID = f.createdDescriptionID;
    if (p.includes('/deleteUser/')) params.userID = 90012;
    if (/^\/billing-review\/(pending|weekly|pre-invoice)\//.test(p)) Object.assign(query, { start: '2025-01-01', end: date, customerId: customer });
+   if (p.startsWith('/analytics/clientWork/')) Object.assign(query, { customers: String(customer), start: '2025-01-01', end: date });
    if (p.includes('/preBillChecks/')) Object.assign(query, { customerIds: customer, entityIds: entityId });
    if (p.includes('/open-obligations') || p === '/credits') Object.assign(query, scope);
    if (p.startsWith('/invoices/drafts/') || p.startsWith('/billing-rules/') || p === '/recurringCustomer/due') query.entityId = entityId;
